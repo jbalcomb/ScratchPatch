@@ -50,7 +50,7 @@ def run_screen(screen, report):
     """Drive JobScreen.run with a canned report and no Flet page."""
     import asyncio
 
-    screen.plugin = SimpleNamespace(**{k: getattr(daily_log.PLUGIN, k) for k in ("id", "has_commit", "commit_label")},
+    screen.plugin = SimpleNamespace(**{k: getattr(daily_log.PLUGIN, k) for k in ("id", "has_commit", "commit_label", "history_inputs")},
                                     run=lambda *a, **k: report)
     screen.view.update = lambda: None
     screen._show_report = lambda r: None
@@ -255,7 +255,7 @@ def run_unlocking(tmp_path, plugin, raw, locked: bool, fingerprint_ok: bool):
     screen._set_running = lambda running: ran.append(running)  # the run gets this far only after unlocking
     screen.app.page = SimpleNamespace(update=lambda: None)
     screen.app.job_settings = lambda job_id: {}
-    screen.plugin = SimpleNamespace(**{k: getattr(plugin, k) for k in ("id", "settings_id", "accounts_needed")},
+    screen.plugin = SimpleNamespace(**{k: getattr(plugin, k) for k in ("id", "settings_id", "accounts_needed", "history_inputs")},
                                     run=lambda *a, **k: RunReport(False, None, [], "stop"), has_commit=False)
     screen.app.history = SimpleNamespace(add=lambda *a: None)
     screen.app.on_history_changed = lambda: None
