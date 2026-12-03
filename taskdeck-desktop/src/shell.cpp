@@ -1313,6 +1313,7 @@ void Shell::draw_home() {
     const float tile = 150 * dpi();
     const float avail = ImGui::GetContentRegionAvail().x;
     const int per_row = std::max(1, static_cast<int>(avail / (tile + ImGui::GetStyle().ItemSpacing.x)));
+    ImGui::PushID("pinned");  // a job can be both pinned and recent: same id and title, so each list has its own scope
     for (int i = 0; i < static_cast<int>(pinned.size()); ++i) {
         const JobSpec& job = *pinned[i];
         if (i % per_row) ImGui::SameLine();
@@ -1324,6 +1325,7 @@ void Shell::draw_home() {
         tile_menu(job, i, static_cast<int>(pinned.size()));
         ImGui::PopID();
     }
+    ImGui::PopID();
     if (pinned.empty() && host_state_ == HostState::Ready)
         hint("Nothing pinned. Pin a job from its screen (Ctrl+D), or right-click it in All jobs.");
 
@@ -1341,6 +1343,7 @@ void Shell::draw_home() {
         ImGui::TextUnformatted("Recent");
         ImGui::Separator();
         bool first = true;
+        ImGui::PushID("recent");
         for (const auto& id : recent) {
             const JobSpec* job = find_job(id);
             if (!job) continue;
@@ -1350,6 +1353,7 @@ void Shell::draw_home() {
             if (ImGui::Button(job->title.c_str())) open_job(id);
             ImGui::PopID();
         }
+        ImGui::PopID();
     }
 }
 
