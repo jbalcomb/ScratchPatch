@@ -122,6 +122,9 @@ class HostTest(unittest.TestCase):
         self.assertEqual(job["settings_id"], "two_phase")
         self.assertEqual(job["settings_actions"], ["Find server", "Broken"])
         self.assertTrue(job["settings"][2]["secret"] and job["settings"][2]["importable"])
+        self.assertFalse(job["fields"][0]["private"])
+        message = taskdeck_host.field_json(Field.multiline("message", "Message", private=True))
+        self.assertTrue(message["private"])  # kept out of History by the app
 
     def test_check_online_offers_fixes(self):
         self.host.handle({"op": "check", "req": 1, "job": "two_phase", "settings": {"sheet": "S", "url": "https://old"},
@@ -214,7 +217,7 @@ class ProcessTest(unittest.TestCase):
             self.assertEqual(ready["event"], "ready")
             self.assertEqual(ready["errors"], {})
             ids = {j["id"] for j in ready["jobs"]}
-            self.assertTrue({"exe_parse", "extract_archive", "text_stats"} <= ids)
+            self.assertTrue({"exe_parse", "extract_archive", "text_stats", "courier_send"} <= ids)
             proc.stdin.write(json.dumps({"op": "run", "run": 1, "job": "case_convert",
                                          "inputs": {"text": "héllo wörld", "style": "UPPER CASE"}}) + "\n")
             proc.stdin.flush()

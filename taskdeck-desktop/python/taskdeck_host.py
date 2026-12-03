@@ -79,6 +79,7 @@ def field_json(f: Any) -> dict[str, Any]:
         "name": f.name, "label": f.label, "kind": f.kind.value, "required": f.required,
         "default": f.default, "help": f.help, "choices": list(f.choices), "secret": f.secret,
         "lines": f.lines, "extensions": list(f.extensions), "grouped": f.grouped, "importable": f.importable,
+        "private": getattr(f, "private", False),  # never kept in run history (a message sent to other devices)
     }
 
 

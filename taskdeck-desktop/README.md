@@ -15,7 +15,8 @@ between runs. Background tasks (an upload to Google Drive after Parse executable
 job's screen and on Home, with Cancel and Retry, and go into History when they end. Closing the window while
 a job or task runs can keep TaskDeck running in the notification area (the tray) until it's done. Google Drive is connected in Settings > Accounts, with the phone's sign-in (a code
 entered at google.com/device). Extract archive is the first job in C++ (on 7-Zip, below). Releases come as
-a zip with Python included, and TaskDeck updates itself (below). Not yet: Send to Devices (docs/PLAN.md).
+a zip with Python included, and TaskDeck updates itself (below). Send to Devices (CrossMess) runs from the
+phone's job: the message it sends is kept in the draft until sent but never in History, as on the phone.
 
 ## Install
 

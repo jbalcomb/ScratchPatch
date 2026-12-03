@@ -114,6 +114,28 @@ def test_tar_gz_uses_python(tmp_path):  # no native engine needed
     assert files_under(tmp_path / "out") == CONTENT
 
 
+def test_tar_of_a_folder_with_dot_entries(tmp_path):  # `tar -C folder .` writes "./" first, then "./name"
+    src = tmp_path / "src"
+    for name, data in CONTENT.items():
+        (src / name).parent.mkdir(parents=True, exist_ok=True)
+        (src / name).write_bytes(data)
+    path = tmp_path / "t.tar.gz"
+    with tarfile.open(path, "w:gz") as t:
+        t.add(src, arcname=".")
+    with Archive(path) as a:
+        assert "." in [e.name for e in a.entries()] or "./" in [e.name for e in a.entries()]
+        assert a.unsafe_entries() == []
+        a.extract(tmp_path / "out")
+    assert files_under(tmp_path / "out") == CONTENT
+
+
+def test_safe_target():
+    root = Path("/x")
+    assert archive.safe_target(root, "./") == root and archive.safe_target(root, ".") == root
+    assert archive.safe_target(root, "./a/b.txt") == root / "a" / "b.txt"
+    assert archive.safe_target(root, "../evil.txt") is None and archive.safe_target(root, "a/../../e") is None
+
+
 def test_missing_engine_message(monkeypatch):
     monkeypatch.setattr(archive, "_engine", None)
     monkeypatch.setattr(archive, "_candidates", lambda name: ["/nonexistent/" + name])

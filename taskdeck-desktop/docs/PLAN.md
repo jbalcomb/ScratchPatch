@@ -25,8 +25,8 @@ These shape everything after the window. **Decided 2026-11-10** (the options con
 3. **Credentials: Windows Credential Manager**, protected by the Windows sign-in. No Windows Hello prompt.
 4. **First jobs: Extract archive, Parse executable, and Send to Devices** (CrossMess, the old Courier). Send to
    Devices does what the phone job does: sign a message, post it to the gateway, Test connection. It
-   doesn't show the inbox or run the device agent. That job (`taskdeck/src/taskdeck/jobs/courier`) and
-   CrossMess itself are on the `CrossMess` branch, not on `main` yet.
+   doesn't show the inbox or run the device agent. That job is `taskdeck/src/taskdeck/jobs/crossmess`;
+   CrossMess reached `main` on 2026-12-03.
 5. **Distribution: a plain exe with an update check.** GitHub Actions builds it. On start, the app checks for a
    newer release and offers to replace itself. The Python jobs come with each release.
 
@@ -88,8 +88,9 @@ The questions as they were asked:
    `.tar.gz` (Decompressing ~145 MB/s, then Extracting ~270 MB/s), Cancel while decompressing, a wrong and then
    the right password, extracting while closed to the tray (the menu listed it; TaskDeck quit after it
    finished), idle CPU 0.00%. Found and fixed on the way: a tar made with `tar -C folder .` holds a `./`
-   entry, which the phone's path check also counts as unsafe (the phone's code is unchanged). Parse executable
-   already runs from the phone's job. Send to Devices waits for CrossMess to reach `main`.
+   entry, which the phone's path check also counted as unsafe. Parse executable
+   already runs from the phone's job, and so does Send to Devices (2026-12-03; the app now keeps a job's
+   `private` fields, the message, out of History). The phone's path check was fixed too (2026-12-03).
    **Releases and updates (decision 5, done 2026-11-14):** `.github/workflows/taskdeck-desktop-release.yml`
    publishes a zip (the exe, `7z.dll`, the job host, the phone's jobs, Python 3.14's embeddable package, the
    licences; about 16 MB) and a manifest to the `taskdeck-desktop-latest` release from `main` (from the

@@ -162,9 +162,12 @@ def _pw(password: str | None) -> bytes | None:
 
 
 def safe_target(dest: Path, name: str) -> Path | None:
-    """Where an entry lands under dest, or None if its path escapes dest."""
+    """Where an entry lands under dest, or None if its path escapes dest.
+
+    An entry that is the folder itself ("./", which ``tar -C folder .`` writes first) lands on dest.
+    """
     parts = [p for p in PurePosixPath(name.replace("\\", "/")).parts if p not in ("/", ".", "")]
-    if not parts or ".." in parts:
+    if ".." in parts:
         return None
     return dest.joinpath(*parts)
 
@@ -259,6 +262,8 @@ class Archive:
         dest.mkdir(parents=True, exist_ok=True)
         for m in members:
             target = safe_target(dest, m.name)
+            if target == dest:
+                continue  # "./": the folder itself, already made
             if m.isdir():
                 target.mkdir(parents=True, exist_ok=True)
             elif m.isfile():
