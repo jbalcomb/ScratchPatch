@@ -21,6 +21,7 @@
 struct FieldSpec {
     std::string name, label, kind, help, grouped;
     bool required = false, secret = false, importable = false;
+    bool is_private = false;  // kept in drafts but never in run history (a message sent to other devices)
     int lines = 3;
     std::vector<std::string> choices, extensions;
     nlohmann::json def;
@@ -212,7 +213,12 @@ private:
     void on_message(const nlohmann::json& msg);
     void on_reply(const nlohmann::json& msg);
     void save_draft(const std::string& job_id);
-    nlohmann::json form_inputs(const JobSpec& job, const JobForm& form, bool for_draft) const;
+    // What a form's inputs are for: running (all of them), a draft (not passwords), History (not passwords,
+    // not private fields).
+    enum class Keep { Run, Draft, History };
+    nlohmann::json form_inputs(const JobSpec& job, const JobForm& form, Keep keep) const;
+    // A background task's inputs as History keeps them: without the job's secret and private fields.
+    nlohmann::json history_inputs(const std::string& job_id, const nlohmann::json& inputs) const;
 
     // Settings: what's stored (plain values in state.json, secrets from Credential Manager), and saving.
     const JobSpec& settings_owner(const JobSpec& job) const;  // the job whose settings fields describe them

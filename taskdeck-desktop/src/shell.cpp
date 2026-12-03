@@ -61,6 +61,7 @@ FieldSpec parse_field(const json& j) {
     f.required = flag(j, "required");
     f.secret = flag(j, "secret");
     f.importable = flag(j, "importable");
+    f.is_private = flag(j, "private");
     f.lines = j.value("lines", 3);
     f.choices = strings(j, "choices");
     f.extensions = strings(j, "extensions");
@@ -324,7 +325,7 @@ void Shell::on_task(const json& msg) {
                             static_cast<long long>(number_or(p, "total", 0)), number_or(p, "fraction", -1)});
     if (!t.running() && !t.in_history) {  // background work goes into History when it ends, as on the phone
         t.in_history = true;
-        History::add(store_, t.job_id, t.status == "done", t.message, plain_values(t.inputs));
+        History::add(store_, t.job_id, t.status == "done", t.message, history_inputs(t.job_id, t.inputs));
         ended_.push_back(task_activity(t));
     }
 }
@@ -847,10 +848,11 @@ const JobSpec* Shell::find_job(const std::string& id) const {
     return nullptr;
 }
 
-json Shell::form_inputs(const JobSpec& job, const JobForm& form, bool for_draft) const {
+json Shell::form_inputs(const JobSpec& job, const JobForm& form, Keep keep) const {
     json inputs = json::object();
     for (const auto& f : job.fields) {
-        if (for_draft && f.secret) continue;  // passwords stay out of drafts and history
+        if (keep != Keep::Run && f.secret) continue;  // passwords stay out of drafts and history
+        if (keep == Keep::History && f.is_private) continue;
         if (f.kind == "toggle") {
             const auto it = form.flags.find(f.name);
             inputs[f.name] = it != form.flags.end() && it->second;
@@ -860,6 +862,14 @@ json Shell::form_inputs(const JobSpec& job, const JobForm& form, bool for_draft)
         }
     }
     return inputs;
+}
+
+json Shell::history_inputs(const std::string& job_id, const json& inputs) const {
+    json kept = plain_values(inputs);
+    if (const JobSpec* job = find_job(job_id))
+        for (const auto& f : job->fields)
+            if (f.secret || f.is_private) kept.erase(f.name);
+    return kept;
 }
 
 JobForm& Shell::form_for(const JobSpec& job) {
@@ -882,7 +892,7 @@ void Shell::save_draft(const std::string& job_id) {
     const JobSpec* job = find_job(job_id);
     auto it = forms_.find(job_id);
     if (!job || it == forms_.end() || !it->second.dirty) return;
-    Drafts::save(store_, job_id, form_inputs(*job, it->second, true));
+    Drafts::save(store_, job_id, form_inputs(*job, it->second, Keep::Draft));
     it->second.dirty = false;
 }
 
@@ -932,12 +942,12 @@ void Shell::run_job(const JobSpec& job, JobForm& form) {
     run.id = next_id_++;
     run.job_id = job.id;
     run.job_title = job.title;
-    run.inputs = form_inputs(job, form, true);
+    run.inputs = form_inputs(job, form, Keep::History);
     run.started = now_hms();
     run.began = run.step_began = ImGui::GetTime();
     runs_[run.id] = run;
     form.run_id = run.id;
-    send({{"op", "run"}, {"run", run.id}, {"job", job.id}, {"inputs", form_inputs(job, form, false)},
+    send({{"op", "run"}, {"run", run.id}, {"job", job.id}, {"inputs", form_inputs(job, form, Keep::Run)},
                 {"settings", job_settings(job)}});
 }
 
@@ -1303,6 +1313,7 @@ void Shell::draw_home() {
     const float tile = 150 * dpi();
     const float avail = ImGui::GetContentRegionAvail().x;
     const int per_row = std::max(1, static_cast<int>(avail / (tile + ImGui::GetStyle().ItemSpacing.x)));
+    ImGui::PushID("pinned");  // a job can be both pinned and recent: same id and title, so each list has its own scope
     for (int i = 0; i < static_cast<int>(pinned.size()); ++i) {
         const JobSpec& job = *pinned[i];
         if (i % per_row) ImGui::SameLine();
@@ -1314,6 +1325,7 @@ void Shell::draw_home() {
         tile_menu(job, i, static_cast<int>(pinned.size()));
         ImGui::PopID();
     }
+    ImGui::PopID();
     if (pinned.empty() && host_state_ == HostState::Ready)
         hint("Nothing pinned. Pin a job from its screen (Ctrl+D), or right-click it in All jobs.");
 
@@ -1331,6 +1343,7 @@ void Shell::draw_home() {
         ImGui::TextUnformatted("Recent");
         ImGui::Separator();
         bool first = true;
+        ImGui::PushID("recent");
         for (const auto& id : recent) {
             const JobSpec* job = find_job(id);
             if (!job) continue;
@@ -1340,6 +1353,7 @@ void Shell::draw_home() {
             if (ImGui::Button(job->title.c_str())) open_job(id);
             ImGui::PopID();
         }
+        ImGui::PopID();
     }
 }
 
