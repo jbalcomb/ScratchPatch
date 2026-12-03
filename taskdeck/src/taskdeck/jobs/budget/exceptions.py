@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
-from .data import Txn, money, sheet_date
+from .data import Txn, md, money, sheet_date
 from .snapshot import cents
 
 SET_ASIDE, DISPUTED = "set aside", "disputed"
@@ -94,4 +94,4 @@ def apply(rows: list[Entry], txns: list[Txn]) -> Applied:
 def describe_dispute(charge: Txn, credit: Txn | None) -> str:
     if credit is None:
         return f"disputed {money(-charge.amount)}, credit expected"
-    return f"disputed {money(-charge.amount)}, temporary credit received {credit.date:%-m/%-d}"
+    return f"disputed {money(-charge.amount)}, temporary credit received {md(credit.date)}"

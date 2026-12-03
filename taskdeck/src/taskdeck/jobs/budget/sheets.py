@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+from datetime import datetime
 from typing import Any
 
 from taskdeck.core import StepError
@@ -11,6 +11,7 @@ from taskdeck.shared.google import (
 )
 
 from . import cashbook, exceptions, ledger, snapshot
+from .data import mdy
 
 
 def client(settings: dict[str, Any], timeout: float = 30) -> SheetsClient:
@@ -82,5 +83,6 @@ def write_tab(settings: dict[str, Any], title: str, note: str | None, rows: list
 
 
 def note(through) -> str:
-    return (f"Written by TaskDeck {time.strftime('%-m/%-d/%Y %H:%M')} from bank data through {through:%-m/%-d/%Y}. "
+    now = datetime.now()
+    return (f"Written by TaskDeck {mdy(now)} {now:%H:%M} from bank data through {mdy(through)}. "
             "This tab is replaced on every run: edit the SnapShot tab or rules.txt instead.")

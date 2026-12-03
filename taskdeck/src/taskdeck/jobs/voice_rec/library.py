@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from taskdeck.core import JsonStore
+from taskdeck.shared import dates
 
 RECORDED, QUEUED, TRANSCRIBED, ARCHIVING, ARCHIVED = "recorded", "queued", "transcribed", "archiving", "archived"
 TRANSCRIBE, ARCHIVE = "transcribe", "archive"
@@ -61,10 +62,7 @@ def local_time(value: str | None) -> str:
         return ""
     when = when.astimezone()
     fmt = "%b %-d, %H:%M" if when.year == datetime.now().year else "%b %-d %Y, %H:%M"
-    try:
-        return when.strftime(fmt)
-    except ValueError:  # %-d isn't supported everywhere
-        return when.strftime(fmt.replace("%-d", "%d"))
+    return dates.strftime(when, fmt)
 
 
 def clock(seconds: float) -> str:

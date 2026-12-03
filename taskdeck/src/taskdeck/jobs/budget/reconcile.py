@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, Txn, add_months, cash_withdrawal, due_date, merchant, money, month_end,
+    ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, Txn, add_months, cash_withdrawal, due_date, md, mdy, merchant, money, month_end,
     wednesdays,
 )
 from .snapshot import Item
@@ -67,7 +67,7 @@ def _weekly(report: Report, item: Item, txns: list[Txn], through: date | None, s
             status = f"{money(got)} of {money(item.amount)}" if item.amount else money(got)
             if through is not None and wed + WEEK > through:
                 status += " so far"
-        lines.append(Line(section, f"week of {wed:%-m/%-d}", status, wed, sign * got, item.amount, detail=True))
+        lines.append(Line(section, f"week of {md(wed)}", status, wed, sign * got, item.amount, detail=True))
     target = (item.amount or 0) * len(weeks)
     word = "baseline" if item.section == "income" else "target"
     if item.amount:
@@ -126,7 +126,7 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
         if item.kind == "annual":
             due = due_date(month.year, item.day[0], item.day[1]) if item.day else None
             if not options and (due is None or due.month != month.month):
-                report.lines.append(Line(BILLS, item.name, "yearly" + (f", due {due:%-m/%-d}" if due else ""),
+                report.lines.append(Line(BILLS, item.name, "yearly" + (f", due {md(due)}" if due else ""),
                                          expected=item.amount))
                 continue
         else:
@@ -148,15 +148,15 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
             report.lines.append(Line(BILLS, item.name, "cancelled", expected=item.amount))
         elif item.account == CASH:  # paid only when the Cash tab has it (on its line)
             atm = cash_withdrawal(usable, due, item.amount or 0)
-            seen = f"; ATM withdrawal from {ACCOUNT_LABELS[atm.account]} {atm.date:%-m/%-d}" if atm else ""
+            seen = f"; ATM withdrawal from {ACCOUNT_LABELS[atm.account]} {md(atm.date)}" if atm else ""
             late = feed.through is not None and feed.through >= due + GRACE
-            status = (f"not paid: no {item.name} entry in the Cash tab" if late else f"due {due:%-m/%-d}") + seen
+            status = (f"not paid: no {item.name} entry in the Cash tab" if late else f"due {md(due)}") + seen
             report.lines.append(Line(BILLS, item.name, status, due, None, item.amount))
         elif item.name not in ever:
             report.lines.append(Line(BILLS, item.name, "never in the bank data: paid in cash?", expected=item.amount))
         else:
             late = feed.through is not None and feed.through >= due + GRACE
-            report.lines.append(Line(BILLS, item.name, "missing" if late else f"due {due:%-m/%-d}",
+            report.lines.append(Line(BILLS, item.name, "missing" if late else f"due {md(due)}",
                                      due, None, item.amount))
 
     # Spending lines: weekly ones week by week; any monthly one against its Monthly amount.
@@ -218,7 +218,7 @@ def as_text(report: Report) -> str:
             continue
         out.append(section.upper())
         for l in lines:
-            when = f" {l.date:%-m/%-d}" if l.date and l.amount is not None and not l.detail and section not in (
+            when = f" {md(l.date)}" if l.date and l.amount is not None and not l.detail and section not in (
                 SPENDING, INCOME) else ""
             amount = f" {money(l.amount)}" if l.amount is not None and section in (
                 BILLS, NOT_LISTED, DISPUTED, SET_ASIDE) and not l.detail else ""
@@ -231,7 +231,7 @@ def as_rows(report: Report) -> list[list]:
     rows = [["Section", "Item", "Status", "Date", "Amount", "Budget"]]
     for l in report.lines:
         rows.append([l.section, ("    " if l.detail else "") + l.name, l.status,
-                     f"{l.date:%-m/%-d/%Y}" if l.date else "",
+                     f"{mdy(l.date)}" if l.date else "",
                      l.amount / 100 if l.amount is not None else "", l.expected / 100 if l.expected else ""])
     return rows
 

@@ -161,6 +161,16 @@ def money(c: int | None, sign: bool = False) -> str:
     return ("-" if c < 0 else "+" if sign and c > 0 else "") + text
 
 
+def md(d: date) -> str:
+    """5/7: month and day without leading zeros (portable, unlike strftime: see shared/dates.py)."""
+    return f"{d.month}/{d.day}"
+
+
+def mdy(d: date) -> str:
+    """5/7/2026."""
+    return f"{d.month}/{d.day}/{d.year}"
+
+
 def add_months(d: date, n: int) -> date:
     """The first day of the month n months from d's month."""
     m = d.year * 12 + d.month - 1 + n

@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from . import exceptions
 from .data import (
     ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months, cash_side,
-    cash_withdrawal, due_date, is_atm, money, month_end, week_start,
+    cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
 )
 from .snapshot import Item
 
@@ -220,16 +220,16 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
 
 
 def as_text(tl: Timeline) -> str:
-    out = [f"Bank data through {tl.through:%-m/%-d}; projected to {tl.end:%-m/%-d}."]
+    out = [f"Bank data through {md(tl.through)}; projected to {md(tl.end)}."]
     negative = tl.first_negative()
     for a, (low, day) in tl.lowest().items():
-        line = f"• {ACCOUNT_LABELS[a]}: lowest {money(low)} on {day:%-m/%-d}"
+        line = f"• {ACCOUNT_LABELS[a]}: lowest {money(low)} on {md(day)}"
         if a in negative:
             row = negative[a]
             how = (f"take out at least {money(-low)} in cash" if a == CASH
                    else f"move at least {money(-low)} into {ACCOUNT_LABELS[a]}")
-            line += (f". Goes negative on {row.date:%-m/%-d} ({row.description} {money(row.amount)}): {how} "
-                     f"before then to stay above zero to {tl.end:%-m/%-d}")
+            line += (f". Goes negative on {md(row.date)} ({row.description} {money(row.amount)}): {how} "
+                     f"before then to stay above zero to {md(tl.end)}")
         out.append(line)
     out += [f"• {n}" for n in tl.notes]
     return "\n".join(out)
@@ -252,7 +252,7 @@ def as_rows(tl: Timeline, rows: list[Row] | None = None, kind: bool = True, newe
     for n, r in enumerate(reversed(chosen) if newest_first else chosen, start=1):
         total = (f"=SUM({first}{header_row + n}:{last}{header_row + n})" if header_row is not None
                  else sum(r.balances.values()) / 100)
-        out.append([f"{r.date:%-m/%-d/%Y}", ACCOUNT_LABELS[r.account], r.description, r.category, r.amount / 100,
+        out.append([f"{mdy(r.date)}", ACCOUNT_LABELS[r.account], r.description, r.category, r.amount / 100,
                     *[r.balances[a] / 100 for a in ACCOUNTS], total]
                    + (["Actual" if r.kind == ACTUAL else "Expected"] * kind))
     return out

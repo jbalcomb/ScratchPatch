@@ -61,10 +61,10 @@ def show(ctx):
     if latest.missing:
         warnings.append(f"Missing in {latest.month:%B}: {', '.join(l.name for l in latest.missing)}.")
     if soon:
-        warnings.append("Goes negative: " + ", ".join(f"{data.ACCOUNT_LABELS[a]} on {r.date:%-m/%-d}"
+        warnings.append("Goes negative: " + ", ".join(f"{data.ACCOUNT_LABELS[a]} on {data.md(r.date)}"
                                                       for a, r in soon.items()) + ".")
     ctx.result = Result(
-        title=f"Budget updated from bank data through {tl.through:%-m/%-d}",
+        title=f"Budget updated from bank data through {data.md(tl.through)}",
         text="\n\n".join([thisweek.as_text(tw), "BALANCES\n" + timeline.as_text(tl),
                            f"{latest.month:%B %Y} AGAINST SNAPSHOT\n" + reconcile.as_text(latest)]),
         warning=" ".join(warnings) or None,
@@ -116,7 +116,7 @@ class UpdateBudget(JobPlugin):
                                        fix="recheck", settings={"budget_url": used}))
                 if feed.through:
                     out.append(Problem.passed(f"Budget service at {used}: {len(feed.balances)} accounts, bank data "
-                                              f"through {feed.through:%-m/%-d/%Y}."))
+                                              f"through {data.mdy(feed.through)}."))
                 else:
                     out.append(Problem(f"The budget service at {used} answers but has no transactions yet. Upload a "
                                        "bank export first.", fix="recheck"))

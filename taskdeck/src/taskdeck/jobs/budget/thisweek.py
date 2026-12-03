@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from . import exceptions, timeline
-from .data import ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, money, week_start
+from .data import ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, md, mdy, money, week_start
 from .snapshot import Item
 
 WEEKS_AFTER = 3
@@ -53,7 +53,7 @@ def build(items: list[Item], feed: Feed, today: date, rows: list[exceptions.Entr
 
 
 def title(tw: ThisWeek) -> str:
-    return f"Week of Wednesday {tw.start:%-m/%-d} to Tuesday {tw.start + timedelta(days=6):%-m/%-d}"
+    return f"Week of Wednesday {md(tw.start)} to Tuesday {md(tw.start + timedelta(days=6))}"
 
 
 def _balances(balances: dict[str, int]) -> str:
@@ -62,17 +62,17 @@ def _balances(balances: dict[str, int]) -> str:
 
 
 def as_text(tw: ThisWeek) -> str:
-    out = [title(tw) + f" (bank data through {tw.timeline.through:%-m/%-d})"]
+    out = [title(tw) + f" (bank data through {md(tw.timeline.through)})"]
     for r in tw.rows:
         mark = "" if r.kind == timeline.ACTUAL else " (expected)"
-        out.append(f"• {r.date:%a %-m/%-d} {ACCOUNT_LABELS[r.account]}: {r.description} {money(r.amount)}{mark}")
+        out.append(f"• {r.date:%a} {md(r.date)} {ACCOUNT_LABELS[r.account]}: {r.description} {money(r.amount)}{mark}")
     if tw.rows:
         end = tw.rows[-1].balances
         out.append("Balances: " + _balances(end))
     out.append("")
     out.append(f"NEXT {WEEKS_AFTER} WEEKS")
     for w in tw.weeks:
-        out.append(f"• Week of {w.start:%-m/%-d}: in {money(w.income)}, out {money(w.expenses)}; then "
+        out.append(f"• Week of {md(w.start)}: in {money(w.income)}, out {money(w.expenses)}; then "
                    + _balances(w.balances))
     return "\n".join(out)
 
@@ -82,6 +82,6 @@ def as_rows(tw: ThisWeek) -> list[list]:
     out = [[title(tw)]] + timeline.as_rows(tw.timeline, tw.rows)
     out += [[], [f"Next {WEEKS_AFTER} weeks"], ["Week of", "Income", "Expenses", *labels, "Total"]]
     for w in tw.weeks:
-        out.append([f"{w.start:%-m/%-d/%Y}", w.income / 100, w.expenses / 100,
+        out.append([f"{mdy(w.start)}", w.income / 100, w.expenses / 100,
                     *[w.balances[a] / 100 for a in timeline.ACCOUNTS], sum(w.balances.values()) / 100])
     return out

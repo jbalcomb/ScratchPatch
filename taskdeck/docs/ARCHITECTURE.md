@@ -76,6 +76,10 @@ A `Pipeline` is an ordered list of `Step`s that share a `Context`:
 * Jobs that call a JSON service on the AI Workstation (Photo OCR, PDF Parser) use `shared/service.py`'s `Service`:
   the request (the service's `{"error"}` or "can't reach it: the phone isn't on Tailscale" as the job's error),
   the checks of the service URL setting, and `GET /api/health`.
+* Dates: a format with `%-d` (no leading zero) and the like goes through `shared/dates.py`'s
+  `dates.strftime(when, fmt)`, not `when.strftime(fmt)` or `f"{when:%-d}"`. Those work on the phone and in CI
+  but raise "Invalid format string" on Windows, where TaskDeck Desktop runs the same jobs; `tests/test_dates.py`
+  fails on them. It only makes a format portable: which format a job shows is the job's own choice.
 * `Pipeline.run` reports progress per step, supports cancellation and returns a `RunReport` with
   per-step timings. The UI shows this in the Pipeline panel.
 
