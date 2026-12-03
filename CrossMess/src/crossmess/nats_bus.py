@@ -209,21 +209,19 @@ async def run_device(url: str, name: str, seed: str, channels: list[str], handle
                             reconnect_time_wait=2, error_cb=on_error)
     js = nc.jetstream()
     prefix = (inbox_prefix(name) + ".").encode()
-    pulls = [("fanout", await js.pull_subscribe_bind(durable=device_consumer(name), stream=STREAM,
-                                                     inbox_prefix=prefix))]
-    for channel in sorted(channels):
-        pulls.append(("queue", await js.pull_subscribe_bind(durable=queue_consumer(channel), stream=STREAM,
-                                                            inbox_prefix=prefix)))
-    log.info("NATS: %s pulling %s", name, ", ".join(p.consumer for _, p in pulls))
+    consumers = [("fanout", device_consumer(name))] + [("queue", queue_consumer(c)) for c in sorted(channels)]
+    pulls = [(kind, consumer, await js.pull_subscribe_bind(durable=consumer, stream=STREAM, inbox_prefix=prefix))
+             for kind, consumer in consumers]
+    log.info("NATS: %s pulling %s", name, ", ".join(consumer for _, consumer, _ in pulls))
 
-    async def pull(kind: str, sub) -> None:
+    async def pull(kind: str, consumer: str, sub) -> None:
         while not stop.is_set():
             try:
                 messages = await sub.fetch(10, timeout=fetch_wait)
             except asyncio.TimeoutError:
                 continue
             except Exception as error:  # noqa: BLE001 - keep pulling; the client reconnects by itself
-                log.warning("NATS fetch from %s: %s", sub.consumer, error)
+                log.warning("NATS fetch from %s: %s", consumer, error)
                 await asyncio.sleep(5)
                 continue
             for message in messages:
@@ -243,6 +241,8 @@ async def run_device(url: str, name: str, seed: str, channels: list[str], handle
                     await message.nak(delay=30 if outcome.result == "failed" else 2)
 
     try:
-        await asyncio.gather(*(pull(kind, sub) for kind, sub in pulls))
+        await asyncio.gather(*(pull(kind, consumer, sub) for kind, consumer, sub in pulls))
     finally:
-        await nc.drain()
+        # Every ack has been sent by now; close() flushes them. drain() would also wait for the
+        # open pull requests, which the server holds until they expire (30 s by default).
+        await nc.close()

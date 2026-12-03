@@ -278,5 +278,59 @@ class LiveBroker(unittest.TestCase):
             asyncio.run(go())
 
 
+@unittest.skipUnless(NATS_SERVER, "nats-server not found (bin/, PATH or CROSSMESS_NATS_SERVER)")
+class NatsRun(unittest.TestCase):
+    """nats-run applies add-device / remove-device without anyone restarting anything."""
+
+    def test_device_changes_take_effect(self):
+        import threading
+
+        import nats
+
+        from crossmess.nats_setup import run_server
+
+        d = Path(tempfile.mkdtemp())
+        port = free_port()
+        quiet = contextlib.redirect_stdout(io.StringIO())
+        with quiet:
+            main(["--config", str(d), "nats-setup", "--listen", f"127.0.0.1:{port}"])
+            main(["--config", str(d), "add-device", "first", "--channels", "clip"])
+        stop = threading.Event()
+        thread = threading.Thread(target=run_server, args=(NATS_SERVER, d / "nats" / "nats-server.conf",
+                                                           d / "nats.log"), kwargs={"poll_s": 0.3, "stop": stop})
+        thread.start()
+        url = f"nats://127.0.0.1:{port}"
+
+        async def can_connect(name: str) -> bool:
+            try:
+                nc = await nats.connect(url, nkeys_seed_str=(d / f"{name}.device.nk").read_text().strip(),
+                                        allow_reconnect=False, max_reconnect_attempts=0, connect_timeout=2)
+            except Exception:  # noqa: BLE001 - refused
+                return False
+            await nc.close()
+            return True
+
+        def eventually(name: str, expected: bool) -> bool:
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                if asyncio.run(can_connect(name)) == expected:
+                    return True
+                time.sleep(0.3)
+            return False
+
+        try:
+            self.assertTrue(eventually("first", True))
+            with quiet:
+                main(["--config", str(d), "add-device", "second", "--channels", "clip"])
+            self.assertTrue(eventually("second", True), (d / "nats.log").read_text(errors="replace")[-2000:])
+            with quiet:
+                main(["--config", str(d), "remove-device", "first"])
+            self.assertTrue(eventually("first", False))
+            self.assertTrue(eventually("second", True))
+        finally:
+            stop.set()
+            thread.join(timeout=60)
+
+
 if __name__ == "__main__":
     unittest.main()
