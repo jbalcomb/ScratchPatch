@@ -3,10 +3,12 @@ import pytest
 from taskdeck.core import Field, JobPlugin, Pipeline, PluginRegistry, StepError
 from taskdeck.review.analyzer import check_plugin
 
-BUILTIN = {"voice_rec", "text_stats", "case_convert", "hash_text", "json_format", "unit_convert", "tip_split", "daily_log", "extract_archive", "exe_parse", "dll_parse",
-           "daily_log_reconcile", "budget_reconcile", "photo_ocr_capture", "photo_ocr_review",
-           "photo_ocr_unmatched", "photo_ocr_product_photo", "photo_ocr_shopping", "photo_ocr_reconcile",
-           "photo_ocr_handwritten_note", "photo_ocr_cork_board", "pdf_parser", "pdf_parser_jobs", "save_page"}
+BUILTIN = {"budget_reconcile", "case_convert", "courier_send", "daily_log", "daily_log_reconcile",
+           "discord_capture", "dll_parse", "exe_parse", "extract_archive", "hash_text", "home_jobs",
+           "json_format", "pdf_parser", "pdf_parser_jobs", "photo_ocr_capture", "photo_ocr_cork_board",
+           "photo_ocr_handwritten_note", "photo_ocr_product_photo", "photo_ocr_reconcile",
+           "photo_ocr_review", "photo_ocr_shopping", "photo_ocr_unmatched", "save_page", "text_stats",
+           "tip_split", "unit_convert", "voice_rec"}
 
 
 @pytest.fixture(scope="module")

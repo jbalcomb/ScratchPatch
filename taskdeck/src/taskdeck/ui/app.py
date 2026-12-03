@@ -385,7 +385,9 @@ class TaskDeckApp:
         if not task.running:
             if not task.in_history:  # background jobs (e.g. Extract Archive) don't go through JobScreen.run
                 task.in_history = True
-                self.history.add(task.job_id, task.status == DONE, task.message, task.inputs)
+                plugin = self.registry.get(task.job_id)  # private fields (e.g. a message sent) stay out
+                inputs = plugin.history_inputs(task.inputs) if plugin else task.inputs
+                self.history.add(task.job_id, task.status == DONE, task.message, inputs)
                 self.on_history_changed()
             self._reload_if_pending()
         if not self.stack and self.tab == "home":

@@ -61,6 +61,7 @@ class Field:
     secret: bool = False  # masked in the UI; for settings such as API keys
     lines: int = 3  # visible lines for MULTILINE fields
     importable: bool = False  # offer "Import file" to fill the value from a file
+    private: bool = False  # never kept in run history (e.g. text sent to another device's clipboard)
     extensions: tuple[str, ...] = ()  # FILE(S) fields: the files Browse offers (".exe", ...); empty = any file
     preview: bool = False  # FILE(S) fields: show thumbnails of the chosen image files under the field
     # FILES fields: the files come in groups, one per thing (e.g. "product"), separated by a blank line;
@@ -274,6 +275,11 @@ class JobPlugin:
         """Slower checks that may use the network (run in the background when the job opens).
         Only called when :meth:`check_ready` found nothing blocking."""
         return []
+
+    def history_inputs(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """The inputs worth keeping in run history: everything except private fields."""
+        private = {f.name for f in self.fields if f.private}
+        return {k: v for k, v in raw.items() if k not in private}
 
     def accounts_needed(self, raw: dict[str, Any]) -> list[str]:
         """The accounts a run with these inputs signs in with (see ``accounts``)."""
