@@ -16,6 +16,10 @@ easy-to-navigate interface. Each job is a **plugin**, each plugin runs as a **pi
 | **History** | Every run with its outcome. Tap one to reopen the job with the same inputs. |
 | **Settings** | Theme (system/light/dark) and the list of keyboard shortcuts. |
 
+On Android, TaskDeck requires **All files access**. Without it, Android hides the files other apps saved, like a
+PDF your browser downloaded, from every job's Browse. When it's off, at startup or when you come back to the
+app, a screen covers TaskDeck with an **Allow file access** button until it's on.
+
 Every job screen has the same layout: a form generated from the plugin's fields, **Run**, live step-by-step
 progress, the result with **Copy**, and an expandable **Pipeline** panel that shows each step, its stage and
 its timing.
