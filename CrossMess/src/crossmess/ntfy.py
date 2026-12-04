@@ -40,3 +40,25 @@ def publisher(base_url: str, token: str | None = None, timeout: float = 10) -> P
             raise PublishFailed(f"ntfy publish to {env.channel!r} failed: {error}") from error
 
     return publish
+
+
+def all_of(*publishers: Publisher) -> Publisher:
+    """Publish to every broker, for moving devices from ntfy to NATS one at a time.
+
+    Every publisher is tried even when one fails; any failure fails the whole publish, so the
+    gateway answers 502 and the sender retries with the same message id. A broker that already has
+    it doesn't deliver it twice: NATS drops the repeat by Nats-Msg-Id, and device agents drop an
+    id they have seen.
+    """
+
+    def publish(env: Envelope) -> None:
+        failures = []
+        for each in publishers:
+            try:
+                each(env)
+            except PublishFailed as error:
+                failures.append(str(error))
+        if failures:
+            raise PublishFailed("; ".join(failures))
+
+    return publish
