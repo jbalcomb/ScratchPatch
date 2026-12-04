@@ -12,7 +12,7 @@ from taskdeck.core import WIFI_ONLY, Field, JobPlugin, Pipeline, Problem, Result
 from taskdeck.shared import service, steps
 
 DEFAULT_URL = "https://pdf-parser.tailc54221.ts.net"  # the Tailscale Service "pdf-parser" on the AI Workstation
-MAX_MB = 200
+MAX_MB = 512  # provisional, like the service's limit
 UPLOAD_TIMEOUT = 300
 POLL_SECONDS = 3
 WAIT_SECONDS = 20 * 60  # then the result says it's still parsing and links the job page
@@ -34,13 +34,14 @@ def read_pdf(ctx):
     if path.suffix.lower() != ".pdf":
         raise StepError(f"{path.name} isn't a .pdf file.")
     try:
+        size = path.stat().st_size
+        if size > MAX_MB * 2**20:  # checked before reading it all into memory
+            raise StepError(f"{path.name} is {size / 2**20:.0f} MB; the service takes at most {MAX_MB} MB.")
         data = path.read_bytes()
     except OSError as exc:
         raise StepError(f"Can't read {path}: {exc.strerror or exc}") from None
     if not data.startswith(b"%PDF"):
         raise StepError(f"{path.name} doesn't look like a PDF.")
-    if len(data) > MAX_MB * 2**20:
-        raise StepError(f"{path.name} is {len(data) / 2**20:.0f} MB; the service takes at most {MAX_MB} MB.")
     ctx["upload"] = [("pdf", path.name, data)]
 
 

@@ -46,7 +46,7 @@ import vision as vision_mod  # noqa: E402
 
 log = logging.getLogger("pdf-parser")
 PORT = 8096
-MAX_BYTES = 200 * 1024 * 1024
+MAX_BYTES = 512 * 1024 * 1024  # provisional; revisit with uploads written to disk
 RECHECK_SECONDS = 300   # /api/health asks the model server again when vision isn't known to work
 REVIEW_DPI = 144        # page images for the review page: 2 pixels per PDF point
 REVIEW_PAGE = Path(__file__).resolve().parent / "review.html"

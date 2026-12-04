@@ -207,3 +207,14 @@ def test_jobs_lists_the_latest_with_links(service):
 def test_jobs_when_there_are_none(service):
     report = pdf_parser.JOBS.run({}, settings={"service_url": service.url})
     assert report.ok and report.result.title == "No PDFs parsed yet"
+
+
+def test_too_big_is_refused_before_reading_it(service, tmp_path, monkeypatch):
+    big = tmp_path / "big.pdf"
+    with big.open("wb") as f:
+        f.write(b"%PDF-1.7\n")
+        f.truncate(pdf_parser.MAX_MB * 2**20 + 1)          # sparse: no real 512 MB written
+    monkeypatch.setattr(type(big), "read_bytes", lambda self: pytest.fail("read a file that's too big"))
+    report = run(service, pdf=str(big))
+    assert not report.ok and report.error == "big.pdf is 512 MB; the service takes at most 512 MB."
+    assert service.requests == []
