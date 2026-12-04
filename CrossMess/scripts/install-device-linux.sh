@@ -8,10 +8,25 @@
 # Rerunning it is safe; an existing device.toml is kept.
 #
 #   scripts/install-device-linux.sh https://box.tailnet.ts.net:2586 <gateway key>
+#   scripts/install-device-linux.sh --nats nats://box.tailnet.ts.net:4222 NAME [gateway key]
+#
+# With --nats the agent uses NATS (Phase B) with its own key: run add-device NAME on the gateway
+# machine and copy NAME.device.nk here first. An existing device.toml is switched in place
+# (device-broker), keeping its policy; `python -m crossmess device-broker ntfy` switches back.
 set -euo pipefail
 
-ntfy="${1:-}"
-gateway_key="${2:-}"
+nats="" name=""
+if [ "${1:-}" = "--nats" ]; then
+    nats="${2:-}" name="${3:-}"
+    [ -n "$nats" ] && [ -n "$name" ] \
+        || { echo "Usage: $0 --nats nats://<broker>.<tailnet>.ts.net:4222 NAME [gateway key]" >&2; exit 1; }
+    shift 3
+    ntfy=""
+    gateway_key="${1:-}"
+else
+    ntfy="${1:-}"
+    gateway_key="${2:-}"
+fi
 project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$project/src"
 data="$project/data"
@@ -31,15 +46,29 @@ command -v notify-send >/dev/null || echo "Note: install libnotify (notify-send)
     || { echo "Creating .venv failed; on Debian/Ubuntu: sudo apt install python3-venv" >&2; exit 1; }
 venv_python="$project/.venv/bin/python"
 "$venv_python" -m pip install --quiet --disable-pip-version-check "cryptography>=42"
+uses_nats=0
+{ [ -n "$nats" ] || grep -Eq '^[[:space:]]*\[nats\]' "$HOME/.config/courier/device.toml" 2>/dev/null; } && uses_nats=1
+[ "$uses_nats" = 1 ] && "$venv_python" -m pip install --quiet --disable-pip-version-check "nats-py>=2.17" "nkeys>=0.2"
 
 mkdir -p "$config" "$data" "$(dirname "$unit")"
 chmod 700 "$config"
-[ -f "$config/ntfy-device.token" ] \
-    || { echo "No device token at $config/ntfy-device.token. Copy it from the gateway machine." >&2; exit 1; }
+if [ -n "$nats" ]; then
+    [ -f "$config/$name.device.nk" ] || { echo "No device key at $config/$name.device.nk. On the gateway" \
+        "machine run add-device $name --channels ... and copy the key here." >&2; exit 1; }
+elif [ "$uses_nats" = 0 ] && [ ! -f "$config/ntfy-device.token" ]; then
+    echo "No device token at $config/ntfy-device.token. Copy it from the gateway machine." >&2; exit 1
+fi
 
-if [ ! -f "$config/device.toml" ]; then
-    [ -n "$ntfy" ] || { echo "Usage: $0 https://<broker>.<tailnet>.ts.net:2586 [gateway key]" >&2; exit 1; }
-    args=(device-init --ntfy "$ntfy")
+if [ -f "$config/device.toml" ] && [ -n "$nats" ]; then
+    (cd "$src" && "$venv_python" -m crossmess device-broker nats --url "$nats" --name "$name" >/dev/null)
+    echo "Switched $config/device.toml to NATS ($nats); the previous version is device.toml.bak."
+elif [ ! -f "$config/device.toml" ]; then
+    if [ -n "$nats" ]; then
+        args=(device-init --nats "$nats" --name "$name")
+    else
+        [ -n "$ntfy" ] || { echo "Usage: $0 https://<broker>.<tailnet>.ts.net:2586 [gateway key]" >&2; exit 1; }
+        args=(device-init --ntfy "$ntfy")
+    fi
     [ -n "$gateway_key" ] && args+=(--gateway-key "$gateway_key")
     (cd "$src" && "$venv_python" -m crossmess "${args[@]}" >/dev/null)
     echo "Wrote $config/device.toml."

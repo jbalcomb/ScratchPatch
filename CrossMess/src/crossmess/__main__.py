@@ -25,6 +25,7 @@ import argparse
 import base64
 import json
 import logging
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -34,7 +35,7 @@ from crossmess import mcp as mcp_server
 from crossmess.desktop import Clipboard, Notifier
 from crossmess.device import ConfigError, DeviceAgent, DeviceConfig, subscribe
 from crossmess.gateway import ORIGIN_KINDS
-from crossmess.ntfy import publisher
+from crossmess.ntfy import all_of, publisher
 from crossmess.ntfy_setup import ntfy_hasher, write_config
 from crossmess.screen import Ruleset
 from crossmess.server import RateLimit, Service, make_server
@@ -55,6 +56,8 @@ def main(argv=None) -> int:
     serve.add_argument("--ntfy-token-file", type=Path, help="file holding an ntfy access token, if ntfy needs one")
     serve.add_argument("--data", type=Path, default=PROJECT / "data", help="audit log folder")
     serve.add_argument("--nats", help="publish to this NATS server instead of ntfy (Phase B), e.g. nats://127.0.0.1:4222")
+    serve.add_argument("--also-ntfy", action="store_true",
+                       help="with --nats: publish to ntfy as well, while devices move over (envelopes stay within 4096)")
     serve.add_argument("--max-envelope", type=int,
                        help="largest envelope to publish (default 4096 for ntfy's limit, 98304 for NATS)")
     serve.add_argument("--rate", type=int, default=30, help="messages per sender per minute (default 30)")
@@ -110,6 +113,11 @@ def main(argv=None) -> int:
     init.add_argument("--token-file", default="ntfy-device.token", help="device token, relative to the config folder")
     init.add_argument("--force", action="store_true", help="replace an existing device.toml")
 
+    switch = sub.add_parser("device-broker", help="move this device's agent to NATS or back to ntfy, keeping its policy")
+    switch.add_argument("broker", choices=["nats", "ntfy"])
+    switch.add_argument("--url", help="nats: the NATS URL, e.g. nats://<machine>.<tailnet>.ts.net:4222")
+    switch.add_argument("--name", help="nats: this device's name from add-device")
+
     device = sub.add_parser("device", help="run the device agent")
     device.add_argument("--data", type=Path, default=PROJECT / "data", help="inbox and device log folder")
     device.add_argument("--log-file", help="append the log here instead of printing it")
@@ -155,6 +163,9 @@ def main(argv=None) -> int:
 
     if args.command in ("nats-setup", "nats-run", "add-device", "remove-device", "devices"):
         return nats_command(args)
+
+    if args.command == "device-broker":
+        return device_broker(args)
 
     if args.command == "add-sender":
         channels = [c.strip() for c in args.channels.split(",") if c.strip()]
@@ -234,6 +245,12 @@ def main(argv=None) -> int:
         publish = NatsPublisher(args.nats, args.config / "nats-gateway.nk", args.config / "devices.json",
                                 max_age_s=int(rules.limits["max_lifetime_s"])).start()
         broker, max_envelope = args.nats, args.max_envelope or 98304
+        if args.also_ntfy:
+            token = args.ntfy_token_file.read_text(encoding="utf-8").strip() if args.ntfy_token_file else None
+            nats_publish = publish
+            publish = all_of(nats_publish, publisher(args.ntfy, token))
+            publish.close = nats_publish.close
+            broker, max_envelope = f"{args.nats} and {args.ntfy}", args.max_envelope or 4096
     else:
         token = args.ntfy_token_file.read_text(encoding="utf-8").strip() if args.ntfy_token_file else None
         publish, broker, max_envelope = publisher(args.ntfy, token), args.ntfy, args.max_envelope or 4096
@@ -364,6 +381,58 @@ def device_init(args) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
     print(path)
+    return 0
+
+
+TABLE_HEADER = re.compile(r"^\s*\[\[?\s*[A-Za-z0-9_.-]+\s*\]\]?\s*(#.*)?$")
+
+
+def without_nats_table(text: str) -> str:
+    """device.toml with its [nats] table (header up to the next table) taken out."""
+    lines, out, skipping = text.splitlines(keepends=True), [], False
+    for line in lines:
+        if TABLE_HEADER.match(line):
+            skipping = line.split("#", 1)[0].strip() == "[nats]"
+        if not skipping:
+            out.append(line)
+    return "".join(out)
+
+
+def device_broker(args) -> int:
+    """Add or remove device.toml's [nats] table. Everything else in the file (the policy) stays."""
+    path = args.config / "device.toml"
+    try:
+        before = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        print(f"crossmess: no {path}; create it with device-init", file=sys.stderr)
+        return 1
+    text = without_nats_table(before)
+    if args.broker == "nats":
+        if not args.url or not args.name:
+            print("crossmess: device-broker nats needs --url and --name", file=sys.stderr)
+            return 2
+        seed = f"{args.name}.device.nk"
+        if not (args.config / seed).is_file():
+            print(f"crossmess: {args.config / seed} not found; run add-device {args.name} on the gateway machine "
+                  "and copy the key here", file=sys.stderr)
+            return 1
+        table = ("[nats]  # Phase B broker; `crossmess device-broker ntfy` takes this table out again\n"
+                 f"url = {json.dumps(args.url)}\nname = {json.dumps(args.name)}\nseed_file = {json.dumps(seed)}\n\n")
+        lines = text.splitlines(keepends=True)
+        at = next((i for i, line in enumerate(lines) if TABLE_HEADER.match(line)), len(lines))
+        if at == len(lines) and lines and not lines[-1].endswith("\n"):
+            lines[-1] += "\n"
+        text = "".join(lines[:at] + [table] + lines[at:])
+    path.with_name("device.toml.bak").write_text(before, encoding="utf-8", newline="\n")
+    path.write_text(text, encoding="utf-8", newline="\n")
+    try:
+        config = DeviceConfig.load(path)
+    except (ConfigError, OSError, KeyError, ValueError) as error:
+        path.write_text(before, encoding="utf-8", newline="\n")
+        print(f"crossmess: the result didn't load ({error}); {path} is unchanged", file=sys.stderr)
+        return 1
+    broker = config.nats.url if config.nats else config.ntfy
+    print(f"{path}: now uses {broker} (previous version in device.toml.bak). Restart the device agent.")
     return 0
 
 
