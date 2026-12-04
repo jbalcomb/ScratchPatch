@@ -218,3 +218,17 @@ def test_too_big_is_refused_before_reading_it(service, tmp_path, monkeypatch):
     report = run(service, pdf=str(big))
     assert not report.ok and report.error == "big.pdf is 512 MB; the service takes at most 512 MB."
     assert service.requests == []
+
+
+def test_unreachable_shows_the_real_error_after_the_tailscale_hint(monkeypatch):
+    from taskdeck.shared import service as service_mod
+    monkeypatch.setattr(service_mod.tailscale, "why_unreachable", lambda url: "Tailscale is on, but it isn't answering")
+    problems = pdf_parser.PLUGIN.check_ready_online({"service_url": "http://127.0.0.1:9"})
+    message = problems[0].message
+    assert message.startswith("Can't reach the PDF parser service: Tailscale is on, but it isn't answering. (")
+    assert "127.0.0.1:9" in message                       # the actual failure, e.g. "Can't reach 127.0.0.1:9: …"
+
+
+def test_the_health_check_waits_long_enough_for_mobile_data():
+    from taskdeck.shared import service as service_mod
+    assert service_mod.HEALTH_TIMEOUT >= 20

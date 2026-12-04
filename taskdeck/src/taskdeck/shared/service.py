@@ -16,6 +16,9 @@ from taskdeck.core import Problem, StepError
 from . import http, tailscale
 
 
+HEALTH_TIMEOUT = 20  # over mobile data Tailscale may relay; DNS, TLS and the answer can take a while
+
+
 class Service:
     def __init__(self, name: str, example_url: str, setting: str = "service_url"):
         self.name = name                # as the user knows it: "photo OCR service"
@@ -28,7 +31,8 @@ class Service:
     def _error(self, exc: http.HttpError, url: str) -> str:
         if exc.status is None:
             why = tailscale.why_unreachable(url)
-            return f"Can't reach the {self.name}: {why}." if why else str(exc)
+            # The Tailscale hint is a guess; the error itself says what actually failed.
+            return f"Can't reach the {self.name}: {why}. ({exc})" if why else str(exc)
         try:
             error = json.loads(exc.body).get("error")
         except (ValueError, AttributeError):
@@ -72,7 +76,8 @@ class Service:
         if problems:
             raise StepError(problems[0].message)
 
-    def health(self, settings: dict[str, Any], timeout: float = 8) -> tuple[dict[str, Any] | None, list[Problem]]:
+    def health(self, settings: dict[str, Any],
+               timeout: float = HEALTH_TIMEOUT) -> tuple[dict[str, Any] | None, list[Problem]]:
         """GET /api/health. -> (its answer, []) or (None, [the problem]) when it can't be reached or isn't ok."""
         try:
             answer = self.call(settings, "GET", "/api/health", timeout=timeout)
