@@ -34,7 +34,7 @@ import tomllib
 import urllib.error
 import urllib.request
 import webbrowser
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -130,12 +130,21 @@ class Subscription:
 
 
 @dataclass(frozen=True)
+class NatsSettings:
+    """[nats] in device.toml: the broker URL, this device's name, and its nkey seed (a file)."""
+    url: str
+    name: str
+    seed: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class DeviceConfig:
     ntfy: str
     token: str
     gateway_keys: tuple[Ed25519PublicKey, ...]
     accept_rulesets: frozenset[str] | None
     subscriptions: dict[str, Subscription]
+    nats: NatsSettings | None = None  # set: subscribe through NATS (Phase B) instead of ntfy
 
     @classmethod
     def load(cls, path: Path) -> DeviceConfig:
@@ -146,8 +155,16 @@ class DeviceConfig:
         except tomllib.TOMLDecodeError as error:
             raise ConfigError(f"{path}: {error}") from None
         try:
-            token_path = path.parent / data.get("token_file", "ntfy-device.token")
-            token = token_path.read_text(encoding="utf-8").strip()
+            nats_settings = None
+            if "nats" in data:
+                table = data["nats"]
+                seed_path = path.parent / table.get("seed_file", f"{table['name']}.device.nk")
+                nats_settings = NatsSettings(table["url"], table["name"],
+                                             seed_path.read_text(encoding="utf-8").strip())
+                token = ""
+            else:
+                token_path = path.parent / data.get("token_file", "ntfy-device.token")
+                token = token_path.read_text(encoding="utf-8").strip()
             keys = tuple(public_key_from(k) for k in data["gateway_keys"])
             if not keys:
                 raise ConfigError("gateway_keys is empty")
@@ -158,7 +175,8 @@ class DeviceConfig:
                 if sub.channel in subscriptions:
                     raise ConfigError(f"channel {sub.channel!r} is subscribed twice")
                 subscriptions[sub.channel] = sub
-            return cls(data["ntfy"].rstrip("/"), token, keys, rulesets, subscriptions)
+            ntfy = "" if nats_settings else data["ntfy"].rstrip("/")
+            return cls(ntfy, token, keys, rulesets, subscriptions, nats_settings)
         except KeyError as error:
             raise ConfigError(f"{path}: missing {error}") from None
         except (OSError, ValueError, TypeError) as error:
