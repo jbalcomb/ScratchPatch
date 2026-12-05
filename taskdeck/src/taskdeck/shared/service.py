@@ -21,6 +21,12 @@ from . import http, tailscale
 HEALTH_TIMEOUT = 5
 
 
+def _cut_off(exc: http.HttpError) -> bool:
+    """The connection was closed by the other end mid-request (broken pipe, reset), not refused or timed out."""
+    return exc.status is None and not exc.timed_out and any(
+        word in str(exc).lower() for word in ("broken pipe", "connection reset", "connection aborted"))
+
+
 class Service:
     def __init__(self, name: str, example_url: str, setting: str = "service_url"):
         self.name = name                # as the user knows it: "photo OCR service"
@@ -57,6 +63,11 @@ class Service:
         try:
             _, data = self._request(settings, method, path, params, json_body, fields, files, timeout)
         except http.HttpError as exc:
+            if files and _cut_off(exc):
+                # The service answered (and hung up) while the file was still being sent, so its answer is lost:
+                # usually it refused the upload, e.g. as too big for it (docs/DECISIONS.md).
+                raise StepError(f"The {self.name} closed the connection while the file was being sent: it most "
+                                f"likely refused the upload (too big for it?), or restarted. ({exc})") from None
             raise StepError(self._error(exc, self.base_url(settings) + path)) from None
         if not isinstance(data, dict):
             raise StepError(f"{self.base_url(settings)} didn't answer like the {self.name}. Check the service URL.")

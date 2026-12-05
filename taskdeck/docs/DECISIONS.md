@@ -45,6 +45,15 @@ real cause.
 
 **Turned down:** only the guess (the old behaviour), or only the raw error, which loses the useful Tailscale hint.
 
+**Added 2026-12-05: a connection the service closed mid-upload is named as such.** When a service refuses an
+upload, for example as too big, it answers at once and hangs up. The phone, still sending, sees only "broken
+pipe" or "connection reset", and the service's answer is lost. The message now says "The … service closed the
+connection while the file was being sent: it most likely refused the upload (too big for it?), or restarted",
+followed by the error (`shared/service.py`).
+
+**Direction for plug-ins:** a plug-in that uploads should learn its service's limits before sending, for
+example from `GET /api/health`, rather than rely on this message.
+
 ## TaskDeck requires All files access on Android
 *2026-12-04*
 

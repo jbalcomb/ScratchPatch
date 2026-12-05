@@ -255,3 +255,34 @@ def test_a_slow_service_is_a_warning_not_a_block(tmp_path):
     assert problems[0].message == ("Couldn't confirm the PDF parser service is up: it didn't answer within 0.2 s. "
                                    "You can still run the job.")
     assert service_mod.HEALTH_TIMEOUT <= 10                # Nielsen's limit of attention (docs/DECISIONS.md)
+
+
+def test_an_upload_the_service_hangs_up_on_says_so(tmp_path):
+    """A service that refuses a large upload answers at once and closes; the phone, still sending, only sees a
+    broken pipe or a reset. The message says what that means instead of guessing about Tailscale."""
+    class Refuse(http_server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = b'{"error": "send one PDF of at most 200 MB"}'
+            self.send_response(413)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+
+        def log_message(self, *a):
+            pass
+
+    server = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Refuse)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    settings = {"service_url": f"http://127.0.0.1:{server.server_port}"}
+    try:
+        with pytest.raises(pdf_parser.StepError) as big:
+            pdf_parser.SERVICE.call(settings, "POST", "/api/jobs", files=[("pdf", "a.pdf", b"%PDF" + b"x" * (64 << 20))])
+        with pytest.raises(pdf_parser.StepError) as small:
+            pdf_parser.SERVICE.call(settings, "POST", "/api/jobs", files=[("pdf", "a.pdf", b"%PDF-1.7")])
+    finally:
+        server.shutdown()
+    assert str(big.value).startswith("The PDF parser service closed the connection while the file was being sent: "
+                                     "it most likely refused the upload (too big for it?), or restarted. (")
+    assert str(small.value) == "send one PDF of at most 200 MB"          # small enough to get the real answer
