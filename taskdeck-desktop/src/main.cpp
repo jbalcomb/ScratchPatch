@@ -46,6 +46,7 @@ static UINT g_show_message = 0;               // "show your window", from a seco
 static UINT g_taskbar_created = 0;            // Explorer restarted
 static constexpr UINT_PTR kQuitTimer = 1;     // closes TaskDeck a little after the last task ended in the tray
 static bool g_restart_for_update = false;     // install the downloaded update after the loop, then start again
+static float g_new_scale = 0;                 // moved to a monitor with other scaling: rescale before the next frame
 
 // What the loop did in its first 15 seconds, written to startup-trace.log in the data folder (each start
 // replaces it). For the blank white window seen twice on a first start (CLAUDE.md): whether frames were
@@ -129,6 +130,19 @@ static void load_ui_font(ImGuiIO& io, ImGuiStyle& style) {
     if (!::WideCharToMultiByte(CP_UTF8, 0, wpath.c_str(), -1, path, sizeof(path), nullptr, nullptr)) return;
     style.FontSizeBase = 16.0f;
     io.Fonts->AddFontFromFileTTF(path, style.FontSizeBase);
+}
+
+// Sizes and the font for a display scale (1 = 96 DPI): from the default dark style each time, so moving between
+// monitors doesn't compound the scaling.
+static void apply_scale(float scale) {
+    ImGuiStyle& style = ImGui::GetStyle();
+    const float font_size = style.FontSizeBase;
+    style = ImGuiStyle();
+    ImGui::StyleColorsDark(&style);
+    style.FontSizeBase = font_size;
+    style.ScaleAllSizes(scale);
+    style.FontScaleDpi = scale;
+    style.WindowRounding = style.FrameRounding = 6 * scale;
 }
 
 // Menu labels: "&" would underline the next letter.
@@ -324,12 +338,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.IniFilename = nullptr;  // no imgui.ini next to the exe; window state comes later with the app's settings
-    ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
-    style.ScaleAllSizes(scale);
-    style.FontScaleDpi = scale;
-    style.WindowRounding = style.FrameRounding = 6 * scale;
     load_ui_font(io, style);
+    apply_scale(scale);
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
@@ -381,6 +392,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
             create_render_target();
         }
 
+        if (g_new_scale > 0) {
+            apply_scale(g_new_scale);
+            g_new_scale = 0;
+        }
         perf.frame_begin();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
@@ -551,6 +566,13 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
             g_resize_w = LOWORD(lparam);
             g_resize_h = HIWORD(lparam);
             return 0;
+        case WM_DPICHANGED: {  // dragged to a monitor with other scaling: Windows' suggested size, and the UI rescaled
+            const RECT* r = reinterpret_cast<const RECT*>(lparam);
+            ::SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+            if (ImGui::GetCurrentContext()) g_new_scale = HIWORD(wparam) / 96.0f;
+            return 0;
+        }
         case WM_SYSCOMMAND:
             if ((wparam & 0xfff0) == SC_KEYMENU) return 0;  // no Alt menu
             break;
