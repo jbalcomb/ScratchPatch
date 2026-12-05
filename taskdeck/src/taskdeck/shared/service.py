@@ -16,6 +16,17 @@ from taskdeck.core import Problem, StepError
 from . import http, tailscale
 
 
+# A courtesy check when a job opens: definite failures (no such name, refused) come back at once; a service
+# that doesn't answer within this long is only a warning, never a block (docs/DECISIONS.md).
+HEALTH_TIMEOUT = 5
+
+
+def _cut_off(exc: http.HttpError) -> bool:
+    """The connection was closed by the other end mid-request (broken pipe, reset), not refused or timed out."""
+    return exc.status is None and not exc.timed_out and any(
+        word in str(exc).lower() for word in ("broken pipe", "connection reset", "connection aborted"))
+
+
 class Service:
     def __init__(self, name: str, example_url: str, setting: str = "service_url"):
         self.name = name                # as the user knows it: "photo OCR service"
@@ -28,27 +39,36 @@ class Service:
     def _error(self, exc: http.HttpError, url: str) -> str:
         if exc.status is None:
             why = tailscale.why_unreachable(url)
-            return f"Can't reach the {self.name}: {why}." if why else str(exc)
+            # The Tailscale hint is a guess; the error itself says what actually failed.
+            return f"Can't reach the {self.name}: {why}. ({exc})" if why else str(exc)
         try:
             error = json.loads(exc.body).get("error")
         except (ValueError, AttributeError):
             error = None
         return str(error) if error else f"the {self.name} answered: {exc}"
 
+    def _request(self, settings: dict[str, Any], method: str, path: str, params: dict[str, Any] | None,
+                 json_body: Any, fields, files, timeout: float) -> tuple[str, Any]:
+        url = self.base_url(settings) + path
+        if params:
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        if files:
+            return url, http.post_multipart(url, list(fields), list(files), timeout=timeout)
+        return url, http.request(method, url, json_body=json_body, timeout=timeout)
+
     def call(self, settings: dict[str, Any], method: str, path: str, *, params: dict[str, Any] | None = None,
              json_body: Any = None, fields: list[tuple[str, str]] = (), files: list[tuple[str, str, bytes]] = (),
              timeout: float = 30) -> dict[str, Any]:
         """One request; ``files`` makes it a multipart upload. -> the JSON object the service answered."""
-        url = self.base_url(settings) + path
-        if params:
-            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         try:
-            if files:
-                data = http.post_multipart(url, list(fields), list(files), timeout=timeout)
-            else:
-                data = http.request(method, url, json_body=json_body, timeout=timeout)
+            _, data = self._request(settings, method, path, params, json_body, fields, files, timeout)
         except http.HttpError as exc:
-            raise StepError(self._error(exc, url)) from None
+            if files and _cut_off(exc):
+                # The service answered (and hung up) while the file was still being sent, so its answer is lost:
+                # usually it refused the upload, e.g. as too big for it (docs/DECISIONS.md).
+                raise StepError(f"The {self.name} closed the connection while the file was being sent: it most "
+                                f"likely refused the upload (too big for it?), or restarted. ({exc})") from None
+            raise StepError(self._error(exc, self.base_url(settings) + path)) from None
         if not isinstance(data, dict):
             raise StepError(f"{self.base_url(settings)} didn't answer like the {self.name}. Check the service URL.")
         return data
@@ -72,12 +92,21 @@ class Service:
         if problems:
             raise StepError(problems[0].message)
 
-    def health(self, settings: dict[str, Any], timeout: float = 8) -> tuple[dict[str, Any] | None, list[Problem]]:
-        """GET /api/health. -> (its answer, []) or (None, [the problem]) when it can't be reached or isn't ok."""
+    def health(self, settings: dict[str, Any],
+               timeout: float = HEALTH_TIMEOUT) -> tuple[dict[str, Any] | None, list[Problem]]:
+        """GET /api/health. -> (its answer, []) or (None, [the problem]). A definite failure blocks the job; a
+        slow answer is only a warning: the job may still work, and its own requests report what goes wrong."""
+        url = self.base_url(settings) + "/api/health"
         try:
-            answer = self.call(settings, "GET", "/api/health", timeout=timeout)
-        except StepError as exc:
-            return None, [Problem(str(exc), fix="recheck")]
+            _, answer = self._request(settings, "GET", "/api/health", None, None, (), (), timeout)
+        except http.HttpError as exc:
+            if exc.timed_out:
+                return None, [Problem(f"Couldn't confirm the {self.name} is up: it didn't answer within "
+                                      f"{timeout:g} s. You can still run the job.", blocking=False, fix="recheck")]
+            return None, [Problem(self._error(exc, url), fix="recheck")]
+        if not isinstance(answer, dict):
+            return None, [Problem(f"{self.base_url(settings)} didn't answer like the {self.name}. "
+                                  "Check the service URL.", fix="recheck")]
         if answer.get("ok") is not True:
             return None, [Problem(f"the {self.name} isn't ready (its health check failed).", fix="recheck")]
         return answer, []

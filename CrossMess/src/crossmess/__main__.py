@@ -3,6 +3,11 @@
   serve           start the gateway (default 127.0.0.1:8766; put `tailscale serve` in front of it)
   gateway-key     print the gateway's public key, creating the key first if needed
   ntfy-setup      write ntfy's server.yml and the gateway (write) and device (read) tokens
+  nats-setup      Phase B: the gateway's NATS key and nats-server.conf (JetStream, per-device permissions)
+  nats-run        run nats-server with that config and apply changes to it (add/remove-device)
+  add-device      create a device's NATS key (shown once) limited to its channels
+  remove-device   revoke a device's NATS key
+  devices         list NATS devices and their channels
   ntfy-run        run ntfy with that config, without a console window, appending to a log
   add-sender      create a sender and write its credentials file (shown once, not kept here)
   remove-sender   revoke a sender
@@ -49,7 +54,9 @@ def main(argv=None) -> int:
     serve.add_argument("--ntfy", default="http://127.0.0.1:2586", help="ntfy base URL (default %(default)s)")
     serve.add_argument("--ntfy-token-file", type=Path, help="file holding an ntfy access token, if ntfy needs one")
     serve.add_argument("--data", type=Path, default=PROJECT / "data", help="audit log folder")
-    serve.add_argument("--max-envelope", type=int, default=4096, help="ntfy's message-size-limit (default 4096)")
+    serve.add_argument("--nats", help="publish to this NATS server instead of ntfy (Phase B), e.g. nats://127.0.0.1:4222")
+    serve.add_argument("--max-envelope", type=int,
+                       help="largest envelope to publish (default 4096 for ntfy's limit, 98304 for NATS)")
     serve.add_argument("--rate", type=int, default=30, help="messages per sender per minute (default 30)")
     serve.add_argument("--log-file", help="append the log here instead of printing it")
 
@@ -62,6 +69,23 @@ def main(argv=None) -> int:
     run = sub.add_parser("ntfy-run", help="run ntfy with <config>/ntfy/server.yml, no console window, output to a log")
     run.add_argument("--ntfy-exe", required=True)
     run.add_argument("--log-file", type=Path, required=True)
+
+    nsetup = sub.add_parser("nats-setup", help="write nats-server.conf and the gateway's NATS key")
+    nsetup.add_argument("--listen", default="127.0.0.1:4222")
+
+    nrun = sub.add_parser("nats-run", help="run nats-server with <config>/nats/nats-server.conf")
+    nrun.add_argument("--nats-exe", required=True)
+    nrun.add_argument("--log-file", type=Path, required=True)
+
+    adev = sub.add_parser("add-device", help="create a device's NATS key")
+    adev.add_argument("name")
+    adev.add_argument("--channels", required=True, help="comma-separated channels it may receive")
+    adev.add_argument("--out", type=Path, help="seed file (default <config>/<name>.device.nk)")
+
+    rdev = sub.add_parser("remove-device", help="revoke a device's NATS key")
+    rdev.add_argument("name")
+
+    sub.add_parser("devices", help="list NATS devices")
 
     add = sub.add_parser("add-sender", help="create a sender")
     add.add_argument("name")
@@ -78,7 +102,10 @@ def main(argv=None) -> int:
     sub.add_parser("senders", help="list senders")
 
     init = sub.add_parser("device-init", help="write <config>/device.toml for this device's agent")
-    init.add_argument("--ntfy", required=True, help="ntfy URL, e.g. https://<machine>.<tailnet>.ts.net:2586")
+    broker = init.add_mutually_exclusive_group(required=True)
+    broker.add_argument("--ntfy", help="ntfy URL, e.g. https://<machine>.<tailnet>.ts.net:2586")
+    broker.add_argument("--nats", help="NATS URL (Phase B), e.g. nats://<machine>.<tailnet>.ts.net:4222")
+    init.add_argument("--name", help="with --nats: this device's name from add-device")
     init.add_argument("--gateway-key", help="the gateway's public key (default: this machine's gateway)")
     init.add_argument("--token-file", default="ntfy-device.token", help="device token, relative to the config folder")
     init.add_argument("--force", action="store_true", help="replace an existing device.toml")
@@ -125,6 +152,9 @@ def main(argv=None) -> int:
         with args.log_file.open("a", encoding="utf-8") as log:
             command = [args.ntfy_exe, "serve", "--config", str(args.config / "ntfy" / "server.yml")]
             return subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, creationflags=flags).returncode
+
+    if args.command in ("nats-setup", "nats-run", "add-device", "remove-device", "devices"):
+        return nats_command(args)
 
     if args.command == "add-sender":
         channels = [c.strip() for c in args.channels.split(",") if c.strip()]
@@ -184,29 +214,97 @@ def main(argv=None) -> int:
             logging.error("%s", error)
             return 2
         agent = DeviceAgent(config, Ruleset.load(), args.data, Clipboard(), Notifier())
-        logging.info("courier device agent: %s -> %s", ", ".join(sorted(config.subscriptions)), config.ntfy)
+        broker = config.nats.url if config.nats else config.ntfy
+        logging.info("crossmess device agent: %s -> %s", ", ".join(sorted(config.subscriptions)), broker)
         try:
-            subscribe(config, agent, args.data / "device-state.json")
+            if config.nats:
+                run_nats_device(config, agent)
+            else:
+                subscribe(config, agent, args.data / "device-state.json")
         except KeyboardInterrupt:
             pass
         return 0
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
                         filename=args.log_file, encoding="utf-8")
-    token = args.ntfy_token_file.read_text(encoding="utf-8").strip() if args.ntfy_token_file else None
+    rules = Ruleset.load()
+    if args.nats:
+        from crossmess.nats_bus import NatsPublisher
+
+        publish = NatsPublisher(args.nats, args.config / "nats-gateway.nk", args.config / "devices.json",
+                                max_age_s=int(rules.limits["max_lifetime_s"])).start()
+        broker, max_envelope = args.nats, args.max_envelope or 98304
+    else:
+        token = args.ntfy_token_file.read_text(encoding="utf-8").strip() if args.ntfy_token_file else None
+        publish, broker, max_envelope = publisher(args.ntfy, token), args.ntfy, args.max_envelope or 4096
     service = Service(
-        Ruleset.load(), load_gateway_key(args.config / "gateway.key"), senders, publisher(args.ntfy, token),
-        args.data, rate=RateLimit(args.rate, 60), max_envelope=args.max_envelope,
+        rules, load_gateway_key(args.config / "gateway.key"), senders, publish,
+        args.data, rate=RateLimit(args.rate, 60), max_envelope=max_envelope,
     )
     server = make_server(service, args.host, args.port)
     info = service.describe()
-    logging.info("courier gateway on http://%s:%d -> %s; key %s; ruleset %s",
-                 args.host, args.port, args.ntfy, info["public_key"], info["ruleset"])
+    logging.info("crossmess gateway on http://%s:%d -> %s; key %s; ruleset %s",
+                 args.host, args.port, broker, info["public_key"], info["ruleset"])
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if args.nats:
+            publish.close()
     return 0
+
+
+def nats_command(args) -> int:
+    from crossmess import nats_setup
+
+    devices = nats_setup.Devices(args.config / "devices.json")
+    try:
+        if args.command == "nats-setup":
+            print(nats_setup.setup(args.config, args.listen))
+            return 0
+        if args.command == "nats-run":
+            conf = args.config / "nats" / "nats-server.conf"
+            return nats_setup.run_server(args.nats_exe, conf, args.log_file)
+        if args.command == "devices":
+            for name, d in sorted(devices.records().items()):
+                print(f"{name:24} {', '.join(d.channels)}")
+            return 0
+        if args.command == "add-device":
+            seed, public = nats_setup.new_user_seed()
+            channels = [c.strip() for c in args.channels.split(",") if c.strip()]
+            device = devices.add(args.name, channels, public)
+            out = args.out or args.config / f"{args.name}.device.nk"
+            write_private(out, seed + "\n")
+            nats_setup.rewrite(args.config)
+            print(f"device {device.name!r} may receive: {', '.join(device.channels)}")
+            print(f"key: {out}  (copy it to that device's config folder; only its public half is kept here)")
+            print("nats-run applies the change within seconds; the gateway creates its consumer on the next message.")
+            return 0
+        if args.command == "remove-device":
+            if not devices.remove(args.name):
+                print(f"crossmess: no device named {args.name!r}", file=sys.stderr)
+                return 1
+            nats_setup.rewrite(args.config)
+            print(f"removed {args.name!r}; its key stops working when nats-run applies the change")
+            return 0
+    except ValueError as error:
+        print(f"crossmess: {error}", file=sys.stderr)
+        return 2
+    raise AssertionError(args.command)
+
+
+def run_nats_device(config: DeviceConfig, agent: DeviceAgent) -> None:
+    import asyncio
+
+    from crossmess.nats_bus import run_device
+
+    async def main() -> None:
+        stop = asyncio.Event()
+        await run_device(config.nats.url, config.nats.name, config.nats.seed, sorted(config.subscriptions),
+                         agent.handle, stop)
+
+    asyncio.run(main())
 
 
 DEVICE_TOML = """\
@@ -245,12 +343,26 @@ def device_init(args) -> int:
         except FileNotFoundError:
             print("crossmess: no gateway on this machine; pass --gateway-key", file=sys.stderr)
             return 2
-    if not (args.config / args.token_file).is_file():
-        print(f"crossmess: warning: {args.config / args.token_file} doesn't exist yet; copy the device token there",
+    if args.nats:
+        if not args.name:
+            print("crossmess: --nats needs --name (the name given to add-device)", file=sys.stderr)
+            return 2
+        secret = f"{args.name}.device.nk"
+        text = DEVICE_TOML.format(ntfy='""', token_file='""', gateway_key=json.dumps(key))
+        text = text.replace('ntfy = ""\ntoken_file = ""\n', "")
+        nats_table = ("[nats]  # Phase B broker; remove this table (and add ntfy, token_file) to go back to ntfy\n"
+                      f"url = {json.dumps(args.nats)}\nname = {json.dumps(args.name)}\n"
+                      f"seed_file = {json.dumps(secret)}  # from add-device, in this folder\n\n")
+        text = text.replace("[[subscriptions]]", nats_table + "[[subscriptions]]", 1)
+    else:
+        secret = args.token_file
+        text = DEVICE_TOML.format(ntfy=json.dumps(args.ntfy.rstrip("/")), token_file=json.dumps(args.token_file),
+                                  gateway_key=json.dumps(key))
+    if not (args.config / secret).is_file():
+        print(f"crossmess: warning: {args.config / secret} doesn't exist yet; copy it there from the gateway machine",
               file=sys.stderr)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(DEVICE_TOML.format(ntfy=json.dumps(args.ntfy.rstrip("/")), token_file=json.dumps(args.token_file),
-                                       gateway_key=json.dumps(key)), encoding="utf-8", newline="\n")
+    path.write_text(text, encoding="utf-8", newline="\n")
     print(path)
     return 0
 

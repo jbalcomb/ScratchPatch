@@ -1,5 +1,6 @@
-"""Android's "All files access" (MANAGE_EXTERNAL_STORAGE), needed to read archives and write
-extracted files anywhere on the phone. Uses the flet-permission-handler plugin (in the APK).
+"""Android's "All files access" (MANAGE_EXTERNAL_STORAGE): without it Android hides other apps' files (a
+downloaded PDF, an archive) from TaskDeck, and TaskDeck can't write outside its own folder. The app requires it
+at startup (``file_access_gate``). Uses the flet-permission-handler plugin (in the APK).
 On a desktop there is nothing to ask for."""
 
 from __future__ import annotations

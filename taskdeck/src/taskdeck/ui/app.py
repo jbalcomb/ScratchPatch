@@ -29,6 +29,7 @@ from .settings_view import JobSettingsScreen
 from . import accounts
 from .background import BackgroundKeeper
 from .diagnostics import DiagnosticsSync
+from .file_access_gate import FileAccessGate
 from .network import NetworkMonitor
 from .palette import CommandPalette
 from .vault_backend import make_backend
@@ -120,6 +121,10 @@ class TaskDeckApp:
             boot.listeners.clear()  # drop listeners from a previous (reloaded) app instance
             boot.listeners.append(self.on_update_ready)
         self._start_plugins()
+        # Android's "All files access": until it's on, a screen covers the app asking for it.
+        self.file_gate = FileAccessGate(self)
+        if getattr(page, "run_task", None):
+            page.run_task(self.file_gate.check)
 
     def _start_plugins(self) -> None:
         """Jobs with work that runs without their screen (e.g. Voice notes sending queued recordings)
@@ -167,10 +172,22 @@ class TaskDeckApp:
 
     def push(self, screen) -> None:
         self.stack.append(screen)
-        self.page.views.append(screen.view)
+        gate = getattr(self, "file_gate", None)
+        if gate and gate.shown:  # opened meanwhile (e.g. from the palette): stays under the file access screen
+            self.page.views.insert(self.page.views.index(gate.view), screen.view)
+        else:
+            self.page.views.append(screen.view)
         self.page.update()
 
+    @property
+    def gated(self) -> bool:
+        """The file access screen is up: Back doesn't leave it."""
+        gate = getattr(self, "file_gate", None)
+        return bool(gate and gate.shown)
+
     def on_view_pop(self, e) -> None:
+        if self.gated:
+            return
         if len(self.page.views) > 1:
             self.page.views.pop()
             left = self.stack.pop()
@@ -180,6 +197,8 @@ class TaskDeckApp:
             self.page.update()
 
     def back(self) -> None:
+        if self.gated:
+            return
         if self.palette.open:
             self.palette.close()
         elif len(self.page.views) > 1:
@@ -277,6 +296,8 @@ class TaskDeckApp:
         elif e.state in (ft.AppLifecycleState.SHOW, ft.AppLifecycleState.RESUME):
             away = time.time() - self._hidden_at if self._hidden_at else 0
             self._hidden_at = None
+            if getattr(self, "file_gate", None):  # turned on (or off) in Android's settings meanwhile
+                self.page.run_task(self.file_gate.check)
             if away > LOCK_AFTER and self.vault.available and self.vault.unlocked:
                 self.lock_credentials()
                 top = self.top_job_screen

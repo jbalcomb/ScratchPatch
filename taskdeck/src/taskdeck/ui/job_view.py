@@ -124,7 +124,9 @@ class JobScreen:
 
     @property
     def blocked(self) -> bool:
-        return self.checking or any(p.blocking for p in self.problems) or bool(self.task and self.task.running)
+        # Not while the online check runs: it's a courtesy, and the job's own requests report their errors
+        # (docs/DECISIONS.md, "Online checks never make you wait").
+        return any(p.blocking for p in self.problems) or bool(self.task and self.task.running)
 
     def check_ready(self) -> None:
         """Run the job's checks: offline ones now, network ones in the background."""
