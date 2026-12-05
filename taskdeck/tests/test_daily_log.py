@@ -485,12 +485,12 @@ def test_day_off_rule():
     from taskdeck.jobs.daily_log.record import COLUMNS, day_off_record
 
     today = date(2026, 12, 5)
-    for text in ("12/3 off", "12/3/2026 OFF", "Dec 3 day off", "Wednesday, December 3rd - off", "12-3 Off.",
-                 "12/3  didn’t work"):
+    for text in ("12/3 Off", "12/3/2026 OFF", "Dec 3 off", "Wednesday, December 3rd - off", "12-3 Off."):
         record = day_off_record(text, today)
         assert record and record["date"] == "12/03/2026", text
         assert all(record[c.field] == "-" for c in COLUMNS if c.field != "date")
-    for text in ("12/3 off\nOnline at 10:00", "12/3", "off", "12/3 offline at 9", "Friday October 16th\n13 orders"):
+    for text in ("12/3 off\nOnline at 10:00", "12/3", "off", "12/3 offline at 9", "Friday October 16th\n13 orders",
+                 "12/3 day off", "12/3 didn't work"):  # just "Off"
         assert day_off_record(text, today) is None, text
 
 
@@ -547,3 +547,61 @@ def test_day_off_row_saves_as_hyphens():
     row = backend.values[1]
     assert row[0] in ("12/3/2026", "12/03/2026") and set(row[1:len(HEADERS)]) == {"-"}
     assert not reconcile.plan(backend.rows()).changed  # the sheet check is happy with it
+
+
+# ---- several days in one paste ----------------------------------------------------------------------------
+
+MULTI = "Friday October 16th\nStart time 10:38\n\n13 orders for $187.82\n\n12/3 Off\n\nWed Dec 4\nOnline at 0945"
+
+
+def test_split_logs_on_a_blank_line_before_a_date():
+    from taskdeck.jobs.daily_log.record import split_logs
+
+    assert split_logs(MULTI) == ["Friday October 16th\nStart time 10:38\n\n13 orders for $187.82", "12/3 Off",
+                                 "Wed Dec 4\nOnline at 0945"]  # the blank line inside the first log stays
+    assert split_logs("Friday October 16th\n13 orders\n") == ["Friday October 16th\n13 orders"]
+
+
+def test_several_days_parse_and_save_in_order(monkeypatch):
+    from taskdeck.jobs.daily_log import PLUGIN
+
+    asked = []
+
+    def ask_model(log, settings):
+        asked.append(log.splitlines()[0])
+        month, day = (10, 16) if "October" in log else (12, 4)
+        return {**SAMPLE_RAW, "month": month, "day": day}, "AI Workstation"
+    monkeypatch.setattr(extract, "ask_model", ask_model)
+    report = PLUGIN.run({"log": MULTI}, settings={"llm_url": "http://ws:8080/v1"})
+    assert report.ok, report.error
+    assert asked == ["Friday October 16th", "Wed Dec 4"]  # the day off needs no model
+    records = report.result.payload
+    assert [r["date"][:5] for r in records] == ["10/16", "12/03", "12/04"]
+    assert report.result.title == "3 rows, saved in this order"
+    assert report.result.rows[0][0].startswith("— Row 1: 10/16")
+
+    backend = FakeBackend(HEADERS)
+    monkeypatch.setattr(sheets, "make_backend", lambda settings: backend)
+    message = PLUGIN.commit(records, {})
+    assert message.count("Saved row") == 3 and len(backend.rows()) == 4  # headers + the 3 days, in order
+    assert message.index("10/16") < message.index("12/03") < message.index("12/04")
+
+
+def test_several_days_stop_at_a_row_that_needs_an_ok(monkeypatch):
+    from taskdeck.core import NeedsConfirmation
+    from taskdeck.jobs.daily_log import PLUGIN
+    from taskdeck.jobs.daily_log.record import day_off_record
+
+    first = build_record({**SAMPLE_RAW, "month": 10, "day": 16}, TODAY)
+    second = {**first, "date": "10/17/2026"}
+    third = day_off_record("10/18 Off", TODAY)
+    backend = FakeBackend(HEADERS)
+    monkeypatch.setattr(sheets, "make_backend", lambda settings: backend)
+    sheets.save_record({**second, "earnings": 1.0}, backend)  # 10/17 is already there, different
+    with pytest.raises(NeedsConfirmation) as ask:
+        PLUGIN.commit([first, second, third], {})
+    assert str(ask.value).startswith("Saved so far: Saved row for 10/16")
+    assert ask.value.confirm_label.endswith("and save the rest")
+    message = PLUGIN.commit(ask.value.payload, {})  # the button: replace 10/17, then the rest
+    assert message.startswith("Replaced row 2") and "10/18" in message
+    assert len(backend.rows()) == 4  # headers + 3 days, no duplicates

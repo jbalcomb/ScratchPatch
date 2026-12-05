@@ -92,11 +92,28 @@ def resolve_date(month: Any, day: Any, today: date | None = None) -> str | None:
 _MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 _WEEKDAYS = r"(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|urday)?"
 # What's left after the date, meaning "I didn't work that day".
-DAY_OFF_WORDS = {"off", "day off", "off day", "off today", "not working", "didn't work", "did not work", "no work"}
+DAY_OFF_WORDS = {"off"}
+_DATE_START = re.compile(r"^\s*(?:" + _WEEKDAYS + r"\b\.?,?\s*)?(?:\d{1,2}[/-]\d{1,2}\b|(?:"
+                         + "|".join(_MONTHS) + r")[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b)", re.I)
+
+
+def split_logs(text: str) -> list[str]:
+    """Several days pasted at once, separated by a blank line (Enter twice). A blank line only starts a new
+    log when what follows starts with a date (every log does), so a blank line inside one log doesn't split it."""
+    logs: list[str] = []
+    for chunk in re.split(r"\n[ \t]*\n", text.strip()):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if logs and not _DATE_START.match(chunk):
+            logs[-1] += "\n\n" + chunk
+        else:
+            logs.append(chunk)
+    return logs
 
 
 def day_off_record(text: str, today: date | None = None) -> dict[str, Any] | None:
-    """A log that is only a date and "off" (e.g. "12/3 off", "Wed Dec 3 - day off"): the date, and "-" in
+    """A log that is only a date and "Off" (e.g. "12/3 Off", "Wed Dec 3 - off"): the date, and "-" in
     every other column (a known-missing value; see reconcile). None for anything else, which goes to the model.
     Decided here, not by the model, so it always works, even with no model reachable."""
     t = " ".join(text.lower().replace("\u2019", "'").split())

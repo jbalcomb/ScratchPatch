@@ -118,3 +118,14 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
 
 - Gas math beyond miles driven (gallons, cost, MPG)?
 - Will Batch Count be written into the log, or stay blank?
+
+## Several days at once, and days off
+
+* **Several days in one paste:** put a blank line (Enter twice) between them. A blank line only starts a
+  new day when the next line begins with a date, so a blank line inside one day's log doesn't split it. Each
+  day gets its own preview; **Save to sheet** saves them in order. If one needs your OK (its date already has
+  a row with other values), it stops there, says what it already saved, and the button replaces that row and
+  saves the rest.
+* **A day off:** just the date and `Off` (e.g. `12/3 Off`). That's decided without a model: the date, and
+  `-` in every other column.
+* After a successful save the log is cleared, ready for the next one.

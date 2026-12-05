@@ -1,7 +1,8 @@
 """Daily Log → Google Sheet: parse a pasted delivery log with the local AI model,
 preview the row, and append it to the sheet on confirmation (see docs/jobs/daily_log.md)."""
 
-from taskdeck.core import Field, JobPlugin, Pipeline, Problem, Result, SettingsAction, Stage, StepError, step
+from taskdeck.core import (Field, JobPlugin, NeedsConfirmation, Pipeline, Problem, Result, SettingsAction, Stage,
+                           StepError, step)
 from taskdeck.shared.google import GoogleError
 from taskdeck.shared import tailscale
 from taskdeck.shared.http import HttpError, reachable
@@ -9,40 +10,67 @@ from taskdeck.shared import steps
 
 from . import extract, reconcile, reconcile_job, sheets
 from .config import SETTINGS
-from .record import COLUMNS, build_record, day_off_record, display_value, header_problems, missing_fields
+from .record import (COLUMNS, build_record, day_off_record, display_value, header_problems, missing_fields,
+                     split_logs)
 
 
 @step(Stage.VALIDATE)
 def model_configured(ctx):
-    ctx["day_off"] = day_off_record(ctx["log"])  # "12/3 off": no model needed
-    if not ctx["day_off"] and not any(e.configured for e in extract.endpoints(ctx.settings)):
+    ctx["logs"] = split_logs(ctx["log"])  # several days at once, a blank line between them
+    ctx["day_off"] = [day_off_record(log) for log in ctx["logs"]]  # "12/3 Off": no model needed
+    if not all(ctx["day_off"]) and not any(e.configured for e in extract.endpoints(ctx.settings)):
         raise StepError("Set the AI Workstation URL or a Gemini API key in this job's settings (the tune icon at the top).")
 
 
 @step(Stage.EXECUTE, name="ask AI model")
 def extract_values(ctx):
-    if ctx["day_off"]:
-        ctx["parsed_by"] = "the day-off rule"
-        return
-    ctx["raw"], ctx["parsed_by"] = extract.ask_model(ctx["log"], ctx.settings)
+    ctx["raw"], ctx["parsed_by"] = [], []
+    many = len(ctx["logs"]) > 1
+    for i, (log, off) in enumerate(zip(ctx["logs"], ctx["day_off"]), 1):
+        if many:
+            ctx.status(f"log {i} of {len(ctx['logs'])}", i - 1, len(ctx["logs"]))
+        if off:
+            raw, by = None, "the day-off rule"
+        else:
+            try:
+                raw, by = extract.ask_model(log, ctx.settings)
+            except StepError as exc:
+                raise StepError(f"Log {i} ({log.splitlines()[0][:40]}): {exc}" if many else str(exc)) from None
+        ctx["raw"].append(raw)
+        ctx["parsed_by"].append(by)
 
 
 @step(Stage.EXECUTE)
 def calculate(ctx):
-    ctx["record"] = ctx["day_off"] or build_record(ctx["raw"])
+    ctx["records"] = [off or build_record(raw) for off, raw in zip(ctx["day_off"], ctx["raw"])]
+
+
+def _rows(record: dict) -> list[tuple[str, str]]:
+    return [(c.label, display_value(c.field, record.get(c.field))) for c in COLUMNS]
 
 
 @step(Stage.PRESENT)
 def preview(ctx):
-    record = ctx["record"]
-    missing = missing_fields(record)
-    ctx.result = Result(
-        title=(f"Row for {record['date']}" if record.get("date") else "Row preview")
-              + (f" · parsed by {ctx.get('parsed_by')}" if ctx.get("parsed_by") else ""),
-        rows=[(c.label, display_value(c.field, record.get(c.field))) for c in COLUMNS],
-        warning=f"Not found: {', '.join(missing)}." if missing else None,
-        payload=record,
-    )
+    records, by = ctx["records"], ctx["parsed_by"]
+    if len(records) == 1:
+        record = records[0]
+        missing = missing_fields(record)
+        ctx.result = Result(
+            title=(f"Row for {record['date']}" if record.get("date") else "Row preview") + f" · parsed by {by[0]}",
+            rows=_rows(record),
+            warning=f"Not found: {', '.join(missing)}." if missing else None,
+            payload=record,
+        )
+        return
+    rows, warnings = [], []
+    for i, (record, parsed_by) in enumerate(zip(records, by), 1):
+        rows.append((f"— Row {i}: {record.get('date') or 'no date'} —", f"parsed by {parsed_by}"))
+        rows += _rows(record)
+        missing = missing_fields(record)
+        if missing:
+            warnings.append(f"Row {i} ({record.get('date') or 'no date'}) not found: {', '.join(missing)}.")
+    ctx.result = Result(title=f"{len(records)} rows, saved in this order", rows=rows,
+                        warning=" ".join(warnings) or None, payload=records)
 
 
 class DailyLog(JobPlugin):
@@ -52,7 +80,8 @@ class DailyLog(JobPlugin):
     category = "Work"
     icon = "LOCAL_SHIPPING_OUTLINED"
     tags = ("instacart", "gig", "delivery", "mileage", "gas", "earnings", "google sheets", "log")
-    fields = (Field.multiline("log", "Paste today's log", required=True, lines=12),)
+    fields = (Field.multiline("log", "Paste today's log", required=True, lines=12,
+                              help="Several days at once: a blank line between them"),)
     settings = SETTINGS
     settings_actions = (SettingsAction("Test AI models", extract.test_models, icon="NETWORK_CHECK"),)
     run_label = "Parse log"
@@ -110,9 +139,24 @@ class DailyLog(JobPlugin):
         return Pipeline([steps.require("log"), model_configured, extract_values, calculate, preview])
 
     def commit(self, payload, settings):
-        if not isinstance(payload, dict) or "date" not in payload:
+        records = payload if isinstance(payload, list) else [payload]
+        if not records or not all(isinstance(r, dict) and "date" in r for r in records):
             raise StepError("Nothing to save. Parse the log first.")
-        return sheets.save_record(payload, sheets.make_backend(settings))
+        backend = sheets.make_backend(settings)
+        if len(records) == 1:
+            return sheets.save_record(records[0], backend)
+        done: list[str] = []  # one at a time, in order; a row that needs an OK stops here and asks
+        for i, record in enumerate(records):
+            try:
+                done.append(sheets.save_record(record, backend))
+            except NeedsConfirmation as ask:
+                before = f"Saved so far: {'; '.join(done)}. " if done else ""
+                raise NeedsConfirmation(before + str(ask), ask.confirm_label + (" and save the rest" if
+                                        i < len(records) - 1 else ""), [ask.payload, *records[i + 1:]]) from None
+            except StepError as exc:
+                before = f"Saved so far: {'; '.join(done)}. " if done else ""
+                raise StepError(f"{before}{record.get('date')}: {exc}") from None
+        return "; ".join(done)
 
 
 PLUGIN = DailyLog()
