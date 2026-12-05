@@ -109,6 +109,62 @@ a phone screen anyway.
 
 **Revisit:** when a job is small enough to run on the phone itself.
 
+## A job can clear its inputs after a successful save
+*2026-12-05*
+
+**Decision:** a plug-in sets `clear_after_commit = True` when its inputs are used up once saved. After a
+successful commit the job screen clears them and shows the save message. Off by default. Daily Log to Sheet
+turns it on.
+
+**Why:** once a day's log is saved it's done with; the next one should start in an empty box.
+
+**Turned down:** clearing after every job. For most jobs the inputs are worth keeping, for example to run
+again with one change.
+
+---
+
+## Decisions made for the Daily Log plug-in
+
+### A day off is decided by a rule, not a model
+*2026-12-05*
+
+**Decision:** a log that is only a date and `Off` (e.g. `12/3 Off`) becomes a row with that date and `-` in
+every other column, without asking a model (`record.day_off_record`). `Off` is the only keyword.
+
+**Why:** a day off has nothing to parse. A rule gives the same answer every time, at once, and works with no
+model reachable.
+
+**Turned down:** other words for a day off. One word is easy to remember.
+
+### Several days in one paste are separated by a blank line
+*2026-12-05*
+
+**Decision:** a blank line starts a new day only when the next line begins with a date
+(`record.split_logs`). Each day is previewed, and the days are saved in order. If a save needs your OK
+(the date already has a row with other values), it stops there, says what's already saved, and the button
+replaces that row and saves the rest.
+
+**Why:** Enter twice is the easiest separator to type on a phone. Requiring a date after it keeps a blank
+line inside one day's log from splitting it.
+
+**Turned down:** a `---` line between days: harder to type, and an extra convention to remember.
+
+### Busy Gemini models are skipped, not waited for
+*2026-12-05*
+
+**Decision:** every model but the last gets one try, fails at once on a busy answer (429/5xx), and waits at
+most 15 s. Only the last model retries and waits 30 s (`extract.BUSY_GEMINI_TIMEOUT`,
+`llm.chat_json(retry_busy=...)`).
+
+**Why:** `gemini-flash-latest` took about 30 s to answer 503 "high demand", then was retried, so the
+fallback looked broken. `gemini-flash-lite-latest`, tried next, answers in about 1 s.
+
+**Revisit:** if Flash-Lite's parses turn out worse than Flash's on real logs.
+
+### Still open: more than one session in a day
+Some days have two shifts (split-day sessions). How to record them (one row per session, a session number)
+is not decided yet.
+
 ---
 
 ## Decisions made for the PDF Parser plug-in

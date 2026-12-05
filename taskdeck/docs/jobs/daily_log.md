@@ -53,10 +53,14 @@ Gemini models are tried in order: the configured model(s), then always `gemini-f
 tier has a per-model daily limit; on 2026-10-19 it was only 20 requests/day for `gemini-3.8-flash`**, so a second
 model doubles the allowance. Flash-Lite parsed the PRD sample correctly in about 1 s.
 
-* A daily-quota error (HTTP 429 with a long `retryDelay`) moves straight to the next model, and the message says
-  when it resets. A short `retryDelay` (≤ 20 s) is waited out once; busy errors (5xx) are retried after 2 s and 5 s.
-* Each Gemini request waits up to 30 s. Gemini sometimes *hangs* instead of answering (seen when the quota was
-  used up), so a stall moves on to the next model; only the last model is retried once.
+* A model that isn't the last one tried gets one quick chance: a busy answer (HTTP 429 or 5xx, such as
+  `gemini-flash-latest`'s 503 "high demand") moves straight to the next model, and it waits at most **15 s**
+  for an answer. Gemini sometimes *hangs* for about 30 s before saying it's busy (seen 2026-12-05), and
+  Flash-Lite answers in about 1 s, so waiting out the first model only delayed the parse.
+* The **last** model waits up to 30 s and retries: a short `retryDelay` (≤ 20 s) is waited out once, busy
+  errors (5xx) are retried after 2 s and 5 s, and a stall is retried once.
+* A daily-quota error (HTTP 429 with a long `retryDelay`) fails that model at once, and the message says when
+  it resets.
 * **Settings → Test AI models** sends one tiny request to each configured model and shows the result and time
   (each test counts toward the daily limit).
 
