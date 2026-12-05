@@ -72,6 +72,7 @@ class FakeService:
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setattr(pdf_parser, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(pdf_parser, "_limits", {})          # no limit remembered from another test
     fake = FakeService()
     yield fake
     fake.server.shutdown()
@@ -96,7 +97,7 @@ def test_discovered():
 def test_sends_the_pdf_waits_and_summarizes(service, pdf):
     report = run(service, pdf=str(pdf))
     assert report.ok, report.error
-    assert service.requests == [("POST", "/api/jobs")] + [("GET", f"/api/jobs/{JOB['id']}")] * 2
+    assert service.requests == [("GET", "/api/health"), ("POST", "/api/jobs")] + [("GET", f"/api/jobs/{JOB['id']}")] * 2
     assert service.uploads == [("pdf", "report.pdf", pdf.read_bytes())]
     r = report.result
     assert r.title == "report.pdf: 12 pages, 3 tables, 8 images kept, 1 to review"
@@ -209,15 +210,34 @@ def test_jobs_when_there_are_none(service):
     assert report.ok and report.result.title == "No PDFs parsed yet"
 
 
-def test_too_big_is_refused_before_reading_it(service, tmp_path, monkeypatch):
-    big = tmp_path / "big.pdf"
-    with big.open("wb") as f:
+def sparse_pdf(tmp_path, mb):
+    path = tmp_path / "big.pdf"
+    with path.open("wb") as f:
         f.write(b"%PDF-1.7\n")
-        f.truncate(pdf_parser.MAX_MB * 2**20 + 1)          # sparse: no real 512 MB written
+        f.truncate(mb * 2**20 + 1)                         # sparse: nothing that big is really written
+    return path
+
+
+def test_the_services_own_limit_is_checked_before_sending(service, tmp_path, monkeypatch):
+    service.health = {**service.health, "max_upload_mb": 3}
+    big = sparse_pdf(tmp_path, 3)
     monkeypatch.setattr(type(big), "read_bytes", lambda self: pytest.fail("read a file that's too big"))
     report = run(service, pdf=str(big))
-    assert not report.ok and report.error == "big.pdf is 512 MB; the service takes at most 512 MB."
-    assert service.requests == []
+    assert not report.ok and report.error == "big.pdf is 3 MB; the PDF parser service takes at most 3 MB."
+    assert service.requests == [("GET", "/api/health")]   # asked for the limit; nothing sent
+
+
+def test_the_limit_from_opening_the_job_is_used_without_asking_again(service, pdf):
+    service.health = {**service.health, "max_upload_mb": 100}
+    assert pdf_parser.PLUGIN.check_ready_online({"service_url": service.url}) == []
+    service.requests.clear()
+    report = run(service, pdf=str(pdf))
+    assert report.ok and service.requests[0] == ("POST", "/api/jobs")
+
+
+def test_an_older_service_without_a_limit_gets_the_fallback(service, tmp_path):
+    report = run(service, pdf=str(sparse_pdf(tmp_path, pdf_parser.MAX_MB)))   # its health has no max_upload_mb
+    assert report.error == f"big.pdf is {pdf_parser.MAX_MB} MB; the PDF parser service takes at most {pdf_parser.MAX_MB} MB."
 
 
 def test_unreachable_shows_the_real_error_after_the_tailscale_hint(monkeypatch):

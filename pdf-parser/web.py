@@ -5,7 +5,7 @@
     python web.py --host 127.0.0.1 --port 8096
 
     GET  /                    the latest jobs, with links to their files, review and zip
-    GET  /api/health          {ok, vision: {state, model, message, ...}, tesseract, queued}
+    GET  /api/health          {ok, vision: {state, model, message, ...}, tesseract, queued, max_upload_mb}
     POST /api/jobs            multipart, the PDF as field "pdf"  -> {id, status, url, zip}
     GET  /api/jobs            the latest 50 jobs
     GET  /api/jobs/<id>       {id, file, status: queued|running|done|failed, step, error, summary, url, zip}
@@ -257,7 +257,7 @@ def make_handler(jobs, vision):
                 if vision.state != "ok" and (not vision.checked_at or time.time() - vision.checked_at > RECHECK_SECONDS):
                     vision.check()
                 return self._send(200, {"ok": True, "vision": vision.health(), "tesseract": ocr.available(),
-                                        "queued": jobs.queue.qsize()})
+                                        "queued": jobs.queue.qsize(), "max_upload_mb": MAX_BYTES // 2**20})
             if path == "/api/jobs":
                 return self._send(200, {"jobs": jobs.recent()})
             if path == "/":
