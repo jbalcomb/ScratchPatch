@@ -21,7 +21,8 @@ SETTINGS = (
     Field.text("fallback_url", "Fallback URL", default=GEMINI_URL,
                help="Any OpenAI-compatible chat-completions endpoint works here."),
     Field.text("sheet_id", "Sheet ID", default=DEFAULT_SHEET_ID, required=True),
-    Field.text("sheet_tab", "Tab name", default="Sheet1"),
+    Field.text("sheet_tab", "Tab name", default="Database",
+               help="The tab of recorded values. Reconcile builds the “Estimated” tab from it."),
     Field.text("service_account_json", "Google service account key (JSON)", secret=True, importable=True, required=True,
                help="Tap Paste after copying the whole .json key text, or Import the file. Share the sheet with the key's "
                     "client_email as Editor."),

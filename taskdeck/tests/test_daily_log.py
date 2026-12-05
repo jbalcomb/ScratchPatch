@@ -145,6 +145,10 @@ class FakeBackend:
     def backup(self, title):
         self.backups.append(title)
 
+    def replace_tab(self, title, rows, marks, note):
+        self.tabs = getattr(self, "tabs", {})
+        self.tabs[title] = (rows, marks)
+
 
 ROW = build_row(build_record(SAMPLE_RAW, TODAY))
 
@@ -252,7 +256,12 @@ def test_reconcile_job_previews_then_applies_with_backup(monkeypatch):
     assert ok, msg
     assert len(backend.backups) == 1 and backend.backups[0] in msg
     assert backend.rows() == [HEADERS, DAY15, ROW, ["10/18/2026", "8:37", 303, "8:54"] + [""] * 11]
-    assert not reconcile_job.PLUGIN.run({}, settings=SETTINGS).result.payload  # now tidy: nothing to apply
+    assert "Estimated" in backend.tabs and "Estimated tab updated" in msg
+    again = reconcile_job.PLUGIN.run({}, settings=SETTINGS).result
+    assert again.title == "The Database tab is tidy" and again.payload["rows"] is None  # only the Estimated tab
+    backend.backups.clear()
+    ok, msg = reconcile_job.PLUGIN.try_commit(again.payload, SETTINGS)
+    assert ok and backend.backups == [] and msg == "Estimated tab updated"
 
 
 def test_reconcile_refuses_if_the_sheet_changed(monkeypatch):
@@ -605,3 +614,64 @@ def test_several_days_stop_at_a_row_that_needs_an_ok(monkeypatch):
     message = PLUGIN.commit(ask.value.payload, {})  # the button: replace 10/17, then the rest
     assert message.startswith("Replaced row 2") and "10/18" in message
     assert len(backend.rows()) == 4  # headers + 3 days, no duplicates
+
+
+# ---- the Estimated tab ---------------------------------------------------------------
+
+from taskdeck.jobs.daily_log import estimate  # noqa: E402
+
+
+def worked_day(d, dep, on, off, arr, **cells):
+    return row(date=d, departure_time=dep, online_time=on, offline_time=off, arrival_time=arr, earnings=100, **cells)
+
+
+TYPICAL = [worked_day(f"11/{d}/2026", "9:00", f"9:{15 + d % 5}", "20:00", f"20:{25 + d % 5}") for d in range(1, 8)]
+
+
+def test_typical_gaps_come_from_recorded_pairs_only():
+    how = estimate.typical(TYPICAL + [worked_day("11/9/2026", "9:00", "", "20:00", "-"),
+                                      worked_day("11/10/2026", "9:00", "17:00", "20:00", "")])  # 8 h: a typo
+    assert how.gaps[("departure_time", "online_time")] == (17, 7)
+    assert how.gaps[("offline_time", "arrival_time")] == (27, 7)
+    assert estimate.typical(TYPICAL[:4]).gaps == {}  # too few days to say
+
+
+def test_estimates_fill_times_and_their_calculated_columns():
+    rows = TYPICAL + [worked_day("12/1/2026", "8:39", "", "21:00", "-")]
+    sheet = estimate.build(HEADERS, rows)
+    last = sheet.rows[-1]
+    assert last[3] == "8:56" and last[5] == "21:27"  # online = departure + 17, arrival = offline + 27
+    assert last[10] == 12.07 and last[11] == 12.8  # online and on-clock hours from them
+    assert last[-1] == "Online, Arr time, Online hrs, Onclock hrs"
+    assert {(len(sheet.rows) - 1, c) for c in (3, 5, 10, 11)} <= set(sheet.marks)
+    assert sheet.rows[0][-1] == "Estimated"
+    assert rows[-1][3] == ""  # the Database row itself is untouched
+
+
+def test_recorded_hours_beat_the_typical_gap():
+    sheet = estimate.build(HEADERS, TYPICAL + [worked_day("12/2/2026", "8:00", "", "20:00", "", online_hours=10.5)])
+    assert sheet.rows[-1][3] == "9:30"
+
+
+def test_days_off_and_counts_are_never_estimated():
+    off = row(**{c.field: "-" for c in COLUMNS if c.field != "date"}, date="12/3/2026")
+    sheet = estimate.build(HEADERS, TYPICAL + [off])
+    assert sheet.rows[-1][:-1] == off and sheet.rows[-1][-1] == ""
+
+
+def test_active_hours_is_copied_and_checked():
+    headers = HEADERS + ["Active Hours"]
+    day = worked_day("9/18/2026", "16:09", "16:19", "21:06", "", online_hours=4.78) + [4.78]
+    assert estimate.build(headers, [day]).rows[1][15] == 4.78
+    (remark,) = estimate.suspect_active_hours(headers, [day])
+    assert "Row 2" in remark and "same as Online Hours" in remark
+
+
+def test_impossible_miles_are_flagged():
+    (remark,) = estimate.suspect_miles([row(date="11/12/2026", departure_mileage=4002, arrival_mileage=259,
+                                            miles_driven=3743)])
+    assert "3743" in remark and "4002 → 259" in remark
+
+
+def test_old_tab_name_means_the_database_tab():
+    assert sheets.tab_name({"sheet_tab": "Sheet1"}) == sheets.tab_name({}) == "Database"

@@ -255,6 +255,22 @@ class SheetsClient:
             raise self._explain(exc) from None
         return True
 
+    def batch_update(self, requests: list[dict[str, Any]]) -> None:
+        """spreadsheets.batchUpdate: formatting, notes, tab changes, all applied together or not at all."""
+        if not requests:
+            return
+        try:
+            post_json(f"{SHEETS_API}/{urllib.parse.quote(self.spreadsheet_id)}:batchUpdate", {"requests": requests},
+                      headers=self._headers(), timeout=self.timeout)
+        except HttpError as exc:
+            raise self._explain(exc) from None
+
+    def tab_id(self, title: str) -> int:
+        tab = next((t for t in self.tabs() if t.get("title") == title), None)
+        if tab is None:
+            raise GoogleError(f"Tab “{title}” not found in the spreadsheet. Check the tab name.")
+        return int(tab.get("sheetId", 0))
+
     def clear(self, rng: str) -> None:
         """Empty the cells in ``rng`` (values only; formatting stays)."""
         try:

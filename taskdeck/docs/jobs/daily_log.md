@@ -36,7 +36,7 @@ Open the job, tap the **tune** icon (top right):
 | Gemini model(s) | `gemini-flash-latest` by default (resolved to `gemini-3.8-flash` on 2026-10-18); comma-separated list allowed. `gemini-flash-lite-latest` is always tried last. |
 | Fallback URL | Gemini's OpenAI-compatible endpoint by default; any OpenAI-compatible chat API works |
 | Sheet ID | pre-filled with the Instacart sheet |
-| Tab name | `Sheet1` |
+| Tab name | `Database` (the tab of recorded values; a phone still set to `Sheet1` uses `Database`) |
 | Google service account key | tap **Import file…** and pick the `.json`, or paste its contents |
 
 llama.cpp must listen on the network, not just loopback: start it with `--host 0.0.0.0` (or the
@@ -117,6 +117,27 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
 | Stale preview can't be saved / no double save | the host's job screen: editing any input discards the preview; the Save button is disabled while saving and after success |
 | Adding a note type | prompt key in `extract.py`, calculation in `record.build_record`, one `Column` in `record.COLUMNS` |
 | Acceptance tests | `tests/test_daily_log.py` (§8 example, no gas, two gas stops, midnight, missing fields, headers missing/swapped, model errors) |
+
+## Two tabs: Database and Estimated
+
+* **Database** holds only what was actually recorded, plus columns calculated from recorded values.
+  Daily Log to Sheet writes here, and nothing estimated is ever written here.
+* **Estimated** is for reading and charts. **Reconcile Daily Log sheet** rebuilds it from the Database
+  every time you tap **Update sheet**, after any fixes to the Database. Edit the Database, never this tab:
+  it's overwritten.
+  * Estimated cells are in grey italics, and the last column lists what was estimated that day.
+  * A time comes from its partner time and the typical gap between them, measured from the Database's
+    recorded days (the median, needing at least 5 days): Online = Departure + gap, Arrival = Offline + gap,
+    and back. On 2026-12-05: Departure → Online 19 min, Offline → Arrival 25 min.
+  * A recorded Online or Onclock Hours value fixes a missing end exactly, so it's used before the typical gap.
+  * Hours and Miles Driven are then calculated from the filled-in values. Miles Driven with no mileage
+    readings comes from on-clock hours × typical miles per on-clock hour (15.8 on 2026-12-05).
+  * Never estimated: mileage readings, batch and order counts, earnings, gas, Active Hours, and days off.
+  * The gap is a median, so the odd unusual day barely moves it. A gap over 3 hours, or a Miles Driven
+    below 0 or over 500, is treated as a typo and left out.
+* **Active Hours** (column P) is copied across as it is. It's meant to be Instacart's time on batches;
+  the reconcile check points out rows where it equals Online Hours, which means it was copied from there.
+  Reconcile also points out impossible Miles Driven values (e.g. 4002 → 259).
 
 ## Open questions (from the PRD, still open)
 

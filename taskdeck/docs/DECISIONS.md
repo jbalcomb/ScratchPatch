@@ -125,6 +125,24 @@ again with one change.
 
 ## Decisions made for the Daily Log plug-in
 
+### Recorded values and estimates live in separate tabs
+*2026-12-05*
+
+**Decision**
+- The **Database** tab (renamed from Sheet1) holds only recorded values and columns calculated from them.
+- The **Estimated** tab is rebuilt from it by the reconcile job, with gaps filled from the Database's own
+  typical values (medians) and each estimate marked.
+
+**Why:** estimates mixed into the recorded data can't be told apart later, and would feed into the next
+estimates. A tab that is always rebuilt also improves its older estimates as more days are logged.
+
+**Turned down**
+- An "Estimated" column in the one tab: the estimated values would still sit among the recorded ones.
+- Adding only new rows to the Estimated tab: older rows would keep estimates made from less data, and
+  wouldn't pick up corrections to the Database.
+
+**Revisit:** if the Estimated tab needs anything typed by hand (it's overwritten each time).
+
 ### A day off is decided by a rule, not a model
 *2026-12-05*
 
