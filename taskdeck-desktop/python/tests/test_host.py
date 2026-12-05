@@ -188,6 +188,7 @@ class HostTest(unittest.TestCase):
         self.assertTrue(done["result"]["has_payload"])
         self.assertEqual(done["result"]["rows"], [["Rows", "2"]])
         self.assertEqual(done["result"]["summary"], "Preview")
+        self.assertEqual(done["result"]["plain_text"], "Preview\nRows  2")
         self.host.handle({"op": "commit", "run": 2, "settings": {}})
         first = self.sent.wait(lambda m: m.get("event") == "committed")
         self.assertFalse(first["ok"])

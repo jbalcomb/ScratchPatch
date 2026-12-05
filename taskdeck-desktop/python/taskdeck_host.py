@@ -107,6 +107,7 @@ def result_json(r: Any) -> dict[str, Any] | None:
         "table_title": r.table_title, "table": [list(map(str, row)) for row in r.table],
         "images": [i for i in r.images if isinstance(i, str)], "has_payload": r.payload is not None,
         "summary": (r.as_plain_text().splitlines() or ["Done"])[0],  # the line history shows, as on the phone
+        "plain_text": r.as_plain_text(),  # what Copy copies: the whole result, as on the phone
     }
 
 

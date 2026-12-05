@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <sstream>
@@ -231,6 +232,53 @@ std::string elapsed(double seconds) {
     if (s >= 3600) std::snprintf(text, sizeof(text), "%lld:%02lld:%02lld", s / 3600, s / 60 % 60, s % 60);
     else std::snprintf(text, sizeof(text), "%lld:%02lld", s / 60, s % 60);
     return text;
+}
+
+// Text the user can select and copy (drag, Ctrl+C), wrapped to the column: a frameless read-only box.
+void selectable_text(const char* id, std::string text, float width) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    // Wrapped a scrollbar narrower than the box, so the height is never short of the lines it really wraps to.
+    const float height = ImGui::CalcTextSize(text.c_str(), nullptr, false, width - style.ScrollbarSize).y + 2;
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 0));
+    ImGui::InputTextMultiline(id, &text, ImVec2(width, height),
+                              ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap | ImGuiInputTextFlags_NoHorizontalScroll);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+}
+
+// The links in a result's value, each with what the line says before it ("Download (.zip): https://...").
+struct Link { std::string label, url; };
+std::vector<Link> links_in(const std::string& text) {
+    std::vector<Link> links;
+    size_t line_start = 0;
+    for (size_t at = text.find("http"); at != std::string::npos; at = text.find("http", at + 1)) {
+        if (text.compare(at, 7, "http://") != 0 && text.compare(at, 8, "https://") != 0) continue;
+        size_t end = text.find_first_of(" \t\r\n<>\"')", at);
+        if (end == std::string::npos) end = text.size();
+        while (end > at && std::strchr(".,;:!?", text[end - 1])) --end;  // a sentence's full stop isn't the link's
+        const size_t nl = text.rfind('\n', at);
+        line_start = nl == std::string::npos ? 0 : nl + 1;
+        std::string label = text.substr(line_start, at - line_start);
+        while (!label.empty() && std::strchr(" :", label.back())) label.pop_back();
+        links.push_back({label, text.substr(at, end - at)});
+        at = end - 1;
+    }
+    return links;
+}
+
+// A link's button: Download for a download, Open for anything else.
+bool link_button(const std::string& row_label, const Link& link, int index) {
+    const std::string& what = link.label.empty() ? row_label : link.label;
+    const bool download = what.rfind("Download", 0) == 0;
+    std::string text = download ? "Download" : "Open";
+    if (!link.label.empty()) text = download ? link.label : "Open " + link.label;
+    ImGui::PushID(index);
+    const bool clicked = ImGui::SmallButton(text.c_str());
+    ImGui::PopID();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", link.url.c_str());
+    if (clicked) open_url(link.url);
+    return clicked;
 }
 }  // namespace
 
@@ -1927,9 +1975,27 @@ void Shell::draw_run(const JobSpec& job, RunState& run) {
                     ImGui::TextDisabled("%s", row[0].get<std::string>().c_str());
                     ImGui::TableSetColumnIndex(1);
                     const std::string v = row[1].get<std::string>();
-                    if (right_align)
+                    if (right_align) {
                         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(v.c_str()).x);
-                    ImGui::TextWrapped("%s", v.c_str());
+                        ImGui::TextWrapped("%s", v.c_str());
+                        continue;
+                    }
+                    // Selectable, as on the phone; a link also gets a button that opens it (or downloads it).
+                    ImGui::PushID(&row);
+                    const std::vector<Link> links = links_in(v);
+                    const std::string label = row[0].get<std::string>();
+                    const bool one_link = links.size() == 1 && links[0].url == v;
+                    float width = ImGui::GetContentRegionAvail().x;
+                    if (one_link) {
+                        const char* text = label.rfind("Download", 0) == 0 ? "Download" : "Open";
+                        width -= ImGui::CalcTextSize(text).x + ImGui::GetStyle().FramePadding.x * 2 + ImGui::GetStyle().ItemSpacing.x;
+                    }
+                    selectable_text("##v", v, std::max(width, 50.0f));
+                    for (size_t i = 0; i < links.size(); ++i) {
+                        if (one_link || i > 0) ImGui::SameLine();
+                        link_button(label, one_link ? Link{"", links[i].url} : links[i], static_cast<int>(i));
+                    }
+                    ImGui::PopID();
                 }
                 ImGui::EndTable();
             }
@@ -1944,10 +2010,12 @@ void Shell::draw_run(const JobSpec& job, RunState& run) {
             const int lines = static_cast<int>(std::count(text.begin(), text.end(), '\n')) + 1;
             const float h = ImGui::GetTextLineHeight() * std::clamp(lines, 2, 24) + 10;
             ImGui::InputTextMultiline("##text", &text, ImVec2(-FLT_MIN, h), ImGuiInputTextFlags_ReadOnly);
-            if (ImGui::SmallButton("Copy")) ImGui::SetClipboardText(text.c_str());
         }
         for (const auto& image : strings(r, "images")) ImGui::TextDisabled("Image: %s", image.c_str());
         if (!str(r, "warning").empty()) wrapped(kWarn, str(r, "warning"));
+        // The whole result, as on the phone (an older job host sends no plain_text: then the text alone).
+        const std::string all = r.contains("plain_text") ? str(r, "plain_text") : text;
+        if (!all.empty() && ImGui::SmallButton("Copy")) ImGui::SetClipboardText(all.c_str());
 
         // The commit step: the run was a side-effect-free preview; this does the job's real work.
         if (flag(r, "has_payload") && !job.commit_label.empty()) {
@@ -1974,9 +2042,10 @@ void Shell::draw_run(const JobSpec& job, RunState& run) {
             }
         }
     }
-    if (run.ok) {
-        if (run.seconds < 1) ImGui::TextDisabled("Done in %.0f ms", run.seconds * 1000);
-        else ImGui::TextDisabled("Done in %.2f s", run.seconds);
+    if (run.ok) {  // how long the run took, not "Done": a run can end with the work still going (a service still parsing)
+        if (run.seconds < 1) ImGui::TextDisabled("Took %.0f ms", run.seconds * 1000);
+        else if (run.seconds < 60) ImGui::TextDisabled("Took %.1f s", run.seconds);
+        else ImGui::TextDisabled("Took %s", elapsed(run.seconds).c_str());
     }
     ImGui::PopID();
 }
