@@ -50,7 +50,8 @@ def run_screen(screen, report):
     """Drive JobScreen.run with a canned report and no Flet page."""
     import asyncio
 
-    screen.plugin = SimpleNamespace(**{k: getattr(daily_log.PLUGIN, k) for k in ("id", "has_commit", "commit_label", "history_inputs")},
+    screen.plugin = SimpleNamespace(**{k: getattr(daily_log.PLUGIN, k)
+                                       for k in ("id", "has_commit", "commit_label", "history_inputs", "clear_after_commit")},
                                     run=lambda *a, **k: report)
     screen.view.update = lambda: None
     screen._show_report = lambda r: None
@@ -90,7 +91,18 @@ def test_draft_kept_until_the_row_is_saved(tmp_path):
     assert app.drafts.get("daily_log") == {"log": LOG}  # save failed: still there
     commit_screen(screen, ok=True)
     assert app.drafts.get("daily_log") == {}  # saved: dropped
-    assert screen.fields["log"].value == LOG  # the text box itself is untouched
+    assert screen.fields["log"].value == ""  # Daily Log clears itself, ready for the next day's log
+    assert screen.payload is None and screen.status.value == "Saved row"
+
+
+def test_jobs_keep_their_inputs_after_saving_unless_they_ask(tmp_path):
+    app = fake_app(tmp_path)
+    screen = JobScreen(app, daily_log.PLUGIN)
+    screen.fields["log"].input.value = LOG
+    run_screen(screen, RunReport(True, None, []))
+    screen.plugin.clear_after_commit = False  # the default for jobs
+    commit_screen(screen, ok=True)
+    assert screen.fields["log"].value == LOG
 
 
 def test_run_is_blocked_until_the_job_is_ready(tmp_path):

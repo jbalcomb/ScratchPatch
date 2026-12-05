@@ -475,3 +475,75 @@ def test_missing_line_fits_two_phone_lines():
     assert len(textwrap.wrap("• " + line, reconcile.LINE_CHARS)) <= 2 and line.endswith("more")
     assert line.startswith("Row 123 (12/31) Missing: Dep time, ")  # column order kept
     assert reconcile.missing_line(2, date(2026, 9, 10), ["Online", "Arr time"]) == "Row 2 (9/10) Missing: Online, Arr time"
+
+
+# ---- day off: "12/3 off" is a row of hyphens, no model involved --------------------------------------
+
+def test_day_off_rule():
+    from datetime import date
+
+    from taskdeck.jobs.daily_log.record import COLUMNS, day_off_record
+
+    today = date(2026, 12, 5)
+    for text in ("12/3 off", "12/3/2026 OFF", "Dec 3 day off", "Wednesday, December 3rd - off", "12-3 Off.",
+                 "12/3  didn’t work"):
+        record = day_off_record(text, today)
+        assert record and record["date"] == "12/03/2026", text
+        assert all(record[c.field] == "-" for c in COLUMNS if c.field != "date")
+    for text in ("12/3 off\nOnline at 10:00", "12/3", "off", "12/3 offline at 9", "Friday October 16th\n13 orders"):
+        assert day_off_record(text, today) is None, text
+
+
+def test_day_off_needs_no_model():
+    from taskdeck.jobs.daily_log import PLUGIN
+
+    report = PLUGIN.run({"log": "12/3 off"}, settings={})  # no AI Workstation, no Gemini key
+    assert report.ok, report.error
+    assert "day-off rule" in report.result.title
+    assert dict(report.result.rows)["Earnings"] == "-"
+
+
+# ---- a busy model doesn't hold up the next one -----------------------------------------------------------
+
+def test_busy_model_moves_on_to_the_next_at_once(monkeypatch):
+    from taskdeck.shared import llm
+    from taskdeck.shared.http import HttpError
+
+    slept, asked = [], []
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    monkeypatch.setattr(llm, "reachable", lambda url, timeout: True)
+
+    def post_json(url, payload, headers=None, timeout=0):
+        asked.append(payload["model"])
+        if payload["model"] == "busy":
+            raise HttpError("HTTP 503: high demand", 503, '{"error": {"message": "high demand"}}')
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+    monkeypatch.setattr(llm, "post_json", post_json)
+    first = llm.ModelEndpoint("Gemini", "https://g", "busy", "k")
+    second = llm.ModelEndpoint("Gemini (lite)", "https://g", "lite", "k")
+    answer, used = llm.chat_json_with_fallback([first, second], "sys", "user")
+    assert used is second and asked == ["busy", "lite"] and slept == []  # no retry pauses on the busy one
+
+    asked.clear()
+    with pytest.raises(StepError):
+        llm.chat_json_with_fallback([first], "sys", "user")  # the last model still retries
+    assert asked == ["busy"] * 3 and slept == [2.0, 5.0]
+
+
+def test_gemini_models_with_a_fallback_get_less_time():
+    from taskdeck.jobs.daily_log import extract
+
+    eps = extract.endpoints({"fallback_api_key": "k", "fallback_model": "gemini-flash-latest"})
+    assert [(e.model, e.timeout) for e in eps[1:]] == [("gemini-flash-latest", extract.BUSY_GEMINI_TIMEOUT),
+                                                       ("gemini-flash-lite-latest", 30)]
+
+
+def test_day_off_row_saves_as_hyphens():
+    from taskdeck.jobs.daily_log.record import day_off_record
+    from taskdeck.jobs.daily_log import reconcile
+
+    backend = FakeBackend(HEADERS)
+    assert sheets.save_record(day_off_record("12/3 off", date(2026, 12, 5)), backend).endswith("(row 2)")
+    row = backend.values[1]
+    assert row[0] in ("12/3/2026", "12/03/2026") and set(row[1:len(HEADERS)]) == {"-"}
+    assert not reconcile.plan(backend.rows()).changed  # the sheet check is happy with it

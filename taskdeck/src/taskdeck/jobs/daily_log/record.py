@@ -89,6 +89,43 @@ def resolve_date(month: Any, day: Any, today: date | None = None) -> str | None:
     return None
 
 
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_WEEKDAYS = r"(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|urday)?"
+# What's left after the date, meaning "I didn't work that day".
+DAY_OFF_WORDS = {"off", "day off", "off day", "off today", "not working", "didn't work", "did not work", "no work"}
+
+
+def day_off_record(text: str, today: date | None = None) -> dict[str, Any] | None:
+    """A log that is only a date and "off" (e.g. "12/3 off", "Wed Dec 3 - day off"): the date, and "-" in
+    every other column (a known-missing value; see reconcile). None for anything else, which goes to the model.
+    Decided here, not by the model, so it always works, even with no model reachable."""
+    t = " ".join(text.lower().replace("\u2019", "'").split())
+    when = None
+    m = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", t)
+    if m:
+        month, day, year = m.group(1), m.group(2), m.group(3)
+    else:
+        m = re.search(r"\b(" + "|".join(_MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b", t)
+        if not m:
+            return None
+        month, day, year = str(_MONTHS.index(m.group(1)) + 1), m.group(2), m.group(3)
+    if year:
+        try:
+            when = date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day)).strftime("%m/%d/%Y")
+        except ValueError:
+            return None
+    else:
+        when = resolve_date(month, day, today)
+    if not when:
+        return None
+    rest = t[:m.start()] + " " + t[m.end():]
+    rest = re.sub(r"\b" + _WEEKDAYS + r"\b\.?", " ", rest)
+    rest = " ".join(re.sub(r"[^a-z' ]+", " ", rest).split())
+    if rest not in DAY_OFF_WORDS:
+        return None
+    return {c.field: ("-" if c.field != "date" else when) for c in COLUMNS}
+
+
 def hours_between(start: str | None, end: str | None) -> float | None:
     """Hours from start to end, rounded to 2 decimals; a negative span crossed midnight."""
     if not start or not end:
@@ -181,6 +218,8 @@ def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
 def display_value(field: str, value: Any) -> str:
     if value is None or value == "":
         return "—"
+    if value == "-":  # known missing (e.g. a day off)
+        return "-"
     if field == "earnings":
         return f"${float(value):,.2f}"
     return str(value)

@@ -589,6 +589,11 @@ class JobScreen:
             self.app.history.add(self.plugin.id, True, message, self.plugin.history_inputs(self.raw_inputs()))
             self.app.on_history_changed()
             self.app.toast(message)
+            if self.plugin.clear_after_commit and generation == self.generation:
+                self.clear()  # ready for the next entry
+                self.status.value = message
+                self.view.update()
+                return
         else:
             self.commit_button.content = self.plugin.commit_label
             # Re-enable only if the preview is still current.

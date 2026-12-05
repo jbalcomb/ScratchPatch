@@ -9,23 +9,27 @@ from taskdeck.shared import steps
 
 from . import extract, reconcile, reconcile_job, sheets
 from .config import SETTINGS
-from .record import COLUMNS, build_record, display_value, header_problems, missing_fields
+from .record import COLUMNS, build_record, day_off_record, display_value, header_problems, missing_fields
 
 
 @step(Stage.VALIDATE)
 def model_configured(ctx):
-    if not any(e.configured for e in extract.endpoints(ctx.settings)):
+    ctx["day_off"] = day_off_record(ctx["log"])  # "12/3 off": no model needed
+    if not ctx["day_off"] and not any(e.configured for e in extract.endpoints(ctx.settings)):
         raise StepError("Set the AI Workstation URL or a Gemini API key in this job's settings (the tune icon at the top).")
 
 
 @step(Stage.EXECUTE, name="ask AI model")
 def extract_values(ctx):
+    if ctx["day_off"]:
+        ctx["parsed_by"] = "the day-off rule"
+        return
     ctx["raw"], ctx["parsed_by"] = extract.ask_model(ctx["log"], ctx.settings)
 
 
 @step(Stage.EXECUTE)
 def calculate(ctx):
-    ctx["record"] = build_record(ctx["raw"])
+    ctx["record"] = ctx["day_off"] or build_record(ctx["raw"])
 
 
 @step(Stage.PRESENT)
@@ -54,6 +58,7 @@ class DailyLog(JobPlugin):
     run_label = "Parse log"
     commit_label = "Save to sheet"
     committed_label = "Saved to sheet"
+    clear_after_commit = True  # ready for the next day's log once one is saved
 
     def check_ready(self, settings):
         problems = super().check_ready(settings)

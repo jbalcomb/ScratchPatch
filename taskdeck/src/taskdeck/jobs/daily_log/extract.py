@@ -35,6 +35,7 @@ For a fill-up, "at" is the range when gas was bought and "after" is the range af
 # Tried after the configured Gemini model(s): it has its own free-tier quota (each model's
 # daily limit is separate) and parses these logs correctly in about a second.
 LAST_RESORT_MODEL = "gemini-flash-lite-latest"
+BUSY_GEMINI_TIMEOUT = 15  # seconds, for a Gemini model that isn't the last one tried
 
 
 def endpoints(settings: dict[str, Any]) -> list[ModelEndpoint]:
@@ -47,8 +48,11 @@ def endpoints(settings: dict[str, Any]) -> list[ModelEndpoint]:
             models.append(LAST_RESORT_MODEL)
         for model in models:
             label = "Gemini" if model == models[0] else f"Gemini ({model.removeprefix('gemini-').removesuffix('-latest')})"
+            # Gemini answers in a second or two; a busy model can take ~30 s just to say so, so one with
+            # another model behind it gets less time.
+            timeout = 30 if model == models[-1] else BUSY_GEMINI_TIMEOUT
             out.append(ModelEndpoint(label, s.get("fallback_url") or GEMINI_URL, model,
-                                     api_key=s["fallback_api_key"], timeout=30))
+                                     api_key=s["fallback_api_key"], timeout=timeout))
     return out
 
 

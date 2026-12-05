@@ -245,6 +245,8 @@ class JobPlugin:
     # ``Result.payload`` is passed to :meth:`commit` once the user confirms.
     commit_label: ClassVar[str] = ""
     committed_label: ClassVar[str] = "Done"
+    # After a successful commit, empty the inputs and the preview, ready for the next entry (e.g. Daily Log).
+    clear_after_commit: ClassVar[bool] = False
 
     def build_pipeline(self) -> Pipeline:
         raise NotImplementedError
