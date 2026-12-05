@@ -15,6 +15,10 @@ python web.py                            # the service: http://127.0.0.1:8096, j
 pytest                                   # tests (stand-in vision server; OCR tests skip without tesseract)
 ```
 
+Decisions behind it (the vision model never failing a parse, review by a person, the PyMuPDF pin, rotated
+pages) are recorded with the platform's in
+[taskdeck/docs/DECISIONS.md](../taskdeck/docs/DECISIONS.md).
+
 ## What happens to a PDF
 
 | Step | How | Where |

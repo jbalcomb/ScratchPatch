@@ -229,6 +229,29 @@ def test_unreachable_shows_the_real_error_after_the_tailscale_hint(monkeypatch):
     assert "127.0.0.1:9" in message                       # the actual failure, e.g. "Can't reach 127.0.0.1:9: …"
 
 
-def test_the_health_check_waits_long_enough_for_mobile_data():
+def test_a_slow_service_is_a_warning_not_a_block(tmp_path):
+    import time as _time
+
     from taskdeck.shared import service as service_mod
-    assert service_mod.HEALTH_TIMEOUT >= 20
+
+    class Slow(http_server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            _time.sleep(1)
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    server = http_server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        health, problems = pdf_parser.SERVICE.health({"service_url": f"http://127.0.0.1:{server.server_port}"},
+                                                     timeout=0.2)
+    finally:
+        server.shutdown()
+    assert health is None and len(problems) == 1
+    assert not problems[0].blocking and problems[0].fix == "recheck"
+    assert problems[0].message == ("Couldn't confirm the PDF parser service is up: it didn't answer within 0.2 s. "
+                                   "You can still run the job.")
+    assert service_mod.HEALTH_TIMEOUT <= 10                # Nielsen's limit of attention (docs/DECISIONS.md)

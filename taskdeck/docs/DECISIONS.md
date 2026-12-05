@@ -1,0 +1,164 @@
+# TaskDeck platform decisions
+
+Decisions about the TaskDeck platform as a whole: the app, its plug-ins (jobs) and the services they use on the
+AI Workstation. Each says what was decided, why, what was turned down, and when to look at it again. Agents
+working on a plug-in may take them as direction. Newest first.
+
+---
+
+## Online checks never make you wait
+*2026-12-05*
+
+**Decision**
+- **Run stays usable** while a job checks its service in the background when it opens.
+- **The check has 5 seconds** (`shared/service.py`, `HEALTH_TIMEOUT`).
+- **Definite failures block Run:** no such name, connection refused, a wrong address, a service that says it
+  isn't ready. These come back in well under a second.
+- **A service that doesn't answer in time** gets a warning, not a block: "Couldn't confirm the … is up: it didn't
+  answer within 5 s. You can still run the job." The job's own requests then report whatever goes wrong.
+
+**Why:** Nielsen's three response-time limits:
+- **0.1 s** feels instant;
+- **1 s** keeps the user's flow;
+- **10 s** is the limit of attention, past which people need progress feedback and something else they can do.
+
+A check that disables Run until it gives up breaks the 10-second limit on any slow network, for a check that is
+only a courtesy. Source: Jakob Nielsen, *Usability Engineering* (1993), and
+[Nielsen Norman Group, "Response Times: The 3 Important Limits"](https://www.nngroup.com/articles/response-times-3-important-limits/).
+
+**Turned down**
+- An 8-second check with Run disabled: the original behaviour.
+- Raising it to 20 seconds (briefly on main, 2026-12-04): a longer forced wait, which treats the symptom.
+
+**Revisit:** if people start runs that fail in ways the check would have caught. In that case, consider waiting
+for the check only when Run is pressed, not when the job opens.
+
+## Network errors say what actually failed
+*2026-12-04*
+
+**Decision:** when a service can't be reached, the message gives TaskDeck's guess about Tailscale ("this phone
+isn't connected to Tailscale", "the workstation may be asleep") followed by the actual error in brackets: a
+time-out, refused, a certificate problem.
+
+**Why:** the guess alone was wrong on a new phone whose browser reached the service fine, and it hid the
+real cause.
+
+**Turned down:** only the guess (the old behaviour), or only the raw error, which loses the useful Tailscale hint.
+
+## TaskDeck requires All files access on Android
+*2026-12-04*
+
+**Decision**
+- At startup, and whenever TaskDeck comes back to the front, it checks Android's All files access
+  (`MANAGE_EXTERNAL_STORAGE`).
+- While it's off, a screen covers the app with **Allow file access** until it's on (`ui/file_access_gate.py`).
+- An APK too old to ask can pass the screen for the session.
+
+**Why:** without it, Android hides the files other apps saved, such as a PDF the browser downloaded, from every
+job's Browse. The folders just look empty, with no reason given. Most plug-ins read or write the user's files.
+
+**Turned down**
+- Asking only in the plug-ins that need it. That was the old way: only Extract archive asked, and Browse
+  everywhere else silently showed empty folders.
+- Android's system file picker. It works without the permission, but it hands over copies rather than paths,
+  and plug-ins also need to write.
+
+**Revisit:** if a store policy or a new Android version restricts the permission.
+
+## One client for workstation services; waits are cancellable
+*2026-11-15*
+
+**Decision**
+- Plug-ins that call a JSON service on the AI Workstation use `shared/service.py`'s `Service`. It covers the
+  request, its errors, the checks of the service-URL setting, and `GET /api/health`.
+- Any waiting or polling uses `ctx.sleep(seconds)`, which stops at once on Cancel.
+
+**Why:** the PDF Parser and Photo OCR plug-ins had about 50 identical lines each, and the same hand-written
+wait loop.
+
+**Turned down:** sharing code between the workstation services themselves (budget, photo-ocr, voice-rec,
+pdf-parser), for example one llama.cpp client.
+- The repo keeps each in its own self-contained folder, and each Docker build sees only its own folder.
+- Each copy is small, and they've drifted for good reasons.
+
+**Revisit:** when a fifth service needs a model client. `pdf-parser/vision.py` is the best base: it checks for
+the mmproj and stops asking after repeated failures.
+
+## Heavy work runs on the workstation; the phone sends and shows
+*2026-11-07*
+
+**Decision**
+- Plug-ins whose work needs models or real computing (PDF parsing, OCR, vision, transcription) run it in a
+  service on the AI Workstation.
+- The plug-in sends the input, waits (cancellably), and shows a summary with links to the full result on the
+  service.
+- Each service listens on `localhost` only, on its own port. It's reached from devices as a Tailscale Service
+  with its own name (`https://<service>.<tailnet>.ts.net`; see the repo README).
+
+**Why:** the phone has neither the models nor the power, and results like a parsed PDF's bundle are bigger than
+a phone screen anyway.
+
+**Revisit:** when a job is small enough to run on the phone itself.
+
+---
+
+## Decisions made for the PDF Parser plug-in
+
+These came up while building PDF Parser. They're recorded here because they set direction for how plug-ins
+treat models and human checking.
+
+### The vision model can never fail a parse
+*2026-11-08*
+
+**Decision**
+- If the vision model is down or can't take images, parsing carries on. Each PDF stops asking after 3 failed
+  requests in a row, after 5 minutes of failed requests, or at once if the model says it can't take images.
+- Images it would have checked go to review only when tier-1 checks found a hard problem.
+- Every request is logged, and `parse_pdf.py --stats` measures how much the model was actually needed.
+
+**Why:** measure first. On the first manual, the model mostly cleared images that tier-1 checks had flagged for
+low OCR confidence.
+
+**Turned down:** failing the parse, or the whole service, when the model isn't there.
+
+**Revisit:** once `--stats` covers a varied set of PDFs.
+
+### Everything the vision model decides is checked by a person
+*2026-11-14*
+
+**Decision**
+- Every vision-model output (image verdicts, text re-reads) is in a required review queue.
+- Reviews go through the service, on the tailnet.
+- A second review that disagrees makes the element disputed until a third reviewer settles it.
+- Outside access for invited reviewers (Cloudflare Tunnel and Access) is the final phase.
+- Full design: `pdf-parser/REVIEW_SPEC.md`.
+
+**Why:** the parser's own confidence can't be trusted. Tesseract read "Building Asn Army" at 77%, and the vision
+model gives no confidence at all.
+
+**Turned down**
+- Scoring the tools against the text layer: a tool benchmark, not a check that this PDF's parse is correct.
+- Hosting reviews on GitHub Pages: it would publish the documents, and this repository is public.
+
+### PyMuPDF is pinned
+*2026-11-15*
+
+**Decision:** `pymupdf==2.1`.
+
+**Why:** its table finder, together with the `pymupdf-layout` model that 2.x pulls in, decides which tables are
+found. On the manual it found the four borderless tables, and none of the junk "tables" the classic finder
+reports on title pages. A new version can change results without anyone noticing.
+
+**Revisit:** upgrade on purpose, and compare a few real PDFs before and after.
+
+### Rotated pages are read in their own coordinates
+*2026-11-14*
+
+**Decision**
+- Text and images on a rotated page are read as stored. Tables are read from an unrotated copy of the page.
+- Every box is then converted to the page as displayed.
+
+**Why:** PyMuPDF's `remove_rotation()` drops the CropBox. The manual's trimmed pages then came out as the whole
+print sheet, with the printer's slug line in the text.
+
+**Turned down:** `remove_rotation()`.

@@ -79,7 +79,8 @@ This creates `src/taskdeck/jobs/word_freq/__init__.py`. Fill in the fields and s
 `python -m taskdeck.review`. The job appears in All jobs and the palette automatically. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the plugin contract.
 
-Planned work: [TODO.md](TODO.md).
+Planned work: [TODO.md](TODO.md). Decisions about the platform, its plug-ins and their workstation services, with
+the reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
 
 Saving to Google Drive needs a one-time setup: [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md).
 Jobs that copy files are either a one-time copy of a fixed snapshot or an ongoing sync, and that decides what

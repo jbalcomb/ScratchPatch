@@ -117,6 +117,16 @@ def test_online_check_runs_after_offline_checks_pass(tmp_path, monkeypatch):
     assert not screen.checking and screen.blocked
 
 
+def test_run_can_be_used_while_the_online_check_runs(tmp_path, monkeypatch):
+    app = fake_app(tmp_path)
+    app.job_settings = lambda job_id: {}
+    app.page = SimpleNamespace(run_thread=lambda fn: None)  # the background check never finishes
+    monkeypatch.setattr(type(daily_log.PLUGIN), "check_ready", lambda self, s: [])
+    screen = JobScreen(app, daily_log.PLUGIN)
+    screen.check_ready()
+    assert screen.checking and not screen.blocked and not screen.run_button.disabled
+
+
 def test_settings_the_online_check_fixed_are_saved(tmp_path, monkeypatch):
     from taskdeck.core import Problem
     from taskdeck.jobs import budget
