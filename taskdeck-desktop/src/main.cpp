@@ -7,7 +7,8 @@
 //   notification area until they finish (src/tray.h). One TaskDeck per data folder: starting another shows
 //   the one already running.
 // * updates (src/updater.h): Restart on a downloaded update ends the loop; the files are swapped after the job
-//   host has stopped, and the new TaskDeck.exe is started.
+//   host has stopped, and the new TaskDeck.exe is started while this window is still up and in front.
+// * the window comes back where it was (position, size, maximized; window.json in the data folder).
 
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
@@ -74,6 +75,41 @@ struct StartupTrace {
 };
 static StartupTrace g_trace;
 
+// Where the window was: window.json in the data folder (not state.json, which the shell writes). Saved when
+// TaskDeck quits (or restarts for an update) and used at the next start. The position is the restored
+// ("normal") one, in the workspace coordinates GetWindowPlacement and SetWindowPlacement use; the monitor is
+// the one it's on.
+static std::filesystem::path window_file() { return Store::default_path().parent_path() / L"window.json"; }
+
+static void save_placement(HWND hwnd) {
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if (!::GetWindowPlacement(hwnd, &wp)) return;
+    const RECT& r = wp.rcNormalPosition;
+    // Minimized (or hidden in the tray) counts as what it will be restored to.
+    const bool maximized = ::IsZoomed(hwnd) || (::IsIconic(hwnd) && (wp.flags & WPF_RESTORETOMAXIMIZED));
+    Store s;
+    s.open(window_file());
+    s.set("window", {{"left", r.left}, {"top", r.top}, {"right", r.right}, {"bottom", r.bottom}, {"maximized", maximized}});
+}
+
+// The saved placement, if there is one and its title bar is still on a screen (not on a monitor unplugged since).
+static bool load_placement(RECT* r, bool* maximized) {
+    Store s;
+    s.open(window_file());
+    const nlohmann::json& w = s.get("window");
+    if (!w.is_object()) return false;
+    try {
+        *r = RECT{w.value("left", 0L), w.value("top", 0L), w.value("right", 0L), w.value("bottom", 0L)};
+        *maximized = w.value("maximized", false);
+    } catch (const nlohmann::json::exception&) {
+        return false;
+    }
+    if (r->right - r->left < 200 || r->bottom - r->top < 150) return false;
+    const RECT title{r->left, r->top, r->right, r->top + 32};
+    return ::MonitorFromRect(&title, MONITOR_DEFAULTTONULL) != nullptr;
+}
+
+static void restart_for_update(HWND hwnd, HANDLE& single);
 static bool create_device(HWND hwnd);
 static void cleanup_device();
 static void create_render_target();
@@ -249,7 +285,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     Updater::clean_up();  // what the last update left behind
     ImGui_ImplWin32_EnableDpiAwareness();
     ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);  // the file picker
-    const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    RECT placed{};
+    bool maximized = false;
+    const bool has_placement = load_placement(&placed, &maximized);
+    // The UI's scale is the DPI of the monitor the window opens on.
+    const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(
+        has_placement ? ::MonitorFromRect(&placed, MONITOR_DEFAULTTOPRIMARY) : ::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
 
     // The icon (resource 1, assets/taskdeck.ico), in the sizes the title bar and the taskbar want.
     HICON icon = static_cast<HICON>(::LoadImageW(instance, MAKEINTRESOURCEW(1), IMAGE_ICON, ::GetSystemMetrics(SM_CXICON),
@@ -260,13 +301,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     ::RegisterClassExW(&wc);
     HWND hwnd = ::CreateWindowW(wc.lpszClassName, L"TaskDeck", WS_OVERLAPPEDWINDOW, 100, 100,
                                 static_cast<int>(1100 * scale), static_cast<int>(720 * scale), nullptr, nullptr, instance, nullptr);
+    if (has_placement) {  // where it was, still hidden (so the swap chain below is made at that size)
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        wp.showCmd = SW_HIDE;
+        wp.rcNormalPosition = placed;
+        ::SetWindowPlacement(hwnd, &wp);
+    }
     if (!create_device(hwnd)) {
         cleanup_device();
         ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 1;
     }
     ::SetPropW(hwnd, g_instance.c_str(), reinterpret_cast<HANDLE>(1));
-    ::ShowWindow(hwnd, SW_SHOWDEFAULT);
+    ::ShowWindow(hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    ::SetForegroundWindow(hwnd);  // allowed when started from the window in front (Explorer, or the TaskDeck it updates)
     ::UpdateWindow(hwnd);
     g_trace.add("window shown, visible", ::IsWindowVisible(hwnd));
     g_trace.add("foreground", ::GetForegroundWindow() == hwnd);
@@ -356,8 +404,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
             case Shell::CloseAction::None: break;
         }
         if (shell.take_restart_for_update()) {
-            g_restart_for_update = true;
-            ::DestroyWindow(hwnd);
+            g_restart_for_update = true;  // the window stays up until the new TaskDeck shows (restart_for_update)
+            done = true;
         }
     }
 
@@ -370,29 +418,59 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     cleanup_device();
-    ::DestroyWindow(hwnd);
+    if (g_restart_for_update) restart_for_update(hwnd, single);
+    if (single) ::CloseHandle(single);
+    ::DestroyWindow(hwnd);  // saves the placement (WM_DESTROY), unless already gone
     ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
     ::CoUninitialize();
-    if (single) ::CloseHandle(single);  // before starting the new TaskDeck, which would otherwise just show us
-    if (g_restart_for_update) {
-        std::string error;
-        if (!Updater::install(&error))  // nothing changed: start this version again
-            ::MessageBoxW(nullptr, (L"The update couldn't be installed: " + from_utf8(error) +
-                                    L"\n\nTaskDeck starts again on the version you had.").c_str(),
-                          L"TaskDeck", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
-        const std::wstring exe = (install::dir() / L"TaskDeck.exe").wstring();
-        std::wstring cmd = L"\"" + exe + L"\"";
-        STARTUPINFOW si{sizeof(si)};
-        PROCESS_INFORMATION pi{};
-        ::AllowSetForegroundWindow(ASFW_ANY);  // the new window comes to the front, as this one was
-        if (::CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, install::dir().c_str(), &si, &pi)) {
-            ::CloseHandle(pi.hThread);
-            ::CloseHandle(pi.hProcess);
-        }
-    }
     if (icon) ::DestroyIcon(icon);
     if (icon_small) ::DestroyIcon(icon_small);
     return 0;
+}
+
+// Installs the downloaded update and starts the new TaskDeck, which opens where this window is. This window
+// stays up, and in front, until the new one shows: Windows lets a program come to the front by itself only
+// when the program in front started it, so closing this window first would leave the new one behind others.
+static void restart_for_update(HWND hwnd, HANDLE& single) {
+    save_placement(hwnd);
+    ::RemovePropW(hwnd, g_instance.c_str());  // the new TaskDeck mustn't take this window for a running one
+    std::string error;
+    if (!Updater::install(&error))  // nothing changed: start this version again
+        ::MessageBoxW(hwnd, (L"The update couldn't be installed: " + from_utf8(error) +
+                             L"\n\nTaskDeck starts again on the version you had.").c_str(),
+                      L"TaskDeck", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    if (single) ::CloseHandle(single);  // before starting the new TaskDeck, which would otherwise just show us
+    single = nullptr;
+    const std::wstring exe = (install::dir() / L"TaskDeck.exe").wstring();
+    std::wstring cmd = L"\"" + exe + L"\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    ::AllowSetForegroundWindow(ASFW_ANY);
+    if (!::CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, install::dir().c_str(), &si, &pi))
+        return;
+    ::CloseHandle(pi.hThread);
+    // Wait (up to 20 s) for the new window, answering this one's messages meanwhile so it isn't "not responding".
+    struct Find { const std::wstring* prop; DWORD pid; bool found; } find{&g_instance, pi.dwProcessId, false};
+    const ULONGLONG until = ::GetTickCount64() + 20000;
+    while (!find.found && ::GetTickCount64() < until && ::IsWindow(hwnd) &&
+           ::WaitForSingleObject(pi.hProcess, 50) == WAIT_TIMEOUT) {
+        MSG msg;
+        while (::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+        ::EnumWindows([](HWND h, LPARAM lp) -> BOOL {
+            auto* f = reinterpret_cast<Find*>(lp);
+            DWORD pid = 0;
+            ::GetWindowThreadProcessId(h, &pid);
+            if (pid == f->pid && ::IsWindowVisible(h) && ::GetPropW(h, f->prop->c_str())) {
+                f->found = true;
+                return FALSE;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&find));
+    }
+    ::CloseHandle(pi.hProcess);
 }
 
 static bool create_device(HWND hwnd) {
@@ -493,6 +571,7 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
             }
             break;
         case WM_DESTROY:
+            if (!g_restart_for_update) save_placement(hwnd);  // (a restart saved it before installing)
             ::RemovePropW(hwnd, g_instance.c_str());
             g_tray.remove();
             ::PostQuitMessage(0);
