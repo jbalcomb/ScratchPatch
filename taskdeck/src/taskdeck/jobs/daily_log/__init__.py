@@ -10,7 +10,7 @@ from taskdeck.shared import steps
 
 from . import extract, reconcile, reconcile_job, sheets
 from .config import SETTINGS
-from .record import (COLUMNS, build_record, day_off_record, display_value, header_problems, missing_fields,
+from .record import (COLUMNS, build_record, day_off_record, display_value, header_problems, mileage_warnings, missing_fields,
                      split_logs)
 
 
@@ -55,10 +55,11 @@ def preview(ctx):
     if len(records) == 1:
         record = records[0]
         missing = missing_fields(record)
+        notes = ([f"Not found: {', '.join(missing)}."] if missing else []) + mileage_warnings(record)
         ctx.result = Result(
             title=(f"Row for {record['date']}" if record.get("date") else "Row preview") + f" · parsed by {by[0]}",
             rows=_rows(record),
-            warning=f"Not found: {', '.join(missing)}." if missing else None,
+            warning=" ".join(notes) or None,
             payload=record,
         )
         return
@@ -69,6 +70,7 @@ def preview(ctx):
         missing = missing_fields(record)
         if missing:
             warnings.append(f"Row {i} ({record.get('date') or 'no date'}) not found: {', '.join(missing)}.")
+        warnings += [f"Row {i}: {w}" for w in mileage_warnings(record)]
     ctx.result = Result(title=f"{len(records)} rows, saved in this order", rows=rows,
                         warning=" ".join(warnings) or None, payload=records)
 

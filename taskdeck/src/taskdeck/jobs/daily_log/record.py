@@ -162,7 +162,8 @@ def miles_driven(start: float | None, end: float | None, fills: list[dict]) -> i
     for f in fills:
         total += prev - f["at"]
         prev = f["after"]
-    return num(total + prev - end)
+    total += prev - end
+    return num(total) if total >= 0 else None  # negative: a gas stop isn't in the log
 
 
 # Calculated columns and the columns they are calculated from (the gas columns also feed
@@ -230,6 +231,22 @@ def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
         "gas_after": ", ".join(str(f["after"]) for f in fills) or None,
         "miles_driven": miles_driven(dep_m, arr_m, fills),
     }
+
+
+def mileage_warnings(record: dict) -> list[str]:
+    """Mileage readings that can't be right, said before the row is saved."""
+    out = []
+    for f, label in (("departure_mileage", "Departure"), ("arrival_mileage", "Arrival")):
+        value = record.get(f)
+        if isinstance(value, (int, float)) and value > 999:
+            out.append(f"{label} mileage {value:g} is more than a tank's range: “four hundred two” heard as 4002? "
+                       "Fix it in the log and parse again.")
+    dep, arr = record.get("departure_mileage"), record.get("arrival_mileage")
+    if (isinstance(dep, (int, float)) and isinstance(arr, (int, float)) and arr > dep
+            and not record.get("gas_at") and max(dep, arr) <= 999):
+        out.append(f"The range went up ({dep:g} → {arr:g}) but the log has no gas stop, so Miles driven is left "
+                   "empty. Add the gas stop to the log, or save as is and the Estimated tab estimates it.")
+    return out
 
 
 def display_value(field: str, value: Any) -> str:

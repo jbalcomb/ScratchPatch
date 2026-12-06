@@ -8,7 +8,8 @@ from taskdeck.core import StepError
 from taskdeck.jobs import daily_log
 from taskdeck.jobs.daily_log import extract, sheets
 from taskdeck.jobs.daily_log.record import (
-    COLUMNS, build_record, build_row, header_problems, hours_between, miles_driven, missing_fields, norm_time, num,
+    COLUMNS, build_record, build_row, header_problems, hours_between, mileage_warnings, miles_driven, missing_fields,
+    norm_time, num,
     resolve_date,
 )
 
@@ -76,8 +77,8 @@ def test_worked_example_record_and_row():  # acceptance 1 (§8)
 
 
 def test_no_gas_stop():  # acceptance 2
-    rec = build_record({**SAMPLE_RAW, "gas_fills": []}, TODAY)
-    assert rec["miles_driven"] == 52 - 303
+    rec = build_record({**SAMPLE_RAW, "departure_mileage": 303, "arrival_mileage": 52, "gas_fills": []}, TODAY)
+    assert rec["miles_driven"] == 303 - 52
     assert rec["gas_at"] is None and rec["gas_after"] is None
     row = build_row(rec)
     assert row[12] == "" and row[13] == ""
@@ -94,7 +95,7 @@ def test_two_gas_stops():  # acceptance 3
 
 
 def test_missing_fields_listed_but_gas_optional():  # acceptance 5
-    rec = build_record({**SAMPLE_RAW, "gas_fills": None, "orders": None}, TODAY)
+    rec = build_record({**SAMPLE_RAW, "arrival_mileage": 20, "gas_fills": None, "orders": None}, TODAY)
     assert missing_fields(rec) == ["Batch count", "Order count"]
 
 
@@ -668,9 +669,31 @@ def test_active_hours_is_copied_and_checked():
 
 
 def test_impossible_miles_are_flagged():
-    (remark,) = estimate.suspect_miles([row(date="11/12/2026", departure_mileage=4002, arrival_mileage=259,
-                                            miles_driven=3743)])
-    assert "3743" in remark and "4002 → 259" in remark
+    reading, miles = estimate.suspect_miles([row(date="11/12/2026", departure_mileage=4002, arrival_mileage=259,
+                                                 miles_driven=3743)])
+    assert "Dep mi 4002" in reading and "3743" in miles and "4002 → 259" in miles
+
+
+def test_a_missed_gas_stop_is_flagged_then_estimated():
+    day = worked_day("11/4/2026", "16:25", "16:46", "21:37", "22:27", departure_mileage=92, arrival_mileage=470,
+                     onclock_hours=6.03)
+    (remark,) = estimate.suspect_miles([day])
+    assert "no gas stop" in remark
+    day[12:15] = ["-", "-", "-"]  # gas stop not known: no longer flagged...
+    assert estimate.suspect_miles([day]) == []
+    history = [worked_day(f"10/{d}/2026", "9:00", "9:19", "17:00", "17:25", departure_mileage=300,
+                          arrival_mileage=200 + d, gas_at=150, gas_after=580 + d % 3, onclock_hours=8,
+                          miles_driven=124) for d in range(1, 8)]  # 15.5 miles per on-clock hour
+    est = estimate.build(HEADERS, history + [day]).rows[-1]  # ...and estimated
+    assert est[12:15] == [92, 581, 111] and "Gas at, Gas after, Miles" in est[-1]
+
+
+def test_negative_miles_are_not_calculated_and_warned_about():
+    record = build_record({**SAMPLE_RAW, "departure_mileage": 92, "arrival_mileage": 470, "gas_fills": []}, TODAY)
+    assert record["miles_driven"] is None
+    assert "no gas stop" in " ".join(mileage_warnings(record))
+    record = build_record({**SAMPLE_RAW, "departure_mileage": 4002}, TODAY)
+    assert "4002" in " ".join(mileage_warnings(record))
 
 
 def test_old_tab_name_means_the_database_tab():

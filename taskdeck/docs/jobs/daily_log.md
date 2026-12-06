@@ -132,12 +132,19 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   * A recorded Online or Onclock Hours value fixes a missing end exactly, so it's used before the typical gap.
   * Hours and Miles Driven are then calculated from the filled-in values. Miles Driven with no mileage
     readings comes from on-clock hours × typical miles per on-clock hour (15.8 on 2026-12-05).
+  * A gas stop the log missed (the range went up during the day, and the gas columns are `-`): the
+    post-gas range is the typical one (581 on 2026-12-06), and the range at the stop is whatever makes the
+    day's miles typical for its on-clock hours, but never more than the departure range. 11/4/2026
+    (92 → 470 in 6 h) became: gas at 92, filled to 581, 111 miles.
   * Never estimated: mileage readings, batch and order counts, earnings, gas, Active Hours, and days off.
   * The gap is a median, so the odd unusual day barely moves it. A gap over 3 hours, or a Miles Driven
     below 0 or over 500, is treated as a typo and left out.
 * **Active Hours** (column P) is copied across as it is. It's meant to be Instacart's time on batches;
   the reconcile check points out rows where it equals Online Hours, which means it was copied from there.
-  Reconcile also points out impossible Miles Driven values (e.g. 4002 → 259).
+  Reconcile also points out impossible mileage: a reading over 999 (speech-to-text has written "four
+  hundred two" as 4002 three times), a negative or huge Miles Driven, and a range that went up with no gas
+  stop recorded. Parsing warns about the first and the last before you save, and leaves Miles driven empty
+  rather than negative.
 
 ## Open questions (from the PRD, still open)
 

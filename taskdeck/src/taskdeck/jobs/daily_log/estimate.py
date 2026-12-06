@@ -9,7 +9,10 @@ How a gap is filled, from the Database's own recorded values only:
   recorded both): online = departure + gap, departure = online - gap, arrival = offline + gap, ...;
 * or, better, from a recorded hours value: online time = offline time - online hours;
 * the calculated columns (hours, miles driven) from the filled-in values;
-* miles driven from on-clock hours and the typical miles per on-clock hour.
+* miles driven from on-clock hours and the typical miles per on-clock hour;
+* a gas stop the log missed (the range went up, with no gas stop recorded): filled up to the typical
+  post-gas range, at the range that makes the day's miles typical for its on-clock hours (no more than
+  the departure range).
 Odometer/range readings, counts and earnings are never estimated.
 
 Everything here is pure (no I/O).
@@ -21,7 +24,7 @@ import statistics
 from dataclasses import dataclass, field
 from typing import Any
 
-from .record import COLUMNS, calculate, hours_between, norm_time, num
+from .record import COLUMNS, calculate, hours_between, norm_time, num, sheet_gas_fills
 
 TAB = "Estimated"
 MARK_HEADER = "Estimated"
@@ -30,6 +33,7 @@ NOTE = ("Made from the Database tab by “Reconcile Daily Log sheet” each time
 MIN_DAYS = 5  # fewer days with both values recorded: no typical gap, so no estimate
 MAX_GAP = 180  # minutes; a longer gap between partner times is a typo, left out of the typical gap
 MAX_MILES = 500  # a day's miles driven above this (or below 0) is a typo, left out of the typical rate
+MAX_RANGE = 999  # the mileage columns are the car's remaining range, never more than this
 
 _I = {c.field: c.number - 1 for c in COLUMNS}
 _SHORT = {c.field: c.short or c.label for c in COLUMNS}
@@ -45,6 +49,7 @@ class Typical:
     """What the estimates are based on, measured from the Database's recorded values."""
     gaps: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)  # pair -> (median minutes, days)
     miles_per_hour: tuple[float, int] | None = None  # (median miles per on-clock hour, days)
+    post_gas: tuple[int, int] | None = None  # (median range after filling up, stops)
 
     def lines(self) -> list[str]:
         out = []
@@ -53,6 +58,9 @@ class Typical:
         if self.miles_per_hour:
             rate, n = self.miles_per_hour
             out.append(f"Miles = {rate:g} per on-clock hour (typical of {n} days)")
+        if self.post_gas:
+            rng, n = self.post_gas
+            out.append(f"A missed gas stop fills up to {rng} (typical of {n} stops)")
         return out
 
 
@@ -99,7 +107,18 @@ def typical(rows: list[list[Any]]) -> Typical:
             rates.append(miles / hours)
     if len(rates) >= MIN_DAYS:
         out.miles_per_hour = (round(statistics.median(rates), 1), len(rates))
+    after = [a["after"] for row in rows for a in (sheet_gas_fills(_cell(row, "gas_at"), _cell(row, "gas_after")) or [])]
+    if len(after) >= MIN_DAYS:
+        out.post_gas = (round(statistics.median(after)), len(after))
     return out
+
+
+def missed_gas_stop(row: list[Any]) -> bool:
+    """The range went up during the day, but no gas stop is recorded."""
+    dep, arr = num(_cell(row, "departure_mileage")), num(_cell(row, "arrival_mileage"))
+    gas = [_cell(row, "gas_at"), _cell(row, "gas_after")]
+    return (_known(_cell(row, "departure_mileage")) and _known(_cell(row, "arrival_mileage"))
+            and dep is not None and arr is not None and arr > dep and not any(_known(g) for g in gas))
 
 
 def worked(row: list[Any]) -> bool:
@@ -143,12 +162,20 @@ def fill(row: list[Any], width: int, how: Typical) -> tuple[list[Any], list[str]
             value = hours_between(norm_time(_text(_cell(row, start))), norm_time(_text(_cell(row, end))))
             if value is not None:
                 put(hours_f, value)
+    hours = num(_cell(row, "onclock_hours")) if _known(_cell(row, "onclock_hours")) else None
+    if (missed_gas_stop(row) and how.post_gas and how.miles_per_hour and hours
+            and not _known(_cell(row, "miles_driven"))):
+        dep, arr = num(_cell(row, "departure_mileage")), num(_cell(row, "arrival_mileage"))
+        after = max(how.post_gas[0], arr)
+        at = min(dep, max(0, round(dep + after - arr - how.miles_per_hour[0] * hours)))
+        put("gas_at", at)
+        put("gas_after", after)
+        put("miles_driven", dep - at + after - arr)
     if not _known(_cell(row, "miles_driven")):
         value = None
         if _known(_cell(row, "departure_mileage")) and _known(_cell(row, "arrival_mileage")):
             value = calculate("miles_driven", {f: _cell(row, f) for f in
                                                ("departure_mileage", "arrival_mileage", "gas_at", "gas_after")})
-        hours = num(_cell(row, "onclock_hours")) if _known(_cell(row, "onclock_hours")) else None
         if value is None and how.miles_per_hour and hours:
             value = round(how.miles_per_hour[0] * hours)
         if value is not None:
@@ -205,6 +232,15 @@ def suspect_active_hours(header: list[Any], rows: list[list[Any]], first_row: in
 def suspect_miles(rows: list[list[Any]], first_row: int = 2) -> list[str]:
     out = []
     for n, row in enumerate(rows, start=first_row):
+        if missed_gas_stop(row) and not any(_text(_cell(row, f)) for f in ("gas_at", "gas_after")):
+            out.append(f"Row {n} ({_text(row[0])}): the range went up ({_text(_cell(row, 'departure_mileage'))} → "
+                       f"{_text(_cell(row, 'arrival_mileage'))}) with no gas stop. Put the gas stop in, or “-” in both "
+                       "gas columns if it's not known (the Estimated tab then estimates it).")
+            continue
+        for f in ("departure_mileage", "arrival_mileage"):
+            if (num(_cell(row, f)) or 0) > MAX_RANGE:
+                out.append(f"Row {n} ({_text(row[0])}): {_SHORT[f]} {_text(_cell(row, f))} is more than a tank's "
+                           "range. Speech-to-text writing “four hundred two” as 4002?")
         miles = num(_cell(row, "miles_driven")) if _known(_cell(row, "miles_driven")) else None
         if miles is not None and not 0 <= miles <= MAX_MILES:
             out.append(f"Row {n} ({_text(row[0])}): Miles Driven {miles:g} can't be right. Check the mileage "

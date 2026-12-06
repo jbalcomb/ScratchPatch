@@ -144,7 +144,7 @@ Call settings: `temperature: 0`, `response_format: {"type": "json_object"}`. Be 
   for each fill: total += prev - fill.at; prev = fill.after
   miles_driven = total + prev - arrival_mileage
   ```
-  With no gas stop this reduces to `departure_mileage − arrival_mileage`. If either end mileage is missing, the result is `null`.
+  With no gas stop this reduces to `departure_mileage − arrival_mileage`. If either end mileage is missing, the result is `null`. A negative result means a gas stop isn't in the log, so it's `null` too, with a warning (added 2026-12-06).
 - **Gas columns:** with one fill, the plain numbers. With several, comma-joined (`"32, 40"`) in the same cell.
 
 ## 8. Worked example (acceptance test)
