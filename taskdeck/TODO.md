@@ -32,3 +32,12 @@ sign-in now retries through it; these make it much less likely to happen at all.
       (discussed, not decided): `docs/CREDENTIALS.md`.
 - [ ] Daily Log: Google sign-in on the phone instead of the service-account key ("option C"):
       `docs/jobs/daily_log.md`, Security note.
+- [ ] Daily Log: **weekly check against Instacart's Earnings screen.** Tips and promotions arrive after the
+      day is logged, so the logged earnings run a little low (on 2026-12-06 five of 14 weeks were short:
+      a $16 promotion and late tips, plus one mistyped digit, $170.82 for $180.82).
+      * Input: a screenshot (or several) of a week's detail screen: the week, its total, and Daily earnings.
+        Read it on the phone or the AI Workstation, as Photo OCR does.
+      * Compare each day with the Database tab and preview the days that differ (log vs. app, and the
+        week's total); **Update** writes the app's amounts, after a backup like Reconcile.
+      * The week screen also has Active hours and Batches for the week: worth showing next to the log's.
+      * Weeks are Monday to Sunday, as in the app.
