@@ -21,6 +21,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -107,6 +108,132 @@ def parse_bofa_csv(path):
             "balance": cents(balance),
         })
     return out
+
+
+# ---------- which account a file is ----------
+
+ACCOUNTS = ["checking", "bills", "savings"]
+# Words in a file name that say which account it is (lowercase).
+ACCOUNT_HINTS = {
+    "checking": ["daily", "checking", "chk"],
+    "bills": ["bill"],
+    "savings": ["sav"],
+}
+EMPTY_MAX_BYTES = 4096
+
+
+def name_hint(name):
+    """The account a file name points to, or None when it names none (or more than one)."""
+    n = (name or "").lower()
+    hits = [a for a, words in ACCOUNT_HINTS.items() if any(w in n for w in words)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def is_empty_export(data):
+    """Bank of America's download for a period with no transactions: a short line of text saying so, instead of
+    an export with no rows. No transaction table, small, and it mentions transactions."""
+    text = data.decode("utf-8-sig", errors="replace").lower()
+    return len(data) <= EMPTY_MAX_BYTES and "date,description,amount" not in text and "transaction" in text
+
+
+def identify(db, rows, name):
+    """Which account an export belongs to: the one whose stored running balance it fits (the file name decides
+    only between accounts that fit). Returns (account or None, why)."""
+    fits = [a for a in ACCOUNTS if balance_problem(db, a, rows) is None]
+    hint = name_hint(name)
+    if len(fits) == 1:
+        why = f"its running balance fits {fits[0]}"
+        if hint and hint != fits[0]:
+            why += f" (the file name says {hint})"
+        return fits[0], why
+    if not fits:
+        said = f"; the file name says {hint}" if hint else ""
+        return None, (f"its running balance fits no account{said}. Days missing between downloads? Pick its "
+                      "account and skip the balance check")
+    if hint in fits:
+        return hint, f"its running balance fits {', '.join(fits)}; the file name says {hint}"
+    return None, (f"its running balance fits {' and '.join(fits)}, and the file name doesn't say which. "
+                  "Pick its account")
+
+
+def log_match(db, entry):
+    """One line per file in an upload batch, to see later where matching went wrong (matches.log next to the
+    store)."""
+    base = Path(db.execute("PRAGMA database_list").fetchone()[2]).parent
+    entry = {"at": datetime.now().isoformat(timespec="seconds"), **entry}
+    with open(base / "matches.log", "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def upload_batch(db, files, force=False, dry_run=False):
+    """Check every file of a batch, then store them all, or none if any fails.
+
+    ``files``: dicts with ``name``, ``data`` (bytes) and ``account`` (None: work it out from the file).
+    Returns (ok, results): a dict per file with name, account, status ("stored", "ok" on a dry run, "empty",
+    "error"), message, and rows/new for a stored file.
+    """
+    results, plan = [], []
+    for f in files:
+        name, data, chosen = f["name"], f["data"], f.get("account")
+        r = {"name": name, "account": chosen, "status": "ok", "message": ""}
+        entry = {"file": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "picked": chosen,
+                 "hint": name_hint(name), "dry_run": dry_run}
+        results.append(r)
+        if is_empty_export(data):
+            r.update(status="empty", account=chosen or name_hint(name),
+                     message="no transactions in this download: nothing to store")
+            log_match(db, {**entry, "outcome": "empty", "text": data.decode("utf-8-sig", errors="replace")[:500]})
+            continue
+        fd, tmp = tempfile.mkstemp(suffix=".csv")
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+        try:
+            rows = parse_bofa_csv(tmp)
+        except Exception as e:
+            os.unlink(tmp)
+            r.update(status="error", message=f"not a Bank of America export: {e}".replace(tmp, "file"))
+            log_match(db, {**entry, "outcome": "not an export"})
+            continue
+        if not rows:
+            os.unlink(tmp)
+            r.update(status="empty", account=chosen or name_hint(name),
+                     message="no transactions in this download: nothing to store")
+            log_match(db, {**entry, "outcome": "empty"})
+            continue
+        entry["fits"] = [a for a in ACCOUNTS if balance_problem(db, a, rows) is None]
+        if chosen:
+            problem = None if force else balance_problem(db, chosen, rows)
+            if problem:
+                r.update(status="error", message=f"doesn't look like {chosen}: {problem}")
+            else:
+                r["message"] = f"{len(rows)} rows for {chosen}" + (" (balance check skipped)" if force else "")
+        else:
+            account, why = identify(db, rows, name)
+            r["account"] = account
+            r.update(status="ok" if account else "error",
+                     message=(f"{len(rows)} rows for {account}: {why}" if account else f"which account? {why}"))
+        entry.update(chosen=r["account"], outcome=r["status"], rows=len(rows))
+        log_match(db, entry)
+        if r["status"] == "ok":
+            plan.append((r, tmp))
+        else:
+            os.unlink(tmp)
+    accounts = [r["account"] for r in results if r["status"] == "ok"]
+    for a in {a for a in accounts if accounts.count(a) > 1}:
+        for r in results:
+            if r["account"] == a and r["status"] == "ok":
+                r.update(status="error", message=f"more than one file for {a} in this upload")
+    ok = all(r["status"] in ("ok", "empty") for r in results)
+    try:
+        if ok and not dry_run:
+            for r, tmp in plan:
+                imp = import_file(db, tmp, r["account"], force=True, name=r["name"], move=True)
+                r.update(status="stored", rows=imp["rows"], new=imp["new"], message=describe(imp))
+    finally:
+        for _, tmp in plan:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return ok, results
 
 
 # ---------- store ----------

@@ -13,8 +13,8 @@ python budget/web.py                   # or: the upload page on port 8092, plus 
 ```
 
 On Bank of America's site: account → **Download transactions** → **Microsoft Excel format** (it's a `.csv`).
-Then either open the upload page on your phone or any computer (the address is set up below), pick the account and drop the file, or
-save it straight into the drop folder. The new rows are stored right away (within a few seconds for the drop
+Then upload it with TaskDeck's **Upload bank exports** job (below), or open the upload page on your phone or any
+computer (the address is set up below), pick the account and drop the file, or save it straight into the drop folder. The new rows are stored right away (within a few seconds for the drop
 folder), the CSV is kept under `archive/<account>/`, and everything is categorized.
 
 The page has no login, so keep it on the home network or Tailscale; don't forward the port to the internet.
@@ -156,6 +156,21 @@ The page only listens on the workstation's own `localhost:8092`; Tailscale is th
 firewall port to open.
 
 **After pulling new code:** `git pull && docker compose up -d --build`. Rules edits need no rebuild.
+
+### Upload from TaskDeck
+
+`POST /api/upload` takes a batch of exports as JSON (`{"files": [{"name", "data" (base64), "account" or null}],
+"force", "dry_run"}`), from TaskDeck's **Upload bank exports** job:
+
+* **The account is worked out** when not given: the one whose stored running balance the file carries on from
+  (or shares transactions with). The file name (`daily`, `bill`, `sav`) only decides between accounts that both
+  fit. A file that fits none, or two with no name to tell them apart, is refused with the reason.
+* **All or nothing:** if any file is refused, none is stored. Two files for one account are refused too.
+* **Empty exports** (Bank of America's line of text when there were no transactions) are acknowledged and store
+  nothing; the upload page accepts them the same way.
+* **`matches.log`** next to the store gets a JSON line per file, every time (dry runs too): its name, size and
+  SHA-256, the account picked, what the file name says, the accounts its balance fits, the account chosen and the
+  outcome (and an empty export's text). It's there to see later where matching went wrong.
 
 ### Feed for the TaskDeck budget jobs
 

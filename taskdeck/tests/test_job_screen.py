@@ -105,6 +105,23 @@ def test_jobs_keep_their_inputs_after_saving_unless_they_ask(tmp_path):
     assert screen.fields["log"].value == LOG
 
 
+def test_a_job_can_offer_the_next_job_after_saving(tmp_path):
+    app = fake_app(tmp_path)
+    screen = JobScreen(app, daily_log.PLUGIN)
+    run_screen(screen, RunReport(True, None, []))
+    screen.plugin.clear_after_commit = False
+    screen.plugin.after_commit_job = "budget_reconcile"
+    nxt = SimpleNamespace(id="budget_reconcile", title="Update budget", icon="FACT_CHECK_OUTLINED")
+    app.registry = SimpleNamespace(get=lambda job_id: nxt if job_id == "budget_reconcile" else None)
+    opened = []
+    app.open_job = lambda job_id, run=False: opened.append((job_id, run))
+    commit_screen(screen, ok=True)
+    button = screen.commit_error.controls[0]
+    assert button.content == "Update budget"
+    button.on_click(None)
+    assert opened == [("budget_reconcile", True)]
+
+
 def test_run_is_blocked_until_the_job_is_ready(tmp_path):
     app = fake_app(tmp_path)
     app.job_settings = lambda job_id: {}  # nothing set up

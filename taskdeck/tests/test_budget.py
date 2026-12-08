@@ -317,7 +317,8 @@ def test_default_address_is_the_budget_service():
 
 
 def test_one_job_keeps_the_saved_settings():
-    assert budget.PLUGINS == (budget.PLUGIN,) and budget.PLUGIN.id == "budget_reconcile"  # settings stay under it
+    assert budget.PLUGINS[0] is budget.PLUGIN and budget.PLUGIN.id == "budget_reconcile"  # settings stay under it
+    assert all(p.settings_id == "budget_reconcile" for p in budget.PLUGINS)
     problems = budget.PLUGIN.check_ready(budget.PLUGIN.resolve_settings({}))
     assert [p.message for p in problems] == ["Set “Google service account key (JSON)” in this job's settings."]
 
@@ -592,3 +593,48 @@ def test_atm_cash_arrives_the_day_it_was_withdrawn(items):
     # The Daily side keeps its posting date and the bank's balance.
     daily = [(r.date, r.balances["checking"]) for r in tl.rows if r.account == "checking" and r.kind == timeline.ACTUAL]
     assert daily == [(date(2026, 11, 5), 18806)]
+
+
+# ---------- Upload bank exports ----------
+
+def test_upload_checks_first_then_stores_and_offers_update_budget(tmp_path, monkeypatch):
+    from taskdeck.jobs.budget import upload
+    sent = []
+
+    def post_json(url, body, timeout):
+        sent.append((url, body))
+        r = [{"name": f["name"], "account": f["account"] or "bills", "status": "ok",
+              "message": f"2 rows for {f['account'] or 'bills'}: its running balance fits bills"} for f in body["files"]]
+        if not body["dry_run"]:
+            for x in r:
+                x.update(status="stored", rows=2, new=2)
+        return {"ok": True, "results": r}
+
+    monkeypatch.setattr(upload, "post_json", post_json)
+    monkeypatch.setattr(upload.data, "service_url", lambda typed: typed.rstrip("/"))
+    (tmp_path / "stmt.csv").write_bytes(b"made-up export")
+    (tmp_path / "stmt 2.csv").write_bytes(b"another")
+    plugin = upload.UploadExports()
+    settings = {"budget_url": "https://budget.example/"}
+    report = plugin.run({"daily": str(tmp_path / "stmt.csv"), "more": str(tmp_path / "stmt 2.csv")}, settings=settings)
+    assert report.ok, report.error
+    assert sent[0][0] == "https://budget.example/api/upload" and sent[0][1]["dry_run"] is True
+    assert [(f["name"], f["account"]) for f in sent[0][1]["files"]] == [("stmt.csv", "checking"), ("stmt 2.csv", None)]
+    assert report.result.table[1] == ("stmt 2.csv", "2 rows for Bills: its running balance fits Bills")
+    assert plugin.commit(report.result.payload, settings) == "Stored Daily: 2 new transactions; Bills: 2 new transactions."
+    assert sent[1][1]["dry_run"] is False
+    assert plugin.after_commit_job == budget.PLUGIN.id and plugin.settings_id == budget.PLUGIN.id
+
+
+def test_upload_refused_batch_offers_no_upload(tmp_path, monkeypatch):
+    from taskdeck.jobs.budget import upload
+    answer = {"ok": False, "results": [
+        {"name": "stmt.csv", "account": None, "status": "error", "message": "which account? its running balance fits "
+         "no account. Days missing between downloads? Pick its account and skip the balance check"}]}
+    monkeypatch.setattr(upload, "post_json", lambda url, body, timeout: answer)
+    monkeypatch.setattr(upload.data, "service_url", lambda typed: typed)
+    (tmp_path / "stmt.csv").write_bytes(b"x")
+    report = upload.UploadExports().run({"more": str(tmp_path / "stmt.csv")}, settings={"budget_url": "u"})
+    assert report.ok and report.result.payload is None
+    assert report.result.title.startswith("Not uploaded")
+    assert not upload.UploadExports().run({}, settings={"budget_url": "u"}).ok  # nothing chosen

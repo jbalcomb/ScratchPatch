@@ -1,6 +1,6 @@
 # Budget job
 
-One job, **Update budget** (in the **Money** category), that brings together:
+**Update budget** (in the **Money** category) brings together:
 
 * the budget sheet's tabs you edit in Google Sheets: **SnapShot** (income and expense lines), **Exceptions**
   (charges set aside or disputed), **Cash** (cash the bank can't see) and the rows you type on **TimeLine**, and
@@ -127,9 +127,25 @@ name) and in the weekly targets. Rows older than the window drop off.
 The result on the phone says each account's lowest point, and for one that goes negative, the day and how much to move in (or
 take out in cash) before then.
 
+## Upload bank exports
+
+A second job in **Money**, using the same settings (only the budget service address). Choose the Bank of
+America downloads, tap **Check files**, then **Upload**:
+
+* **Daily**, **Bills**, **Save**: a file you know is that account's (checked against its running balance).
+* **Exports (account worked out)**: any number of downloads (`stmt.csv`, `stmt 2.csv`, ...); the service works
+  out each one's account from its running balance, the file name only deciding a tie.
+* **Skip the balance check**: for a file picked into Daily, Bills or Save that doesn't carry on from what's
+  stored (days missing between downloads).
+
+Check files stores nothing; it shows what each file is. If any file is refused, nothing is uploaded. A download
+with no transactions is shown as such and stores nothing. After **Upload**, the **Update budget** button opens
+Update budget and runs it. Every match is logged on the service ([budget/README.md](../../../budget/README.md),
+Upload from TaskDeck). Desktop: Flet has no drag and drop from the file manager, so files are added with Browse.
+
 ## ThisWeek
 
-Run the job after the Wednesday-morning update (exports uploaded). This budget week, Wednesday to Tuesday: each income,
+Run the job after the Wednesday-morning update (exports uploaded with **Upload bank exports**). This budget week, Wednesday to Tuesday: each income,
 expense and transfer with every account's balance (actual where the bank has it, expected otherwise), then the
 three weeks after: income, expenses and the balances at the end of each week. It is a slice of the same projection as Projected.
 

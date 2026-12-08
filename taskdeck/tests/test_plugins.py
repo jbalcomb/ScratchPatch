@@ -3,7 +3,7 @@ import pytest
 from taskdeck.core import Field, JobPlugin, Pipeline, PluginRegistry, StepError
 from taskdeck.review.analyzer import check_plugin
 
-BUILTIN = {"budget_reconcile", "case_convert", "courier_send", "daily_log", "daily_log_reconcile",
+BUILTIN = {"budget_reconcile", "budget_upload", "case_convert", "courier_send", "daily_log", "daily_log_reconcile",
            "discord_capture", "dll_parse", "exe_parse", "extract_archive", "hash_text", "home_jobs",
            "json_format", "pdf_parser", "pdf_parser_jobs", "photo_ocr_capture", "photo_ocr_cork_board",
            "photo_ocr_handwritten_note", "photo_ocr_product_photo", "photo_ocr_reconcile",

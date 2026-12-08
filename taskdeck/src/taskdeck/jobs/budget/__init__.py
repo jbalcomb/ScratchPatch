@@ -9,7 +9,7 @@ from taskdeck.core import (
     JobPlugin, Pipeline, Problem, Result, Stage, StepError, step,
 )
 
-from . import data, ledger, reconcile, sheets, thisweek, timeline
+from . import data, ledger, reconcile, sheets, thisweek, timeline, upload
 from .config import SETTINGS
 
 # The tabs the job writes (settings key -> default name). It alone writes ThisWeek and Reconcile; TimeLine is
@@ -159,4 +159,4 @@ class UpdateBudget(JobPlugin):
 
 
 PLUGIN = UpdateBudget()
-PLUGINS = (PLUGIN,)
+PLUGINS = (PLUGIN, *upload.PLUGINS)

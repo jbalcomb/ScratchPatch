@@ -322,3 +322,93 @@ def test_account_rules_apply_to_their_account_only(tmp_path):
     assert budget.match(rules, "Monthly Maintenance Fee", "savings") == "BofA Fee - Save"
     assert budget.match(rules, "Monthly Maintenance Fee", "checking") is None
     assert budget.match(rules, "EXETERFINA DES:LOAN PMNT ID:1", "bills") == "Car Payment"  # colons are fine
+
+
+# ---------- batch upload (TaskDeck): which account, all or nothing ----------
+
+EMPTY = b"Your account had no transactions during this period.\r\n"
+# A bills file that carries on from 50.00.
+BILLS = export(("01/06/2026", "PROGRESSIVE INSURANCE", -20.00, 30.00))
+
+
+def seeded(tmp_path):
+    """A store holding EXPORT under checking and a bills history ending at 50.00."""
+    stored_import(tmp_path, EXPORT, account="checking")
+    stored_import(tmp_path, export(("01/02/2026", "Transfer from CHK", 50.00, 50.00)), name="b.csv", account="bills")
+    stored_import(tmp_path, export(("01/02/2026", "Transfer from CHK", 400.00, 400.00)), name="s.csv",
+                  account="savings")
+    return budget.connect(tmp_path / "b.db")
+
+
+def batch(db, *files, **kw):
+    return budget.upload_batch(db, [{"name": n, "data": t.encode() if isinstance(t, str) else t, "account": a}
+                                    for n, t, a in files], **kw)
+
+
+def matches(tmp_path):
+    return [json.loads(line) for line in (tmp_path / "matches.log").read_text().splitlines()]
+
+
+def test_account_is_worked_out_from_the_running_balance(tmp_path):
+    db = seeded(tmp_path)
+    ok, results = batch(db, ("stmt.csv", NEXT, None), ("stmt(1).csv", BILLS, None))
+    assert ok and [(r["account"], r["status"]) for r in results] == [("checking", "stored"), ("bills", "stored")]
+    assert "fits checking" in budget.identify(db, budget.parse_bofa_csv(write(tmp_path, "x.csv", LATER)), "x")[1]
+    log = matches(tmp_path)
+    assert [(e["file"], e["chosen"], e["outcome"]) for e in log] == [("stmt.csv", "checking", "ok"),
+                                                                    ("stmt(1).csv", "bills", "ok")]
+    assert log[0]["fits"] == ["checking"] and len(log[0]["sha256"]) == 64
+
+
+def test_file_name_decides_only_between_accounts_that_fit(tmp_path):
+    db = budget.connect(tmp_path / "b.db")  # empty store: every account fits
+    assert budget.identify(db, budget.parse_bofa_csv(write(tmp_path, "x.csv", OTHER)), "savings 2.csv")[0] == "savings"
+    account, why = budget.identify(db, budget.parse_bofa_csv(write(tmp_path, "x.csv", OTHER)), "stmt.csv")
+    assert account is None and "Pick its account" in why
+    db = seeded(tmp_path)
+    account, why = budget.identify(db, budget.parse_bofa_csv(write(tmp_path, "y.csv", NEXT)), "bills.csv")
+    assert account == "checking" and "file name says bills" in why
+
+
+def test_one_bad_file_stores_nothing(tmp_path):
+    db = seeded(tmp_path)
+    before = rows(tmp_path / "b.db")
+    ok, results = batch(db, ("stmt.csv", NEXT, None), ("stmt(1).csv", OTHER, None))
+    assert not ok
+    assert [r["status"] for r in results] == ["ok", "error"]
+    assert "fits no account" in results[1]["message"]
+    assert rows(tmp_path / "b.db") == before
+    assert matches(tmp_path)[1]["fits"] == [] and matches(tmp_path)[1]["outcome"] == "error"
+
+
+def test_picked_account_is_balance_checked_unless_skipped(tmp_path):
+    db = seeded(tmp_path)
+    ok, results = batch(db, ("stmt.csv", OTHER, "savings"), dry_run=True)
+    assert not ok and "doesn't look like savings" in results[0]["message"]
+    ok, results = batch(db, ("stmt.csv", OTHER, "savings"), force=True)
+    assert ok and results[0]["status"] == "stored" and results[0]["account"] == "savings"
+
+
+def test_two_files_for_one_account_are_refused(tmp_path):
+    db = seeded(tmp_path)
+    ok, results = batch(db, ("a.csv", NEXT, None), ("b.csv", LATER, None))
+    assert not ok and all("more than one file for checking" in r["message"] for r in results)
+
+
+def test_dry_run_stores_nothing(tmp_path):
+    db = seeded(tmp_path)
+    before = rows(tmp_path / "b.db")
+    ok, results = batch(db, ("stmt.csv", NEXT, None), dry_run=True)
+    assert ok and results[0]["status"] == "ok" and results[0]["account"] == "checking"
+    assert rows(tmp_path / "b.db") == before
+    assert matches(tmp_path)[0]["dry_run"] is True
+
+
+def test_empty_export_is_acknowledged_and_stores_nothing(tmp_path):
+    db = seeded(tmp_path)
+    before = rows(tmp_path / "b.db")
+    ok, results = batch(db, ("stmt.csv", EMPTY, None), ("stmt(1).csv", NEXT, None))
+    assert ok and [r["status"] for r in results] == ["empty", "stored"]
+    assert len(rows(tmp_path / "b.db")) == len(before) + 1
+    assert matches(tmp_path)[0]["text"].startswith("Your account had no transactions")
+    assert not budget.is_empty_export(EXPORT.encode())

@@ -247,6 +247,9 @@ class JobPlugin:
     committed_label: ClassVar[str] = "Done"
     # After a successful commit, empty the inputs and the preview, ready for the next entry (e.g. Daily Log).
     clear_after_commit: ClassVar[bool] = False
+    # A job offered as a button after a successful commit, which opens it and runs it (e.g. Update budget after
+    # Upload bank exports).
+    after_commit_job: ClassVar[str] = ""
 
     def build_pipeline(self) -> Pipeline:
         raise NotImplementedError

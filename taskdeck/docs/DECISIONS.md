@@ -121,6 +121,18 @@ turns it on.
 **Turned down:** clearing after every job. For most jobs the inputs are worth keeping, for example to run
 again with one change.
 
+## A job can offer the next job after a successful save
+*2026-12-08*
+
+**Decision:** a plug-in names `after_commit_job`. After a successful commit the job screen shows a button with
+that job's title; it opens the job and runs it (after the fingerprint, if its credentials are locked). Upload
+bank exports offers Update budget.
+
+**Why:** updating the budget is the next step after an upload, but it's a separate job with its own preview and
+Write to sheet.
+
+**Turned down:** running Update budget automatically after the upload.
+
 ---
 
 ## Decisions made for the Daily Log plug-in

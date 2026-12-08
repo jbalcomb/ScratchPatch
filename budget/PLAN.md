@@ -29,6 +29,9 @@ checking, bills checking, savings) and what's coming due, so the bills account d
 - Protection against bad uploads: file-name warning, running-balance check, numbered upload log,
   undo / redo / rebuild from the archived files, backups before each rebuild.
 - Docker Compose deployment behind Tailscale Serve.
+- Upload from TaskDeck (**Upload bank exports**, 2026-12-08): each file's account worked out from its running
+  balance, the batch stored whole or not at all, empty exports acknowledged, every match logged in
+  `matches.log`; then an **Update budget** button.
 
 - Budget sheet link-up: rule categories are named after the budget sheet's SnapShot tab, and a read-only
   feed (`GET /api/transactions`) serves the TaskDeck jobs **Reconcile budget month** and **Update budget
@@ -39,10 +42,8 @@ checking, bills checking, savings) and what's coming due, so the bills account d
 1. **Budget view on the phone:** monthly summary, the upload list with an undo button, and accepting
    suggested rules, instead of running commands over SSH.
 2. **Nightly copy of the store**, keeping the last 7.
-3. **Each account's "data through" date, with a warning when one is behind** (e.g. Save's export not uploaded,
-   so its side of a transfer is missing). First handle the bank's **empty exports**: with no transactions in
-   the period, Bank of America downloads a file with a line of text instead of an empty but well-formed CSV,
-   which the upload refuses today. (Noted 2026-11-06.)
+3. **Review `matches.log`** after a few weeks of uploads from TaskDeck: any file whose account wasn't worked out,
+   or was worked out wrong, and whether the process needs to change.
 4. **Later, to consider (noted 2026-11-02 from photo-ocr):** move the store to Postgres, and read photo-ocr's
    receipt data to tag each transaction as having a receipt photo or not. Whether photo-ocr's store moves to
    the same Postgres is part of that decision (see photo-ocr/README.md, Later).

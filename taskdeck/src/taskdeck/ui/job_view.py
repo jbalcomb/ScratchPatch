@@ -589,6 +589,12 @@ class JobScreen:
             self.app.history.add(self.plugin.id, True, message, self.plugin.history_inputs(self.raw_inputs()))
             self.app.on_history_changed()
             self.app.toast(message)
+            after = getattr(self.plugin, "after_commit_job", "")
+            following = self.app.registry.get(after) if after else None
+            if following:
+                self.commit_error.controls = [ft.FilledTonalButton(
+                    following.title, icon=plugin_icon(following), height=52,
+                    on_click=lambda e, j=following.id: self.app.open_job(j, run=True))]
             if self.plugin.clear_after_commit and generation == self.generation:
                 self.clear()  # ready for the next entry
                 self.status.value = message

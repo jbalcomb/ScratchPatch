@@ -148,7 +148,8 @@ class TaskDeckApp:
         self.render()
         self.page.update()
 
-    def open_job(self, job_id: str, preset: dict[str, Any] | None = None) -> None:
+    def open_job(self, job_id: str, preset: dict[str, Any] | None = None, run: bool = False) -> None:
+        """Open a job's screen; with ``run``, also start it (after the fingerprint, if its credentials are locked)."""
         plugin = self.registry.get(job_id)
         if plugin is None:
             self.toast(f"Job {job_id!r} is not installed")
@@ -158,8 +159,15 @@ class TaskDeckApp:
         self.push(screen)
         screen.check_ready()
         self.page.update()
+        start = getattr(screen, "run", None) if run else None
         if self.vault.needs_unlock(plugin.settings_id):
-            self.page.run_task(self.unlock, screen.recheck)
+            def unlocked():
+                screen.recheck()
+                if start:
+                    self.page.run_task(start)
+            self.page.run_task(self.unlock, unlocked)
+        elif start:
+            self.page.run_task(start)
 
     def open_settings(self, job_id: str) -> None:
         plugin = self.registry.get(job_id)

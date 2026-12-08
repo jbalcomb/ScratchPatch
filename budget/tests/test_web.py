@@ -112,3 +112,37 @@ def test_transactions_feed(tmp_path):
     assert [t["date"] for t in recent["transactions"]] == ["2026-01-03", "2026-01-05"]
     assert set(recent["transactions"][0]) == {"account", "date", "description", "amount", "balance", "category"}
     assert bad == 400
+
+
+def post_json(url, body):
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e)
+
+
+def test_api_upload_works_out_accounts_and_stores_all_or_nothing(tmp_path):
+    import base64
+    from test_budget import BILLS, NEXT
+
+    def f(name, text, account=None):
+        return {"name": name, "account": account, "data": base64.b64encode(text.encode()).decode()}
+
+    server, base = serve(tmp_path)
+    try:
+        post(base + "/upload?account=checking&name=daily.csv", EXPORT.encode())
+        post(base + "/upload?account=savings&name=save.csv", OTHER.encode())
+        post(base + "/upload?account=bills&name=bills.csv", BILLS.encode())
+        dry = post_json(base + "/api/upload", {"files": [f("stmt.csv", NEXT)], "dry_run": True})
+        refused = post_json(base + "/api/upload", {"files": [f("stmt.csv", NEXT), f("stmt(1).csv", OTHER, "bills")]})
+        stored = post_json(base + "/api/upload", {"files": [f("stmt.csv", NEXT)]})
+        empty = post(base + "/upload?account=bills&name=x.csv", b"No transactions during this period.")
+    finally:
+        server.shutdown()
+    assert dry[0] == 200 and dry[1]["results"][0]["account"] == "checking"
+    assert refused[0] == 409 and [r["status"] for r in refused[1]["results"]] == ["ok", "error"]
+    assert stored[0] == 200 and stored[1]["results"][0]["status"] == "stored"
+    assert empty == (200, "no transactions in this download: nothing to store")
+    assert len(rows(tmp_path / "b.db")) == 7
