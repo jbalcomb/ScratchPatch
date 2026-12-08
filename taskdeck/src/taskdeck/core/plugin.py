@@ -70,6 +70,10 @@ class Field:
     # FILES fields: adds Take photos, TaskDeck's camera. "receipt": with receipt edge guides and the overlap guide;
     # "page": the plain camera (a note's pages, a cork board)
     camera: str = ""
+    # Fields next to each other with the same group are shown together in one box headed by it (e.g. "Bank
+    # exports": Daily, Bills and Save). A FILES field in the group takes files given to the whole box: on the
+    # desktop, files dropped anywhere on it; on the phone, the box's Add files.
+    group: str = ""
 
     @classmethod
     def text(cls, name: str, label: str, **kw: Any) -> "Field":
@@ -250,6 +254,10 @@ class JobPlugin:
     # A job offered as a button after a successful commit, which opens it and runs it (e.g. Update budget after
     # Upload bank exports).
     after_commit_job: ClassVar[str] = ""
+    # What files dropped on the job do (TaskDeck Desktop; the phone has no drag and drop): "" puts them in the
+    # field they're dropped on; "run" also runs the job; "commit" runs it and, when the preview has something
+    # to save (a payload), saves it without waiting for the commit button (Upload bank exports).
+    on_drop: ClassVar[str] = ""
 
     def build_pipeline(self) -> Pipeline:
         raise NotImplementedError

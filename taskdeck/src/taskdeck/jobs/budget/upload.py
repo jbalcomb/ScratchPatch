@@ -18,6 +18,8 @@ from .config import SETTINGS
 MAX_BYTES = 10 * 1024 * 1024  # the service's limit per file
 # Field -> the account it is for (None: the service works it out).
 PICKED = {"daily": "checking", "bills": "bills", "save": "savings"}
+FIELD_FOR = {account: name for name, account in PICKED.items()}
+GROUP = "Bank exports"
 
 
 def _send(settings, files, force, dry_run):
@@ -46,7 +48,7 @@ def read(ctx):
     paths = picked + [(Path(p), None) for p in ctx["more"]]
     if not paths:
         raise StepError("Choose at least one export.")
-    seen, files = set(), []
+    seen, files, sources = set(), [], []
     for path, account in paths:
         path = path.expanduser()
         if path.resolve() in seen:
@@ -59,7 +61,8 @@ def read(ctx):
         if not raw or len(raw) > MAX_BYTES:
             raise StepError(f"{path.name} is empty or larger than 10 MB.")
         files.append({"name": path.name, "account": account, "data": base64.b64encode(raw).decode("ascii")})
-    ctx["files"] = files
+        sources.append((FIELD_FOR.get(account), str(path)))
+    ctx["files"], ctx["sources"] = files, sources
 
 
 @step(Stage.EXECUTE, name="check them with the budget service (nothing stored yet)")
@@ -67,20 +70,43 @@ def check(ctx):
     ctx["answer"] = _send(ctx.settings, ctx["files"], ctx["skip_check"], dry_run=True)
 
 
+def sorted_inputs(sources, results):
+    """Each unsorted file the service placed in an account, moved to that account's field when it's free; the
+    rest (not placed, a second file for an account) stay unsorted. {} when nothing moves."""
+    if len(results) != len(sources):  # the answer doesn't line up with what was sent: leave the form alone
+        return {}
+    rows = {name: "" for name in PICKED}
+    for field, path in sources:
+        if field:
+            rows[field] = path
+    unsorted, moved = [], False
+    for (field, path), r in zip(sources, results):
+        if field:
+            continue
+        target = FIELD_FOR.get(r.get("account")) if r.get("status") in ("ok", "stored") else None
+        if target and not rows[target]:
+            rows[target], moved = path, True
+        else:
+            unsorted.append(path)
+    return {**rows, "more": "\n".join(unsorted)} if moved else {}
+
+
 @step(Stage.PRESENT)
 def show(ctx):
     answer, files = ctx["answer"], ctx["files"]
     results = answer.get("results") or []
     lines = [_line(r) for r in results]
+    inputs = sorted_inputs(ctx["sources"], results)
     if answer.get("ok"):
         storing = sum(1 for r in results if r["status"] == "ok")
         ctx.result = Result(title=f"Ready to upload {storing} of {len(results)} exports", table=lines,
                             payload={"files": files, "force": ctx["skip_check"]} if storing else None,
-                            warning=None if storing else "Nothing to store: no transactions in these downloads.")
+                            warning=None if storing else "Nothing to store: no transactions in these downloads.",
+                            inputs=inputs)
     else:
         ctx.result = Result(title="Not uploaded: every file has to fit before any is stored", table=lines,
                             warning="Fix the files marked above (pick a file's account in Daily, Bills or Save, "
-                                    "or turn on Skip the balance check), then run again.")
+                                    "or turn on Skip the balance check), then run again.", inputs=inputs)
 
 
 class UploadExports(JobPlugin):
@@ -97,13 +123,15 @@ class UploadExports(JobPlugin):
     commit_label = "Upload"
     committed_label = "Uploaded"
     after_commit_job = "budget_reconcile"
+    on_drop = "commit"  # dropped on the desktop: checked, and uploaded when every file fits
     fields = (
-        Field.file("daily", "Daily", extensions=(".csv",), help="Optional: an export you know is Daily's."),
-        Field.file("bills", "Bills", extensions=(".csv",)),
-        Field.file("save", "Save", extensions=(".csv",)),
-        Field.files("more", "Exports (account worked out)", extensions=(".csv",), lines=3,
-                    help="Add one or more downloads (stmt.csv, stmt 2.csv, ...); each one's account comes from its "
-                         "running balance."),
+        Field.file("daily", "Daily", extensions=(".csv",), group=GROUP),
+        Field.file("bills", "Bills", extensions=(".csv",), group=GROUP),
+        Field.file("save", "Save", extensions=(".csv",), group=GROUP),
+        Field.files("more", "Not sorted yet", extensions=(".csv",), lines=2, group=GROUP,
+                    help="Add the downloads (stmt.csv, stmt 2.csv, ...) to the box: Check files works out each "
+                         "one's account from its running balance and moves it to its row. Browse on a row picks "
+                         "that account's file yourself."),
         Field.toggle("skip_check", "Skip the balance check",
                      help="Only for a file whose account you picked above that doesn't carry on from what's stored "
                           "(days missing between downloads)."),

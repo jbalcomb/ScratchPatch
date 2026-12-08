@@ -22,6 +22,7 @@ struct FieldSpec {
     std::string name, label, kind, help, grouped;
     bool required = false, secret = false, importable = false;
     bool is_private = false;  // kept in drafts but never in run history (a message sent to other devices)
+    std::string group;        // fields next to each other with the same group are drawn in one box headed by it
     int lines = 3;
     std::vector<std::string> choices, extensions;
     nlohmann::json def;
@@ -35,6 +36,7 @@ struct QuickSpec {
 struct JobSpec {
     std::string id, title, description, category, run_label, commit_label, committed_label, search;
     std::string after_commit_job;  // offered as a button once the commit succeeds; it opens and runs
+    std::string on_drop;  // files dropped on the job: "" just fill fields; "run" runs it; "commit" also commits
     std::string settings_id;  // whose stored settings it uses (another job's, for jobs that share them)
     std::vector<std::string> tags, settings_actions;
     std::vector<std::pair<std::string, std::string>> accounts;  // account id, the toggle input that turns it on
@@ -91,6 +93,7 @@ struct RunState {
     // The commit step (two-phase jobs): idle -> committing -> committed, or a message and a confirm button.
     enum class Commit { Idle, Committing, Committed, Failed } commit = Commit::Idle;
     std::string commit_message, confirm_label;
+    bool auto_commit = false;  // started by a drop on a job whose on_drop is "commit": commits when it can
 };
 
 // Values entered on a form: text for every kind but toggles.
@@ -109,12 +112,16 @@ struct JobForm : FormValues {
     int run_id = 0;  // the run shown on the screen (0 = none yet)
 };
 
-// One job's settings screen while it's open.
+// One job's settings screen while it's open. Edits are kept as soon as a field is left (or the page is), and
+// then checked in the background; nothing waits for a Save.
 struct SettingsForm : FormValues {
     std::string job_id;
     std::set<std::string> shown;  // secret fields shown in clear
-    bool busy = false;            // Test or Save waiting for the host
-    bool tested = false, ok = false, after_save = false, fixed = false;
+    nlohmann::json original;      // as the page opened: what Undo changes goes back to
+    nlohmann::json saved;         // as last kept
+    double check_at = -1;         // when to check what's kept (ImGui time; < 0: nothing to check)
+    int check_req = 0;            // the check whose answer counts (older ones are for older values)
+    bool checked = false;         // an answer for what's kept now
     std::vector<std::string> passed;
     std::vector<Problem> problems;
     std::vector<std::string> action_text;  // what each settings button found
@@ -167,6 +174,10 @@ public:
     // Files dropped on the window from Explorer, at `where` (client pixels, the same as ImGui's coordinates).
     // The open job's file field under the point gets them; anywhere else on the job, its first multi-file field.
     void drop_files(std::vector<std::wstring> paths, ImVec2 where);
+    // Files being dragged over the window (OLE drag and drop): the target under `where` lights up. True when
+    // the open job takes files at all (the cursor then shows a copy).
+    bool drag_over(const std::vector<std::wstring>& paths, ImVec2 where);
+    void drag_leave();
 
 private:
     int redraw_ms_ = 0;
@@ -231,6 +242,8 @@ private:
     const std::map<std::string, std::string>& secrets(const JobSpec& owner);
     void fill_settings_form(const JobSpec& owner, const nlohmann::json& values);
     nlohmann::json settings_form_values() const;
+    void keep_settings(bool check_now);  // the settings page's edits: kept, then checked
+    void close_settings();
 
     std::vector<Command> build_commands() const;
     void run_command(const std::string& id);
@@ -245,6 +258,7 @@ private:
     std::string host_error_, python_version_, notice_, credential_error_;
     ImVec4 notice_color_;
     std::map<std::string, std::string> load_errors_;
+    std::string missing_packages_;  // what the job host's Python lacks, and the command that installs it
     std::vector<JobSpec> jobs_;
     std::map<std::string, JobForm> forms_;
     std::map<int, RunState> runs_;
@@ -277,6 +291,20 @@ private:
     // Files dropped on the window, until the next frame's job screen takes them.
     struct Drop { std::vector<std::wstring> paths; ImVec2 where; bool taken = false; };
     std::vector<Drop> drops_;
+    // Files being dragged over the window: how many, and where (client pixels).
+    struct Drag { bool active = false; int count = 0; ImVec2 at; } drag_;
+    bool dragging_over(ImVec2 min, ImVec2 max) const {
+        return drag_.active && drag_.at.x >= min.x && drag_.at.x < max.x && drag_.at.y >= min.y && drag_.at.y < max.y;
+    }
+    // A drop on a job with on_drop: run it (and commit when it can) once its form has taken the files.
+    std::string run_after_drop_;
+    // Drawing a field group's box: fields keep this much room free on the right, for the box's frame.
+    float right_inset_ = 0;
+    float inline_label_w_ = 0;
+    bool in_box_ = false;        // drawing a box's fields (Field.group)
+    std::string hot_row_;        // the label of the box's row one dragged file is over
+    bool box_took_drop_ = false; // files dropped this frame went into a box (its rows or its own field)  // > 0: a field in a box shows its label to the left of its input, this wide
+    void draw_fields(const JobSpec& job, JobForm& form);
     // Puts dropped files into a file field: replaces a single-file field's value, adds to a multi-file one.
     // Files with another extension than the field takes are left out, and said so.
     void take_drop(Drop& d, const std::string& job_id, const FieldSpec& f);

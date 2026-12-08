@@ -22,6 +22,7 @@
 #include <d3d11.h>
 #include <objbase.h>
 #include <windows.h>
+#include <ole2.h>
 #include <shellapi.h>
 
 #include <cstdio>
@@ -38,6 +39,77 @@ static ID3D11RenderTargetView* g_rtv = nullptr;
 static bool g_occluded = false;
 static UINT g_resize_w = 0, g_resize_h = 0;
 static Shell* g_shell = nullptr;  // asked before closing while background tasks run
+
+// Files dragged from Explorer (OLE drag and drop rather than WM_DROPFILES, which only says where they
+// landed): while they're over the window, the shell lights up the field or box under the cursor and the cursor
+// shows whether the open job takes files; on the drop, the shell puts them in.
+class DropTarget : public IDropTarget {
+public:
+    explicit DropTarget(HWND hwnd) : hwnd_(hwnd) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+            *out = static_cast<IDropTarget*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ::InterlockedIncrement(&refs_); }
+    ULONG STDMETHODCALLTYPE Release() override { return ::InterlockedDecrement(&refs_); }  // static: never deleted
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD keys, POINTL at, DWORD* effect) override {
+        paths_ = files_in(data);
+        return DragOver(keys, at, effect);
+    }
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL at, DWORD* effect) override {
+        const bool takes = !paths_.empty() && g_shell && g_shell->drag_over(paths_, client(at));
+        *effect = takes ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        if (g_shell) g_shell->drag_leave();
+        paths_.clear();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL at, DWORD* effect) override {
+        std::vector<std::wstring> paths = files_in(data);
+        *effect = paths.empty() ? DROPEFFECT_NONE : DROPEFFECT_COPY;
+        if (g_shell) {
+            g_shell->drag_leave();
+            if (!paths.empty()) g_shell->drop_files(std::move(paths), client(at));
+        }
+        paths_.clear();
+        return S_OK;
+    }
+
+private:
+    HWND hwnd_;
+    LONG refs_ = 1;
+    std::vector<std::wstring> paths_;  // what's being dragged, read once when it enters
+
+    ImVec2 client(POINTL at) const {  // screen pixels -> client pixels, as ImGui's
+        POINT p{at.x, at.y};
+        ::ScreenToClient(hwnd_, &p);
+        return ImVec2(static_cast<float>(p.x), static_cast<float>(p.y));
+    }
+    static std::vector<std::wstring> files_in(IDataObject* data) {
+        std::vector<std::wstring> paths;
+        FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM medium{};
+        if (!data || FAILED(data->GetData(&format, &medium))) return paths;  // not files (text, say)
+        if (HDROP drop = static_cast<HDROP>(::GlobalLock(medium.hGlobal))) {
+            const UINT n = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < n; i++) {
+                std::wstring path(::DragQueryFileW(drop, i, nullptr, 0), L'\0');
+                ::DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1));
+                paths.push_back(std::move(path));
+            }
+            ::GlobalUnlock(medium.hGlobal);
+        }
+        ::ReleaseStgMedium(&medium);
+        return paths;
+    }
+};
 static Tray g_tray;
 static bool g_hidden = false;                 // closed to the tray: no window, no frames
 static std::vector<Activity> g_ended_hidden;  // what ended since then, for the notification
@@ -299,6 +371,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     Updater::clean_up();  // what the last update left behind
     ImGui_ImplWin32_EnableDpiAwareness();
     ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);  // the file picker
+    ::OleInitialize(nullptr);  // drag and drop from Explorer (the same apartment: it only adds OLE's own parts)
     RECT placed{};
     bool maximized = false;
     const bool has_placement = load_placement(&placed, &maximized);
@@ -327,7 +400,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
         return 1;
     }
     ::SetPropW(hwnd, g_instance.c_str(), reinterpret_cast<HANDLE>(1));
-    ::DragAcceptFiles(hwnd, TRUE);  // files dropped from Explorer go to the open job's file fields (WM_DROPFILES)
+    static DropTarget drop_target(hwnd);  // files dragged from Explorer onto the open job's file fields
+    ::RegisterDragDrop(hwnd, &drop_target);
     ::ShowWindow(hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
     ::SetForegroundWindow(hwnd);  // allowed when started from the window in front (Explorer, or the TaskDeck it updates)
     ::UpdateWindow(hwnd);
@@ -428,6 +502,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     g_trace.add("quit");
     g_trace.write();
     g_tray.remove();
+    ::RevokeDragDrop(hwnd);
     shell.stop();
     g_shell = nullptr;
     ImGui_ImplDX11_Shutdown();
@@ -438,6 +513,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
     if (single) ::CloseHandle(single);
     ::DestroyWindow(hwnd);  // saves the placement (WM_DESTROY), unless already gone
     ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    ::OleUninitialize();
     ::CoUninitialize();
     if (icon) ::DestroyIcon(icon);
     if (icon_small) ::DestroyIcon(icon_small);
@@ -579,21 +655,6 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
             break;
         case WM_APP:  // the job host sent something; waking the loop is all that's needed
             return 0;
-        case WM_DROPFILES: {  // files dragged from Explorer and dropped on the window
-            HDROP drop = reinterpret_cast<HDROP>(wparam);
-            std::vector<std::wstring> paths;
-            const UINT n = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
-            for (UINT i = 0; i < n; i++) {
-                std::wstring path(::DragQueryFileW(drop, i, nullptr, 0), L'\0');
-                ::DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1));
-                paths.push_back(std::move(path));
-            }
-            POINT at{};
-            ::DragQueryPoint(drop, &at);  // client coordinates, as ImGui's
-            ::DragFinish(drop);
-            if (g_shell) g_shell->drop_files(std::move(paths), ImVec2(static_cast<float>(at.x), static_cast<float>(at.y)));
-            return 0;
-        }
         case WM_CLOSE:  // jobs and background tasks (uploads) run in the job host, which stops with the app
             if (!g_shell || g_hidden || g_shell->activities().empty()) break;  // hidden: a close from outside
             switch (g_shell->close_choice()) {

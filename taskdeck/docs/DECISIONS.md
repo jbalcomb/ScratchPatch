@@ -133,6 +133,33 @@ Write to sheet.
 
 **Turned down:** running Update budget automatically after the upload.
 
+## Fields can share a box; a run can fill in the form
+*2026-12-08*
+
+**Decision:**
+- Fields next to each other with the same `Field.group` are shown in one box headed by the group's name. A
+  FILES field in the group takes files given to the whole box: its Add files on the phone, a drop anywhere on
+  it on the desktop. Upload bank exports puts Daily, Bills, Save and the unsorted downloads in "Bank exports".
+- `Result.inputs` is inputs the run worked out, which the screen puts back in the form without making the
+  preview stale. Upload bank exports' check moves each download to its account's row.
+
+**Why:** three account fields and a separate field for downloads of any account read as two ways to do one
+thing. One box that takes all three downloads, and shows where each went, is the one way.
+
+## Dropping files can run a job, and save it
+*2026-12-08*
+
+**Decision:** a plug-in sets `on_drop`: `"run"` runs it when files are dropped on it (TaskDeck Desktop; the phone
+has no drag and drop); `"commit"` also saves the preview without the commit button when it has something to save
+(a payload). Upload bank exports uses `"commit"`: dropping the downloads checks them and, when they all fit,
+uploads them. Off by default. A drop is the decision to upload; Browse and typing still wait for Check files and
+Upload.
+
+**Why:** after dropping all three downloads nothing happened and nothing said what to do next. The check is the
+safety: a batch that doesn't fit stores nothing.
+
+**Turned down:** uploading after Browse or typing, where the form may still be half filled.
+
 ---
 
 ## Decisions made for the Daily Log plug-in

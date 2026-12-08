@@ -129,20 +129,24 @@ take out in cash) before then.
 
 ## Upload bank exports
 
-A second job in **Money**, using the same settings (only the budget service address). Choose the Bank of
-America downloads, tap **Check files**, then **Upload**:
+A second job in **Money**, using the same settings (only the budget service address). The downloads go in one
+**Bank exports** box with a row each for **Daily**, **Bills** and **Save**:
 
-* **Daily**, **Bills**, **Save**: a file you know is that account's (checked against its running balance).
-* **Exports (account worked out)**: any number of downloads (`stmt.csv`, `stmt 2.csv`, ...); the service works
-  out each one's account from its running balance, the file name only deciding a tie.
-* **Skip the balance check**: for a file picked into Daily, Bills or Save that doesn't carry on from what's
-  stored (days missing between downloads).
+* **Add files…** (on the box) takes any number of downloads (`stmt.csv`, `stmt 2.csv`, ...). They're listed under
+  the rows as *Not sorted yet* until **Check files**, which has the service work out each one's account from its
+  running balance (the file name only deciding a tie) and moves it to its row.
+* **Browse…** on a row picks that account's file yourself (checked against its running balance).
+* **Skip the balance check**: for a file in Daily, Bills or Save that doesn't carry on from what's stored (days
+  missing between downloads).
 
-Check files stores nothing; it shows what each file is. If any file is refused, nothing is uploaded. A download
-with no transactions is shown as such and stores nothing. After **Upload**, the **Update budget** button opens
-Update budget and runs it. Every match is logged on the service ([budget/README.md](../../../budget/README.md),
-Upload from TaskDeck). On TaskDeck Desktop, files can also be dragged from Explorer: onto Daily, Bills or Save,
-or anywhere else on the job for the exports whose account is worked out.
+Check files stores nothing; it shows what each file is. If any file is refused, nothing is uploaded and the files
+it could place are still moved to their rows. A download with no transactions is shown as such and stores
+nothing. **Upload** stores the checked files; then the **Update budget** button opens Update budget and runs it.
+Every match is logged on the service ([budget/README.md](../../../budget/README.md), Upload from TaskDeck).
+
+On TaskDeck Desktop, drag the downloads from Explorer onto the box: it lights up while they're over it, and the
+drop runs Check files and, when every file fits, Upload, with no button to press (`on_drop = "commit"`). A file
+dropped right on a row is that account's.
 
 ## ThisWeek
 

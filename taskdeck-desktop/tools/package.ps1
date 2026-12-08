@@ -29,7 +29,7 @@ Copy-Item (Join-Path $CMakeBuild "Release\TaskDeck.exe"), (Join-Path $CMakeBuild
 
 # The job host and the phone app's jobs (the taskdeck package, as the phone's live update ships it).
 New-Item -ItemType Directory -Force (Join-Path $stage "python") | Out-Null
-Copy-Item python\taskdeck_host.py (Join-Path $stage "python")
+Copy-Item python\taskdeck_host.py, python\requirements-release.txt (Join-Path $stage "python")
 robocopy $jobsSrc (Join-Path $stage "jobs\taskdeck") /E /XD __pycache__ /XF *.pyc /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "copying the jobs failed (robocopy $LASTEXITCODE)" }
 $global:LASTEXITCODE = 0
