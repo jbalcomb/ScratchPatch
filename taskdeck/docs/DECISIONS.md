@@ -306,3 +306,20 @@ reports on title pages. A new version can change results without anyone noticing
 print sheet, with the printer's slug line in the text.
 
 **Turned down:** `remove_rotation()`.
+
+## 2026-12-08: Keys service on the workstation (credentials stage 2)
+
+* **Its own small service** (`taskdeck-keys/`, stdlib only, `localhost:8098`, Tailscale Service `keys`), not
+  a part of home-runner or budget: it holds every key, so it stays small and has nothing else to break.
+* **A token per device, from a one-time code** run on the workstation, rather than relying on Tailscale
+  identity: the code proves you're at the workstation, and a lost phone is revoked on its own. Only a hash
+  of each token is stored; five wrong codes cancel every open code.
+* **Revisions and refusal, not last-writer-wins.** Every change says which revision it was based on; a stale
+  one gets 409 with the workstation's value, and the device asks. A blank value is refused by the service,
+  and a missing key on a device is never sent as a removal (Android erasing the vault must not spread).
+* **Not encrypted at rest on the workstation.** The key would sit on the same disk; file permissions are the
+  same protection `~/.config/secrets.env` has. The passphrase-encrypted backup (stage 3) is the copy that
+  leaves the machine.
+* **The phone syncs credentials only, for now.** The service accepts job settings too; syncing them waits
+  until the credentials part has been used for a while.
+

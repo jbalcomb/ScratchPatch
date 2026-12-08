@@ -103,18 +103,28 @@ Manager. Setting a key up twice, and again whenever one device loses it, is the 
 
 **Stage 1 (done, phone; desktop to follow):** named, shared credentials and the guardrails above.
 
-**Stage 2: a keys service on the workstation.**
-* A small service like the others there (`localhost` only, reached as a Tailscale Service with its own
-  name). It holds every credential by name, plus each job's plain settings (URLs, sheet IDs), encrypted at
-  rest.
-* Each device is **connected once**: the workstation shows a code (or a QR code) to type or scan, which
-  gives the device its own token, revocable on its own. (To check: whether the Tailscale Service can name
-  the device asking, which would make even that token unnecessary.)
-* **Each device keeps its own copy** (the phone's vault, Credential Manager) and works from it when the
-  workstation is off. On start and when a job opens, it fetches what changed.
-* **A key entered on a device** is saved there at once and marked "not on the workstation yet"; it's sent
-  up when the workstation is reachable. If the workstation has a different value, the device asks which to
-  keep: neither is overwritten silently.
+**Stage 2: a keys service on the workstation (service and phone done 2026-12-08; desktop to follow).**
+* [taskdeck-keys/](../../taskdeck-keys/) on the workstation: `localhost:8098`, reached as the Tailscale
+  Service `keys` (`https://keys.tailc54221.ts.net`). It holds every credential by name, plus room for each
+  job's plain settings (the phone doesn't sync those yet). Stored as they are in a `0600` SQLite file in a
+  `0700` folder, like `~/.config/secrets.env`: not encrypted at rest (a key on the same disk wouldn't add
+  much). The encrypted copy is stage 3's backup.
+* Each device is **connected once**: `docker exec taskdeck-keys python -m keys_service pair` shows a code
+  (good once, 10 minutes), entered in Settings → Credentials → Connect to the workstation. The device gets
+  its own token (in its vault; the workstation keeps only a hash), revocable on its own
+  (`... keys_service revoke <id>`).
+* **Each device keeps its own copy** and works from it when the workstation is off. It syncs on start (after
+  the unlock, with the fingerprint lock on), when a key is saved or removed, after 5 minutes away, and on
+  Sync now (`core/keysync.py`):
+  * a key the workstation has and this device doesn't is **restored** here;
+  * one changed on the workstation, and not here since the last sync, is updated here;
+  * one entered here is sent up; until then Settings lists it as **"Not on the workstation yet"**;
+  * if both changed it, the workstation refuses (each change carries the revision it was based on), and
+    Settings asks **"Keep this device's" or "Use the workstation's"**: neither is overwritten silently.
+* **A key missing on a device is never sent up as a removal**: Android can erase the vault, and that must
+  not erase the workstation's copy. Only Remove (the settings screen's explicit question) removes it there.
+* If Android erases the vault, the device token goes with it: Settings says to connect again, and the next
+  sync brings the keys back.
 
 **Stage 3: an encrypted backup file, the manual way back in.**
 * The workstation writes it whenever a key changes, with a copy in Google Drive, encrypted with a
@@ -134,3 +144,7 @@ match the phone, `src/shell.cpp` should:
    kept as soon as a field is left, an emptied or not-yet-loaded field erases the key). Removing needs an
    explicit action that names the jobs sharing it.
 4. Add a check like `tests/test_credentials.py` to `core_tests`.
+5. Then stage 2: the same sync as `core/keysync.py` against the keys service (its API is at the top of
+   `taskdeck-keys/keys_service/server.py`), with the device token in Credential Manager as
+   `TaskDeck/settings:keys:token`. The rules to keep: restore what's missing, send up what changed here with
+   its base revision, ask on a 409, never send a missing key as a removal.

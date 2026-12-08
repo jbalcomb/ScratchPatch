@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Protocol
 
-from .credentials import RETIRED, current, storage_key
+from .credentials import CREDENTIALS, RETIRED, current, storage_key
 from .storage import JsonStore
 
 KEYS_MARKER = "vault:keys"  # which secrets the vault should hold, to notice if Android erased them
@@ -235,6 +235,24 @@ class Vault:
 
     def stored(self, name: str) -> bool:
         return bool(self._values().get(storage_key(name)))
+
+    def named(self) -> dict[str, str]:
+        """{credential name: value} of the shared credentials on this device (what the keys service syncs).
+        Empty while locked."""
+        if self.available and self._cache is None:
+            return {}
+        values = self._values()
+        return {n: values[storage_key(n)] for n in CREDENTIALS if values.get(storage_key(n))}
+
+    def set_named(self, name: str, value: str) -> Ops:
+        """Set a shared credential by name (from the keys service). Jobs' own copies (a conflict) stay."""
+        if self.available and self._cache is None:
+            raise VaultError("Unlock your credentials first.")
+        if not value.strip():
+            return []
+        ops = self._set(storage_key(name), value)
+        self._remember_keys()
+        return ops
 
     async def persist(self, ops: Ops) -> None:
         for key, value in ops:
