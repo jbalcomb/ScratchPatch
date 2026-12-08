@@ -863,3 +863,41 @@ def test_receipts_approved_before_the_error_log_are_compared(api, model):
     assert api.svc.log_reviewed_errors() == 1
     assert [x["receipt_id"] for x in api.svc.store.q("SELECT receipt_id FROM reading_reviews")] == [1]
     assert "error log" in api.svc.work_once()
+
+
+def test_the_prompt_keeps_lines_printed_twice():
+    import parsing
+    assert "the same text on two lines is two items" in parsing.PROMPT
+    assert "a line that appears in two photos is still one line" not in parsing.PROMPT
+
+
+def test_a_line_printed_twice_and_read_once():
+    import errors
+    known = {"meijer": "mdy"}
+    once = reading(total=7.48)  # BANANAS printed twice (the total counts both), read once
+    [s] = [c for c in checks.assess(once, {}, known)["checks"] if c["name"] == "sum"]
+    assert not s["ok"] and s["fix"]["add"] == [{"name": "BANANAS", "price": 129}] and "remove" not in s["fix"]
+    twice = dict(TRUTH, total=748, items=TRUTH["items"] + [TRUTH["items"][0]])
+    assert errors.classify(once, twice, "mdy") == [
+        {"category": "repeat_merged", "detail": "'BANANAS' 1.29"}]
+    other = dict(TRUTH, total=748, items=TRUTH["items"] + [{"name": "GUM", "quantity": None, "price": 129}])
+    assert [e["category"] for e in errors.classify(once, other, "mdy")] == ["missed_line"]
+
+
+def test_saving_runs_the_checks_again_on_the_receipt_as_edited(api, model):
+    short = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
+    model.receipt = short
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    r = api("GET", "/api/receipts/1")[1]
+    sum_check = next(c for c in r["checks"] if c["name"] == "sum")
+    assert not sum_check["ok"] and sum_check["fix"]["add"] == [{"name": "BANANAS", "price": 129}]
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]} for i in r["items"]]
+    items.append({"raw_text": "BANANAS", "quantity": 1, "line_total": 129})
+    r = api("POST", "/api/receipts/1", {"items": items})[1]
+    assert next(c for c in r["checks"] if c["name"] == "sum") == {
+        "name": "sum", "ok": True, "detail": "items + tax = 8.48, total = 8.48"}
+    assert r["bucket"] == "review" and r["status"] == "parsed"  # how the reading went is kept
+    api("POST", "/api/receipts/1", {"approve": True, "used_fixes": [{"name": "BANANAS", "price": 129}]})
+    [e] = api.svc.store.q("SELECT category, detail, found_by FROM reading_errors")
+    assert e == {"category": "repeat_merged", "detail": "'BANANAS' 1.29", "found_by": "sum check suggestion"}

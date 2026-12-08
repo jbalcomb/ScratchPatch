@@ -9,7 +9,8 @@ Every difference gets a category by a fixed rule, and anything no rule explains 
     duplicate_line  a line that isn't on the receipt twice: the same text and price as another line it read
                     (where two photos overlap)
     extra_line      any other line that isn't on the receipt
-    missed_line     a line on the receipt the reading left out
+    repeat_merged   a line on the receipt twice (bought twice) that the reading has once
+    missed_line     any other line on the receipt the reading left out
     misread_price   a line read with the right text and the wrong price
     misread_text    a line read with the right price and the wrong text
     misread_total, misread_tax
@@ -29,6 +30,7 @@ CATEGORIES = {
     "summary_line": "summary line read as an item",
     "duplicate_line": "line listed twice",
     "extra_line": "line not on the receipt",
+    "repeat_merged": "line printed twice, read once",
     "missed_line": "line left out",
     "misread_price": "price misread",
     "misread_text": "line text misread",
@@ -98,7 +100,8 @@ def classify(parsed, truth, date_order=None):
         else:
             add("extra_line", this)
     for t in left_t:
-        add("missed_line", line(t["name"], t["price"]))
+        read_once = any(key(p) == key(t) for p in pred["items"])
+        add("repeat_merged" if read_once else "missed_line", line(t["name"], t["price"]))
 
     if pred["total"] != truth["total"]:
         add("misread_total", f"read {money(pred['total'])}, is {money(truth['total'])}")
