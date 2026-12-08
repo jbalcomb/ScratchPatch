@@ -165,10 +165,11 @@ def test_app_keeps_credentials_out_of_state_json(app_factory, tmp_path):
     ks = FakeKeystore()
     app = app_factory(ks)
     run(app.unlock())
-    app.save_job_settings("daily_log", {"sheet_id": "S", "fallback_api_key": "gem", "service_account_json": "{k}"})
-    assert ks.data == {"settings:daily_log:fallback_api_key": "gem", "settings:daily_log:service_account_json": "{k}"}
-    assert "gem" not in (tmp_path / "state.json").read_text()
-    assert app.job_settings("daily_log")["fallback_api_key"] == "gem"
+    app.save_job_settings("daily_log", {"sheet_id": "S", "fallback_api_key": "AIzaSECRET", "service_account_json": "{k}"})
+    # Stored under the shared names (core/credentials.py), not the job's
+    assert ks.data == {"credential:gemini_api_key": "AIzaSECRET", "credential:google_service_account": "{k}"}
+    assert "AIzaSECRET" not in (tmp_path / "state.json").read_text()
+    assert app.job_settings("daily_log")["fallback_api_key"] == "AIzaSECRET"
     assert app.job_settings("daily_log_reconcile")["service_account_json"] == "{k}"  # shared settings
     app.lock_credentials()
     assert "fallback_api_key" not in app.job_settings("daily_log") and app.toasts[-1] == "Credentials locked"
@@ -331,9 +332,9 @@ def test_settings_switch(app_factory):
     ks = FakeKeystore()
     app = app_factory(ks, enabled=False)
     app.save_job_settings("daily_log", {"fallback_api_key": "gem"})
-    assert app.store.get("settings:daily_log") == {"fallback_api_key": "gem"} and ks.prompts == 0
+    assert app.store.get("credentials") == {"credential:gemini_api_key": "gem"} and ks.prompts == 0
     run(app.set_fingerprint_lock(True))
     assert app.vault.available and app.toasts[-1] == "Fingerprint lock on"
-    assert ks.data == {"settings:daily_log:fallback_api_key": "gem"}
+    assert ks.data == {"credential:gemini_api_key": "gem"} and not app.store.get("credentials")
     run(app.set_fingerprint_lock(False))
     assert not app.vault.available and app.job_settings("daily_log")["fallback_api_key"] == "gem"

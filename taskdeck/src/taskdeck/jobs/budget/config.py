@@ -26,6 +26,7 @@ SETTINGS = (
     Field.text("cash_tab", "Cash tab", default="Cash",
                help="Cash in and out that the bank can't see: Date, Description, Amount, Line, Note. Optional."),
     Field.text("service_account_json", "Google service account key (JSON)", secret=True, importable=True, required=True,
+               credential="google_service_account",
                help="The same key as Daily Log works: import the same .json. Share the budget sheet with the key's "
                     "client_email as Editor."),
 )
