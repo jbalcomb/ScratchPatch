@@ -53,9 +53,9 @@ class TaskDeckApp:
         self.page = page
         self.registry = registry or PluginRegistry().discover()
         self.store = store or JsonStore(default_data_dir() / "state.json")
-        secret_fields: dict[str, set[str]] = {}
+        secret_fields: dict[str, dict[str, str] | set[str]] = {}
         for p in self.registry:
-            secret_fields.setdefault(p.settings_id, set()).update(f.name for f in p.settings if f.secret)
+            secret_fields.setdefault(p.settings_id, {}).update({f.name: f.credential for f in p.settings if f.secret})
         secret_fields.update(accounts.SECRET_FIELDS)  # connected accounts' secrets are credentials too
         self.vault = Vault(make_backend(page) if vault_backend is _AUTO else vault_backend, self.store, secret_fields)
         self._hidden_at: float | None = None
@@ -239,17 +239,22 @@ class TaskDeckApp:
         """Stored settings plus, when unlocked, the job's credentials from the vault."""
         sid = self._settings_id(job_id)
         values = dict(self.store.get(f"settings:{sid}", {}))
-        if self.vault.protects(sid):
-            for name in self.vault.secret_fields[sid]:
-                values.pop(name, None)  # a copy from before the vault is moved into it on unlock
-            values.update(self.vault.secrets_for(sid))
+        for name in self.vault.routed(sid):
+            values.pop(name, None)  # a copy from before (vault, or named credentials) is served below
+        values.update(self.vault.secrets_for(sid))
         return values
 
     def save_job_settings(self, job_id: str, values: dict[str, Any]) -> None:
         sid = self._settings_id(job_id)
         plain, secret = self.vault.split(sid, values)
+        ops = self.vault.stage(sid, secret)  # the key is saved before the job's own old copy goes
         self.store.set(f"settings:{sid}", plain)
-        ops = self.vault.stage(sid, secret)
+        if ops:
+            self.page.run_task(self._persist_secrets, ops)
+
+    def remove_credential(self, name: str) -> None:
+        """Delete a stored key for every job that uses it (the settings screen asks first)."""
+        ops = self.vault.remove(name)
         if ops:
             self.page.run_task(self._persist_secrets, ops)
 

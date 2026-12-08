@@ -6,6 +6,28 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## Keys are stored once, by name; the AI Workstation will hold the master copy
+*2026-12-08*
+
+**Decision**
+- Every secret setting names a credential (`core/credentials.py`). It's stored once under that name and
+  shared by every job using it. Names are never renamed or removed, only retired to a replacement.
+- A blank field never erases a key; removing one is asked for.
+- Next: the AI Workstation holds the master copy of every key and setting; the phone and the desktop
+  connect once, keep their own copy, and sync. An encrypted backup file in Drive (passphrase) is the manual
+  way back in. Details: [CREDENTIALS.md](CREDENTIALS.md), "Plan".
+
+**Why:** each key had to be entered on the phone and the desktop, once per job that used it, and again
+whenever an agent's change lost it (stored under job and field names that changed, or erased by a blank
+field saved over it).
+
+**Turned down**
+- An encrypted settings file in Drive as the main copy: syncing is manual-ish, and getting into Drive is
+  itself a credential. Kept as the backup instead.
+- A password manager as the source: none in use.
+
+**Revisit:** if the workstation stops being on most of the time.
+
 ## Online checks never make you wait
 *2026-12-05*
 

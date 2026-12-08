@@ -59,6 +59,8 @@ class Field:
     help: str = ""
     choices: tuple[str, ...] = ()
     secret: bool = False  # masked in the UI; for settings such as API keys
+    # A secret setting's shared name (core/credentials.py): stored once under it, for every job using it.
+    credential: str = ""
     lines: int = 3  # visible lines for MULTILINE fields
     importable: bool = False  # offer "Import file" to fill the value from a file
     private: bool = False  # never kept in run history (e.g. text sent to another device's clipboard)
