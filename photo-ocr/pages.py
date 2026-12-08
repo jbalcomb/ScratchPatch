@@ -71,6 +71,14 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
   return data;
 }
+// A button that is working: disabled, saying what it does, and the other buttons beside it disabled too, so a
+// slow answer never looks like nothing happened. Returns a function that puts them back.
+function busy(sel, text) {
+  const b = $(sel); if (!b) return () => {};
+  const row = [...b.parentElement.querySelectorAll('button')], label = b.textContent;
+  row.forEach(x => x.disabled = true); b.textContent = text;
+  return () => { row.forEach(x => x.disabled = false); b.textContent = label; };
+}
 function say(text, bad) { const m = $('#msg'); if (m) { m.textContent = text; m.className = 'msg' + (bad ? ' bad' : ''); } }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // Load times as the phone sees them (network included), sent to the service for its log and /stats.
@@ -354,12 +362,13 @@ async function send(approve) {
   const body = {items: items(), approve, used_fixes: usedFixes};
   for (const [f] of FIELDS) { const v = $('#f_' + f).value.trim(); body[f] = (f === 'total' || f === 'tax') ? toCents(v) : (v || null); }
   if (Number.isNaN(body.total) || Number.isNaN(body.tax) || body.items.some(i => Number.isNaN(i.line_total))) return say('A price isn\\'t a number.', true);
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/receipts/' + id, {json: body});
     if (approve) { const next = (await api('/api/receipts?status=parsed&limit=1')).receipts[0];
       if (next) location.href = '/review/' + next.id; else location.href = '/review'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 load().catch(e => say(e.message, true));
 </script>""")
@@ -670,12 +679,13 @@ async function load() {
 async function send(approve) {
   const body = {transcript: $('#f_text').value, written_on: $('#f_written').value || null, approve};
   body[n.kind === 'board' ? 'board' : 'event'] = $('#f_event').value;
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/notes/' + id, {json: body});
     if (approve) { const next = (await api('/api/notes?status=read&limit=1')).notes[0];
       location.href = next ? next.url : '/notes'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 async function readAgain() {
   try { await api(`/api/notes/${id}/reparse`, {method: 'POST'}); say('Reading again…'); setTimeout(waitForReading, 3000); }
