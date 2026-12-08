@@ -220,6 +220,9 @@ The pages also report what the phone saw, network included, e.g.
 percentile and slowest per kind of request, how often photos were ready-made, shrunk or fetched from Immich,
 and the slowest requests. Watch them with `docker logs -f photo-ocr`.
 
+Saving or approving a receipt is timed in parts too (`checks`, `error log`, `item matches`), and never waits
+on the model: product suggestions from the model are made by the background worker, once per receipt line.
+
 Pages never load the original photos: they ask for copies 400 or 1200 pixels wide (`/api/images/{id}?w=`),
 which the worker makes as soon as a photo arrives and keeps in `~/photo-ocr/cache/sized/`.
 

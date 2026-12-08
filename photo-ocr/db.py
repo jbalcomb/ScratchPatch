@@ -175,7 +175,8 @@ class Store:
 
     # Columns added after the store was first made: (table, column, type). Added in place on startup.
     ADDED = [("engine_runs", "prompt", "TEXT"), ("engine_runs", "prompt_version", "TEXT"),
-             ("stores", "date_order", "TEXT")]
+             ("stores", "date_order", "TEXT"),
+             ("receipt_items", "model_asked", "TEXT")]  # when the text model was asked for a suggestion
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:
