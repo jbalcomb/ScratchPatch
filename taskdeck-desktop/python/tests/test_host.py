@@ -116,6 +116,7 @@ class HostTest(unittest.TestCase):
     def test_job_description(self):
         job = taskdeck_host.job_json(TwoPhase())
         self.assertEqual(job["commit_label"], "Write")
+        self.assertEqual(job["after_commit_job"], "")
         self.assertEqual([f["name"] for f in job["fields"]], ["name"])
         self.assertTrue(job["fields"][0]["required"])
         self.assertEqual(job["settings"][0]["kind"], "text")

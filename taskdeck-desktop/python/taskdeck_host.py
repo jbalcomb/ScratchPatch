@@ -91,6 +91,7 @@ def job_json(p: Any) -> dict[str, Any]:
         "settings_actions": [a.label for a in p.settings_actions], "run_label": p.run_label,
         "accounts": [[account, toggle] for account, toggle in p.accounts],
         "commit_label": p.commit_label, "committed_label": p.committed_label,
+        "after_commit_job": getattr(p, "after_commit_job", ""),
         "quick_actions": [{"title": q.title, "inputs": q.inputs} for q in p.quick_actions],
     }
 

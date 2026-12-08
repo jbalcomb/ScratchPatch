@@ -34,6 +34,7 @@ struct QuickSpec {
 
 struct JobSpec {
     std::string id, title, description, category, run_label, commit_label, committed_label, search;
+    std::string after_commit_job;  // offered as a button once the commit succeeds; it opens and runs
     std::string settings_id;  // whose stored settings it uses (another job's, for jobs that share them)
     std::vector<std::string> tags, settings_actions;
     std::vector<std::pair<std::string, std::string>> accounts;  // account id, the toggle input that turns it on
@@ -163,6 +164,9 @@ public:
     CloseAction take_close_action();
     // Restart was pressed on an unpacked update: true once, then the app quits, installs it and restarts.
     bool take_restart_for_update();
+    // Files dropped on the window from Explorer, at `where` (client pixels, the same as ImGui's coordinates).
+    // The open job's file field under the point gets them; anywhere else on the job, its first multi-file field.
+    void drop_files(std::vector<std::wstring> paths, ImVec2 where);
 
 private:
     int redraw_ms_ = 0;
@@ -269,4 +273,13 @@ private:
     // File dialogs to show after the frame: Browse/Add for a job field, Import file for a setting.
     struct Browse { std::string job_id, field; bool multiple = false, settings = false, import = false; std::vector<std::string> extensions; bool folder = false; };
     std::vector<Browse> browse_;
+
+    // Files dropped on the window, until the next frame's job screen takes them.
+    struct Drop { std::vector<std::wstring> paths; ImVec2 where; bool taken = false; };
+    std::vector<Drop> drops_;
+    // Puts dropped files into a file field: replaces a single-file field's value, adds to a multi-file one.
+    // Files with another extension than the field takes are left out, and said so.
+    void take_drop(Drop& d, const std::string& job_id, const FieldSpec& f);
+    // After a commit: the job its button opens (after the frame), then runs once its checks pass.
+    std::string open_after_commit_, run_when_ready_;
 };

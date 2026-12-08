@@ -141,7 +141,8 @@ America downloads, tap **Check files**, then **Upload**:
 Check files stores nothing; it shows what each file is. If any file is refused, nothing is uploaded. A download
 with no transactions is shown as such and stores nothing. After **Upload**, the **Update budget** button opens
 Update budget and runs it. Every match is logged on the service ([budget/README.md](../../../budget/README.md),
-Upload from TaskDeck). Desktop: Flet has no drag and drop from the file manager, so files are added with Browse.
+Upload from TaskDeck). On TaskDeck Desktop, files can also be dragged from Explorer: onto Daily, Bills or Save,
+or anywhere else on the job for the exports whose account is worked out.
 
 ## ThisWeek
 

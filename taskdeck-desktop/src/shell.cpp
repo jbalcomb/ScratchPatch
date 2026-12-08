@@ -79,6 +79,7 @@ JobSpec parse_job(const json& j) {
     job.run_label = str(j, "run_label");
     job.commit_label = str(j, "commit_label");
     job.committed_label = str(j, "committed_label");
+    job.after_commit_job = str(j, "after_commit_job");
     job.settings_id = str(j, "settings_id");
     if (job.settings_id.empty()) job.settings_id = job.id;
     job.tags = strings(j, "tags");
@@ -1282,7 +1283,62 @@ bool Shell::draw(const PerfSnapshot& perf) {
     return palette_focus_ || io.MouseDown[0];
 }
 
+void Shell::drop_files(std::vector<std::wstring> paths, ImVec2 where) {
+    if (paths.empty()) return;
+    if (open_job_id_.empty() || !settings_job_id_.empty()) {
+        notice_ = "Open a job to drop files on it.";
+        notice_color_ = kWarn;
+        return;  // the drop's own WM_DROPFILES wakes the loop, which draws the notice
+    }
+    drops_.push_back({std::move(paths), where});
+}
+
+void Shell::take_drop(Drop& d, const std::string& job_id, const FieldSpec& f) {
+    d.taken = true;
+    redraw_ms_ = 1;  // the field was drawn before it took the files: draw again to show them
+    std::vector<std::string> kept, skipped;
+    for (const auto& p : d.paths) {
+        const std::string path = to_utf8(p);
+        const std::string name = lower(path);
+        const bool ok = f.extensions.empty() ||
+                        std::any_of(f.extensions.begin(), f.extensions.end(), [&](const std::string& e) {
+                            const std::string ext = lower(e);
+                            return name.size() >= ext.size() && name.compare(name.size() - ext.size(), ext.size(), ext) == 0;
+                        });
+        (ok ? kept : skipped).push_back(path);
+    }
+    std::string& value = forms_[job_id].text[f.name];
+    if (f.kind == "file") {
+        if (!kept.empty()) value = kept[0];
+        if (kept.size() > 1) skipped.insert(skipped.end(), kept.begin() + 1, kept.end());
+    } else {
+        for (const auto& p : kept) {
+            if (("\n" + value + "\n").find("\n" + p + "\n") != std::string::npos) continue;  // already there
+            if (!value.empty() && value.back() != '\n') value += '\n';
+            value += p + "\n";
+        }
+    }
+    if (!skipped.empty()) {
+        std::string names;
+        for (const auto& p : skipped) names += (names.empty() ? "" : ", ") + p.substr(p.find_last_of("\\/") + 1);
+        std::string why = f.kind == "file" && !kept.empty() ? " (" + f.label + " takes one file)" : "";
+        if (why.empty() && !f.extensions.empty()) {
+            why = " (" + f.label + " takes";
+            for (size_t i = 0; i < f.extensions.size(); i++) why += (i ? (i + 1 == f.extensions.size() ? " or " : ", ") : " ") + f.extensions[i];
+            why += " files)";
+        }
+        notice_ = "Left out: " + names + why + ".";
+        notice_color_ = kWarn;
+    }
+}
+
 void Shell::after_frame() {
+    drops_.clear();  // a drop no job screen took this frame is gone (the job closed, say)
+    if (!open_after_commit_.empty()) {
+        open_job(open_after_commit_);
+        run_when_ready_ = open_after_commit_;
+        open_after_commit_.clear();
+    }
     auto pending = std::move(browse_);
     browse_.clear();
     for (const auto& b : pending) {
@@ -1627,13 +1683,38 @@ void Shell::draw_job(const JobSpec& job) {
     for (const auto& f : job.fields) form.dirty |= draw_field(job.id, form, f, nullptr);
     ImGui::PopItemWidth();
     ImGui::Spacing();
+    // Files dropped anywhere else on the job: its first multi-file field, else its only file field.
+    const FieldSpec* catch_all = nullptr;
+    int single = 0;
+    for (const auto& f : job.fields) {
+        if (f.kind == "files") { catch_all = &f; break; }
+        if (f.kind == "file") single++;
+    }
+    if (!catch_all && single == 1)
+        for (const auto& f : job.fields) if (f.kind == "file") catch_all = &f;
+    for (Drop& d : drops_) {
+        if (d.taken) continue;
+        if (catch_all) {
+            take_drop(d, job.id, *catch_all);
+            form.dirty = true;
+        } else {
+            d.taken = true;
+            notice_ = single ? "Drop the file on the field it's for." : job.title + " takes no files.";
+            notice_color_ = kWarn;
+        }
+    }
 
     auto run_it = runs_.find(form.run_id);
     const bool running = run_it != runs_.end() && !run_it->second.done;
     // As on the phone: no new run while the checks run or while the job's background task does.
     const bool task_running = std::any_of(tasks_.begin(), tasks_.end(),
                                           [&](const auto& t) { return t.second.job_id == job.id && t.second.running(); });
-    ImGui::BeginDisabled(blocked || running || task_running || form.checking || !job_ready(job));
+    const bool can_run = !(blocked || running || task_running || form.checking || !job_ready(job));
+    if (run_when_ready_ == job.id && form.checked && !form.checking) {  // opened by another job's button: run it
+        run_when_ready_.clear();
+        if (can_run) run_job(job, form);
+    }
+    ImGui::BeginDisabled(!can_run);
     if (ImGui::Button(job.run_label.empty() ? "Run" : job.run_label.c_str())) run_job(job, form);
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -1899,8 +1980,19 @@ bool Shell::draw_field(const std::string& owner, FormValues& form, const FieldSp
             ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - w - style.ItemSpacing.x);
             if (multiple) changed = ImGui::InputTextMultiline("##v", &value, ImVec2(0, line * 4 + 8));
             else changed = ImGui::InputText("##v", &value);
+            const ImVec2 top_left = ImGui::GetItemRectMin();
             ImGui::SameLine();
             if (ImGui::Button(button, ImVec2(w, 0))) browse_.push_back({owner, f.name, multiple, shown != nullptr, false, f.extensions});
+            // Files dropped from Explorer onto this field (its box or its button): a job's field, not a setting.
+            if (!shown && &form == &forms_[owner]) {
+                const float right = ImGui::GetItemRectMax().x;
+                const float bottom = std::max(ImGui::GetItemRectMax().y, top_left.y + (multiple ? line * 4 + 8 : ImGui::GetFrameHeight()));
+                for (Drop& d : drops_)
+                    if (!d.taken && d.where.x >= top_left.x && d.where.x < right && d.where.y >= top_left.y && d.where.y < bottom) {
+                        take_drop(d, owner, f);
+                        changed = true;
+                    }
+            }
         } else {
             // Text. Secret settings are masked, with Show; importable ones (a key file) also offer Import file.
             const bool masked = f.secret && !(shown && shown->count(f.name));
@@ -2027,6 +2119,8 @@ void Shell::draw_run(const JobSpec& job, RunState& run) {
             switch (run.commit) {
                 case RunState::Commit::Committed:
                     ImGui::TextColored(kOk, "%s: %s", job.committed_label.c_str(), run.commit_message.c_str());
+                    if (const JobSpec* next = job.after_commit_job.empty() ? nullptr : find_job(job.after_commit_job))
+                        if (ImGui::Button(next->title.c_str())) open_after_commit_ = next->id;  // opens it, then runs it
                     break;
                 case RunState::Commit::Committing:
                     ImGui::TextDisabled("Working...");

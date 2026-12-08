@@ -327,6 +327,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdline, int) {
         return 1;
     }
     ::SetPropW(hwnd, g_instance.c_str(), reinterpret_cast<HANDLE>(1));
+    ::DragAcceptFiles(hwnd, TRUE);  // files dropped from Explorer go to the open job's file fields (WM_DROPFILES)
     ::ShowWindow(hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
     ::SetForegroundWindow(hwnd);  // allowed when started from the window in front (Explorer, or the TaskDeck it updates)
     ::UpdateWindow(hwnd);
@@ -578,6 +579,21 @@ static LRESULT WINAPI wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam
             break;
         case WM_APP:  // the job host sent something; waking the loop is all that's needed
             return 0;
+        case WM_DROPFILES: {  // files dragged from Explorer and dropped on the window
+            HDROP drop = reinterpret_cast<HDROP>(wparam);
+            std::vector<std::wstring> paths;
+            const UINT n = ::DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < n; i++) {
+                std::wstring path(::DragQueryFileW(drop, i, nullptr, 0), L'\0');
+                ::DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1));
+                paths.push_back(std::move(path));
+            }
+            POINT at{};
+            ::DragQueryPoint(drop, &at);  // client coordinates, as ImGui's
+            ::DragFinish(drop);
+            if (g_shell) g_shell->drop_files(std::move(paths), ImVec2(static_cast<float>(at.x), static_cast<float>(at.y)));
+            return 0;
+        }
         case WM_CLOSE:  // jobs and background tasks (uploads) run in the job host, which stops with the app
             if (!g_shell || g_hidden || g_shell->activities().empty()) break;  // hidden: a close from outside
             switch (g_shell->close_choice()) {
