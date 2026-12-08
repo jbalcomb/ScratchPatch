@@ -51,6 +51,12 @@ def run_checks(parsed, known_stores, today=None, receipt_source="in-store"):
         fits = {(i["name"], i["price"]): None for i in rec["items"] if abs(got - i["price"] - rec["total"]) <= SUM_SLACK}
         if not ok and fits:
             check["fix"] = {"remove": [{"name": n, "price": p} for n, p in fits]}
+        # Short by exactly the price of a line it read: that line may be printed twice and read once. Offer to add
+        # it again (again only offered; the error log says what it was once the receipt is approved).
+        twice = {(i["name"], i["price"]): None for i in rec["items"]
+                 if i["price"] and abs(rec["total"] - got - i["price"]) <= SUM_SLACK}
+        if not ok and twice:
+            check.setdefault("fix", {})["add"] = [{"name": n, "price": p} for n, p in twice]
         out.append(check)
 
     if rec["savings"] and any(i["price"] is not None and i["price"] < 0 for i in rec["items"]):
