@@ -19,6 +19,7 @@ from taskdeck.core import (
     Command, CommandKind, CommandRegistry, Drafts, Favorites, History, JobPlugin, JsonStore,
     PluginRegistry, SecretBackend, Task, TaskManager, Vault, VaultError, default_data_dir,
 )
+from taskdeck.core.keysync import DEFAULT_URL, TOKEN, KeySync, KeysUnavailable
 from taskdeck.core.tasks import DONE
 from taskdeck.core.trace import TraceStore
 from taskdeck.shared import http
@@ -53,11 +54,13 @@ class TaskDeckApp:
         self.page = page
         self.registry = registry or PluginRegistry().discover()
         self.store = store or JsonStore(default_data_dir() / "state.json")
-        secret_fields: dict[str, set[str]] = {}
+        secret_fields: dict[str, dict[str, str] | set[str]] = {}
         for p in self.registry:
-            secret_fields.setdefault(p.settings_id, set()).update(f.name for f in p.settings if f.secret)
+            secret_fields.setdefault(p.settings_id, {}).update({f.name: f.credential for f in p.settings if f.secret})
         secret_fields.update(accounts.SECRET_FIELDS)  # connected accounts' secrets are credentials too
+        secret_fields[TOKEN[0]] = {TOKEN[1]}  # this device's token for the keys service on the workstation
         self.vault = Vault(make_backend(page) if vault_backend is _AUTO else vault_backend, self.store, secret_fields)
+        self.keys = KeySync(self.vault, self.store)  # one copy of every key on the workstation (keysync.py)
         self._hidden_at: float | None = None
         self.favorites = Favorites(self.store)
         self.history = History(self.store)
@@ -125,6 +128,7 @@ class TaskDeckApp:
         self.file_gate = FileAccessGate(self)
         if getattr(page, "run_task", None):
             page.run_task(self.file_gate.check)
+        self.sync_keys()  # with the fingerprint lock on, this waits for the unlock
 
     def _start_plugins(self) -> None:
         """Jobs with work that runs without their screen (e.g. Voice notes sending queued recordings)
@@ -239,19 +243,28 @@ class TaskDeckApp:
         """Stored settings plus, when unlocked, the job's credentials from the vault."""
         sid = self._settings_id(job_id)
         values = dict(self.store.get(f"settings:{sid}", {}))
-        if self.vault.protects(sid):
-            for name in self.vault.secret_fields[sid]:
-                values.pop(name, None)  # a copy from before the vault is moved into it on unlock
-            values.update(self.vault.secrets_for(sid))
+        for name in self.vault.routed(sid):
+            values.pop(name, None)  # a copy from before (vault, or named credentials) is served below
+        values.update(self.vault.secrets_for(sid))
         return values
 
     def save_job_settings(self, job_id: str, values: dict[str, Any]) -> None:
         sid = self._settings_id(job_id)
         plain, secret = self.vault.split(sid, values)
+        ops = self.vault.stage(sid, secret)  # the key is saved before the job's own old copy goes
         self.store.set(f"settings:{sid}", plain)
-        ops = self.vault.stage(sid, secret)
         if ops:
             self.page.run_task(self._persist_secrets, ops)
+        if any(self.vault.credential(sid, f) for f in secret):
+            self.sync_keys()
+
+    def remove_credential(self, name: str) -> None:
+        """Delete a stored key for every job that uses it (the settings screen asks first)."""
+        ops = self.vault.remove(name)
+        self.keys.note_removed(name)
+        if ops:
+            self.page.run_task(self._persist_secrets, ops)
+        self.sync_keys()
 
     async def _persist_secrets(self, ops) -> None:
         try:
@@ -276,6 +289,7 @@ class TaskDeckApp:
             then()
         self.render()
         self.page.update()
+        self.sync_keys()
         return True
 
     def lock_credentials(self) -> None:
@@ -306,6 +320,8 @@ class TaskDeckApp:
             self._hidden_at = None
             if getattr(self, "file_gate", None):  # turned on (or off) in Android's settings meanwhile
                 self.page.run_task(self.file_gate.check)
+            if away > LOCK_AFTER:
+                self.sync_keys()  # keys changed on another device meanwhile
             if away > LOCK_AFTER and self.vault.available and self.vault.unlocked:
                 self.lock_credentials()
                 top = self.top_job_screen
@@ -332,7 +348,140 @@ class TaskDeckApp:
                 ft.OutlinedButton("Lock now", icon=ft.Icons.LOCK, on_click=lambda e: self.lock_credentials())
                 if v.unlocked else
                 ft.FilledTonalButton("Unlock", icon=ft.Icons.FINGERPRINT, on_click=lambda e: self.page.run_task(self.unlock))]))
-        return controls
+        return controls + self.workstation_rows()
+
+    # ---- keys service on the workstation ---------------------------------------------------
+
+    def workstation_rows(self) -> list[ft.Control]:
+        """Settings → Credentials: the workstation's copy of the keys (connect, status, choices)."""
+        k, muted = self.keys, ft.Colors.ON_SURFACE_VARIANT
+        if not k.connected:
+            return [ft.Text("Keep one copy of your keys on the AI Workstation, so they're entered once and come back "
+                            "if this device loses them.", color=muted),
+                    ft.Row([ft.OutlinedButton("Connect to the workstation", icon=ft.Icons.LINK,
+                                              on_click=lambda e: self.ask_connect_keys())])]
+        rows: list[ft.Control] = []
+        if self.vault.available and not self.vault.unlocked:
+            status = "Connected to the workstation. Unlock to sync."
+        elif k.last_error:
+            status = k.last_error
+        else:
+            status = "Connected to the workstation: keys are synced on start and when you change one."
+        rows.append(ft.Text(status, color=ft.Colors.ERROR if k.last_error else muted, selectable=True))
+        pending = k.pending()
+        if pending:
+            rows.append(ft.Text("Not on the workstation yet: " + ", ".join(_credential_label(n) for n in pending),
+                                color=muted))
+        for name, current in k.conflicts.items():
+            there = "removed it" if current.get("value") is None else f"has a different one (from {current.get('device') or 'another device'})"
+            rows.append(ft.Text(f"{_credential_label(name)}: the workstation {there}. Which one should both keep?",
+                                color=ft.Colors.ERROR))
+            rows.append(ft.Row([
+                ft.FilledTonalButton("Keep this device's", on_click=lambda e, n=name: self.resolve_key(n, True)),
+                ft.OutlinedButton("Use the workstation's", on_click=lambda e, n=name: self.resolve_key(n, False)),
+            ], wrap=True))
+        rows.append(ft.Row([
+            ft.OutlinedButton("Sync now", icon=ft.Icons.SYNC, on_click=lambda e: self.sync_keys(quiet=False)),
+            ft.TextButton("Disconnect", on_click=lambda e: self.disconnect_keys()),
+        ], wrap=True))
+        return rows
+
+    def sync_keys(self, quiet: bool = True) -> None:
+        """Sync with the workstation in the background. Quiet: only conflicts and lost connections speak up."""
+        if not self.keys.connected or (self.vault.available and not self.vault.unlocked):
+            return
+        if not getattr(self.page, "run_thread", None):
+            return
+
+        def work():
+            try:
+                result = self.keys.sync()
+            except KeysUnavailable as exc:
+                if not quiet or "Connect it again" in str(exc) or "lost its connection" in str(exc):
+                    self.toast(str(exc))
+                self._refresh_settings()
+                return
+            if result.ops:
+                self.page.run_task(self._persist_secrets, result.ops)
+            if result.conflicts:
+                self.toast("A key differs from the workstation's: choose which to keep in Settings → Credentials.")
+            elif not quiet or result.pulled:
+                self.toast(result.summary())
+            self._refresh_settings()
+
+        self.page.run_thread(work)
+
+    def resolve_key(self, name: str, keep_here: bool) -> None:
+        def work():
+            try:
+                result = self.keys.resolve(name, keep_here)
+            except KeysUnavailable as exc:
+                self.toast(str(exc))
+                return
+            if result.ops:
+                self.page.run_task(self._persist_secrets, result.ops)
+            self.toast(f"{_credential_label(name)}: " + ("this device's kept" if keep_here else "the workstation's kept"))
+            self._refresh_settings()
+
+        self.page.run_thread(work)
+
+    def ask_connect_keys(self) -> None:
+        url = ft.TextField(label="Address", value=self.keys.url or DEFAULT_URL, dense=True)
+        code = ft.TextField(label="Code", hint_text="from: python -m keys_service pair", dense=True,
+                            capitalization=ft.TextCapitalization.CHARACTERS, autofocus=True)
+        message = ft.Text("", color=ft.Colors.ERROR, selectable=True)
+
+        def connect(e=None):
+            message.value = "Connecting…"
+            message.update()
+
+            def work():
+                try:
+                    ops = self.keys.connect(url.value, code.value, _device_name())
+                except KeysUnavailable as exc:
+                    message.value = str(exc)
+                    message.update()
+                    return
+                if ops:
+                    self.page.run_task(self._persist_secrets, ops)
+                self.page.pop_dialog()
+                self.toast("Connected to the workstation")
+                self.sync_keys(quiet=False)
+                self._refresh_settings()
+
+            self.page.run_thread(work)
+
+        self.page.show_dialog(ft.AlertDialog(
+            title=ft.Text("Connect to the workstation"),
+            content=ft.Column([
+                ft.Text("On the workstation run\n  docker exec taskdeck-keys python -m keys_service pair\n"
+                        "and enter the code it shows (good once, for 10 minutes).", selectable=True),
+                url, code, message], tight=True, spacing=8),
+            actions=[ft.TextButton("Cancel", on_click=lambda e: self.page.pop_dialog()),
+                     ft.FilledButton("Connect", on_click=connect)],
+        ))
+
+    def disconnect_keys(self) -> None:
+        def confirm(e=None):
+            self.page.pop_dialog()
+            ops = self.keys.disconnect()
+            if ops:
+                self.page.run_task(self._persist_secrets, ops)
+            self.toast("Disconnected. The keys on this device stay.")
+            self._refresh_settings()
+
+        self.page.show_dialog(ft.AlertDialog(
+            title=ft.Text("Disconnect from the workstation?"),
+            content=ft.Text("The keys stay on this device and on the workstation; they just stop syncing. To stop "
+                            "this device's access there too: python -m keys_service revoke <id> (see devices)."),
+            actions=[ft.TextButton("Cancel", on_click=lambda e: self.page.pop_dialog()),
+                     ft.FilledButton("Disconnect", on_click=confirm)],
+        ))
+
+    def _refresh_settings(self) -> None:
+        if self.tab == "settings" and not self.stack:
+            self.render()
+            self.page.update()
 
     async def set_fingerprint_lock(self, on: bool) -> None:
         try:
@@ -872,6 +1021,24 @@ class TaskDeckApp:
             if entry.job_id == job_id:
                 return f"{_ago(entry.at)} · {entry.summary}"
         return ""
+
+
+def _credential_label(name: str) -> str:
+    from taskdeck.core.credentials import CREDENTIALS
+
+    found = CREDENTIALS.get(name)
+    return found.label if found else name
+
+
+def _device_name() -> str:
+    import platform
+    import socket
+
+    from taskdeck.shared.files import is_android
+
+    if is_android():
+        return f"Phone ({platform.node() or 'Android'})"
+    return socket.gethostname() or "Computer"
 
 
 def _ago(ts: float) -> str:

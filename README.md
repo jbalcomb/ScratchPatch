@@ -9,6 +9,7 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
 | [budget/](budget/) | Budget: upload Bank of America exports from the phone; transactions land in SQLite, categorized by a hand-edited rules file, with balance checks and undo. Runs in Docker on the AI Workstation behind Tailscale. |
 | [voice-rec/](voice-rec/) | Voice notes: recorded in TaskDeck on the phone, then transcribed (Whisper), categorized (llama.cpp) and archived in Postgres, an Obsidian vault and the knowledge graph on the AI Workstation. |
 | [tab-ledger/](tab-ledger/) | Tab Ledger: a Chrome extension that records every window and tab, summarizes each page, tracks scrolling and copy/paste, and writes a script that reopens them. |
+| [taskdeck-keys/](taskdeck-keys/) | TaskDeck keys: one copy of every TaskDeck credential and job setting on the AI Workstation; the phone and desktop apps connect once and sync, so a key is entered once. Behind Tailscale. |
 | [home-runner/](home-runner/) | Home Runner: a small authenticated HTTP service on the workstation that runs a fixed list of jobs, so TaskDeck can start them over Tailscale. |
 | [discord-capture/](discord-capture/) | Discord Capture: pulls Discord server messages into SQLite, with a resumable historic backfill and a scheduled sync that stays far inside the rate limits. |
 | [CrossMess/](CrossMess/) | Courier: a cross-device message bus. So far, the signed envelope, the fixed screening stage every message passes before any device acts on it, and the gateway and private ntfy broker with install scripts. |

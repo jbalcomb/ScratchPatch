@@ -103,7 +103,7 @@ class JobScreen:
                     ]
                 ),
                 self.readiness,
-                *[c for name, fc in self.fields.items() for c in (fc.control, self.notes[name])],
+                *self._form_controls(),
                 ft.Row([self.run_button, self.cancel_button, self.clear_button]),
                 self.progress,
                 ft.Semantics(content=self.status, live_region=True),
@@ -119,6 +119,27 @@ class JobScreen:
         )
         self._render_task()
         self._render_notes()
+
+    def _form_controls(self) -> list[ft.Control]:
+        """The fields in order, with each run of fields that share a ``Field.group`` in one outlined box headed by
+        the group's name (Daily, Bills and Save in "Bank exports")."""
+        out: list[ft.Control] = []
+        group, box = "", None
+        for name, fc in self.fields.items():
+            parts = [fc.control, self.notes[name]]
+            this = getattr(fc.field, "group", "")
+            if not this:
+                out += parts
+                group = ""
+                continue
+            if this != group:
+                group, box = this, ft.Column(spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+                out.append(ft.Container(
+                    ft.Column([ft.Text(this, weight=ft.FontWeight.W_600), box], spacing=8,
+                              horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
+                    padding=12, border_radius=12, border=ft.Border.all(1, ft.Colors.OUTLINE_VARIANT)))
+            box.controls += parts
+        return out
 
     # ---- readiness ------------------------------------------------------------------
 
@@ -516,6 +537,14 @@ class JobScreen:
         if result is None:
             self.output.controls = [ft.Text("Done (no output).")]
             return
+        # Inputs the run worked out (each bank export in its account's row): into the form and the draft. Set
+        # directly, not as an edit, so the preview stays good to save.
+        worked_out = {k: v for k, v in (getattr(result, "inputs", None) or {}).items() if k in self.fields}
+        for name, value in worked_out.items():
+            self.fields[name].value = value
+        if worked_out:
+            self.app.drafts.save(self.plugin.id, self.raw_inputs())
+            self._render_notes()
         parts: list[ft.Control] = []
         if result.title:
             parts.append(ft.Text(result.title, weight=ft.FontWeight.W_600))

@@ -463,3 +463,29 @@ def test_a_network_failure_offers_only_retry(tmp_path):
                        retry_label="Retry upload")
     buttons = screen.task_box.controls[0].content.controls[1].controls
     assert [b.content for b in buttons] == ["Retry upload", "Close"]
+
+
+def test_grouped_fields_share_a_box_and_the_run_sorts_files_into_it(tmp_path):
+    import flet as ft
+
+    from taskdeck.core import Result
+    from taskdeck.jobs.budget import upload
+
+    screen = JobScreen(fake_app(tmp_path), upload.UploadExports())
+    page = screen.view.controls[0].content.content.controls  # SafeArea > Container > Column
+    boxes = [c for c in page if isinstance(c, ft.Container) and isinstance(c.content, ft.Column)
+             and c.content.controls and getattr(c.content.controls[0], "value", None) == upload.GROUP]
+    assert len(boxes) == 1
+    inside = boxes[0].content.controls[1].controls
+    assert [fc.control in inside for fc in screen.fields.values()] == [True, True, True, True, False]
+    more = screen.fields["more"]
+    assert not more.input.visible  # the box's unsorted list shows once it has files
+    more.value = "C:/dl/stmt.csv"
+    assert more.input.visible
+
+    screen.view.update = lambda: None
+    screen._show_report(RunReport(ok=True, steps=[], result=Result(title="Ready", payload={"files": []},
+                                                         inputs={"daily": "C:/dl/stmt.csv", "more": ""})))
+    assert screen.fields["daily"].value == "C:/dl/stmt.csv" and not more.input.visible
+    assert screen.app.drafts.get("budget_upload")["daily"] == "C:/dl/stmt.csv"
+    assert screen.payload == {"files": []}  # sorting the files doesn't make the preview stale

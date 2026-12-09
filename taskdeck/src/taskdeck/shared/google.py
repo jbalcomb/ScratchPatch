@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import threading
 import time
 import urllib.parse
@@ -49,9 +50,12 @@ class ServiceAccountKey:
         """Raise GoogleError if the private key can't be loaded (e.g. truncated). No network."""
         try:
             _load_private_key(self.private_key_pem)
+        except ImportError as exc:  # TaskDeck Desktop built from source, on a Python without them
+            raise GoogleError(f"This Python can't read Google keys: it doesn't have the {exc.name} package. "
+                              "Install it with: python -m pip install rsa") from None
         except Exception:
-            raise GoogleError("The private key inside the service account key is damaged or incomplete. "
-                              "Import the original .json file again.") from None
+            raise GoogleError("The private key inside the service account key is damaged or incomplete"
+                              f" ({_key_problem(self.private_key_pem)}). Import the original .json file again.") from None
 
 
 _SMART_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'"})
@@ -77,6 +81,24 @@ def _parse_key_json(text: str) -> dict:
                       f"of {len(raw)}). It may be cut off. Import the original .json key file (Import file…).")
 
 
+def _key_body(pem: str) -> str:
+    """The base64 between the BEGIN and END lines, without line breaks: real ones, none (a paste that lost
+    them) or written out as \\n (a key escaped twice)."""
+    return re.sub(r"-----[A-Z ]+-----|\\n|\s", "", pem)
+
+
+def _key_problem(pem: str) -> str:
+    """What's wrong with a private key that doesn't load, without showing any of it."""
+    begin, end = "-----BEGIN PRIVATE KEY-----" in pem, "-----END PRIVATE KEY-----" in pem
+    if not begin or not end:
+        return f"no {'BEGIN' if not begin else 'END'} PRIVATE KEY line; it's {len(pem)} characters"
+    body = _key_body(pem)
+    bad = sorted({c for c in body if not (c.isascii() and (c.isalnum() or c in "+/="))})
+    if bad:
+        return "it has characters a key can't contain: " + ", ".join(f"U+{ord(c):04X} {c!r}" for c in bad[:5])
+    return f"its {len(body)} characters of key data don't decode (a full key has about 1,620)"
+
+
 def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -88,8 +110,7 @@ def _load_private_key(pem: str):
 
     if "BEGIN RSA PRIVATE KEY" in pem:
         return rsa.PrivateKey.load_pkcs1(pem.encode("ascii"))
-    body = "".join(line for line in pem.strip().splitlines() if "-----" not in line)
-    der = base64.b64decode(body)
+    der = base64.b64decode(_key_body(pem), validate=True)
     # PrivateKeyInfo ::= SEQUENCE { version INTEGER, algorithm AlgorithmIdentifier, privateKey OCTET STRING }
     info, _ = decoder.decode(der)
     return rsa.PrivateKey.load_pkcs1(bytes(info[2]), format="DER")

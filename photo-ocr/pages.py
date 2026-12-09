@@ -71,6 +71,14 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
   return data;
 }
+// A button that is working: disabled, saying what it does, and the other buttons beside it disabled too, so a
+// slow answer never looks like nothing happened. Returns a function that puts them back.
+function busy(sel, text) {
+  const b = $(sel); if (!b) return () => {};
+  const row = [...b.parentElement.querySelectorAll('button')], label = b.textContent;
+  row.forEach(x => x.disabled = true); b.textContent = text;
+  return () => { row.forEach(x => x.disabled = false); b.textContent = label; };
+}
 function say(text, bad) { const m = $('#msg'); if (m) { m.textContent = text; m.className = 'msg' + (bad ? ' bad' : ''); } }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // Load times as the phone sees them (network included), sent to the service for its log and /stats.
@@ -221,7 +229,7 @@ async function load() {
       <table class="items"><thead><tr><th>Text</th><th class="num">Qty</th><th class="num">Price</th><th></th></tr></thead>
       <tbody id="items"></tbody></table>
       <div class="row" style="margin-top:6px"><button id="addrow">Add item</button><span class="grow muted" id="sum"></span></div>
-      <h2>Checks</h2><ul class="checks">${(r.checks || []).map(c => `<li class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')}</ul>${sumFix()}
+      <h2>Checks</h2><ul class="checks">${(r.checks || []).map(c => `<li id="chk_${esc(c.name)}" data-was="${c.ok ? 'ok' : 'bad'}" class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')}</ul>${sumFix()}
       <div class="row" style="margin-top:14px"><button class="primary" id="approve">Approve</button><button id="save">Save</button>
         <button id="reparse">Read again</button></div>
       <h2>More</h2>
@@ -245,9 +253,16 @@ async function load() {
       tr.querySelector('.t').value === b.dataset.name && toCents(tr.querySelector('.p').value) === Number(b.dataset.price));
     if (!row) return say('That line is no longer in the list.', true);
     row.remove(); sum();
-    document.querySelectorAll('.sumfix').forEach(x => x.disabled = true);
+    document.querySelectorAll('.sumfix, .sumadd').forEach(x => x.disabled = true);
     b.textContent = 'Removed: approve to keep it that way';
     usedFixes = [{name: b.dataset.name, price: Number(b.dataset.price)}];  // logged as found by the suggestion
+  });
+  document.querySelectorAll('.sumadd').forEach(b => b.onclick = () => {
+    $('#items').insertAdjacentHTML('beforeend', rowHtml({raw_text: b.dataset.name, quantity: null, line_total: Number(b.dataset.price)}));
+    bind(); sum();
+    document.querySelectorAll('.sumfix, .sumadd').forEach(x => x.disabled = true);
+    b.textContent = 'Added: approve to keep it that way';
+    usedFixes = [{name: b.dataset.name, price: Number(b.dataset.price)}];
   });
   document.querySelectorAll('.datepick').forEach(b => b.onclick = () => { $('#f_purchase_date').value = b.dataset.d; });
   bind(); sum();
@@ -257,8 +272,12 @@ function sumFix() {
   // the sum check found one line whose removal makes items + tax equal the total: offer to remove it
   const c = (r.checks || []).find(c => c.fix);
   if (!c) return '';
-  return '<p class="muted">Without one of these lines, items + tax = total:</p><div class="row">' + c.fix.remove.map(x =>
-    `<button class="sumfix" data-name="${esc(x.name)}" data-price="${x.price}">Remove “${esc(x.name)}” (${money(x.price)})</button>`).join('') + '</div>';
+  return '<div id="sumfixes">' + (c.fix.remove ? '<p class="muted">Without one of these lines, items + tax = total:</p><div class="row">'
+    + c.fix.remove.map(x => `<button class="sumfix" data-name="${esc(x.name)}" data-price="${x.price}">Remove “${esc(x.name)}” (${money(x.price)})</button>`).join('')
+    + '</div>' : '')
+    + (c.fix.add ? '<p class="muted">Short by the price of a line read once; if it is printed twice:</p><div class="row">'
+    + c.fix.add.map(x => `<button class="sumadd" data-name="${esc(x.name)}" data-price="${x.price}">Add another “${esc(x.name)}” (${money(x.price)})</button>`).join('')
+    + '</div>' : '') + '</div>';
 }
 function dateChoices() {
   // a date that reads two ways (11/04/26): one button per reading; approving teaches the store its order
@@ -282,6 +301,14 @@ function sum() {
   const its = items(), t = toCents($('#f_total').value), x = toCents($('#f_tax').value) || 0;
   const s = its.reduce((a, i) => a + (i.line_total || 0), 0) + x;
   $('#sum').textContent = `items + tax = ${money(s)}` + (t != null && !isNaN(t) ? (Math.abs(s - t) <= 2 ? ' ✓ matches the total' : ` · total ${money(t)}, off by ${money(s - t)}`) : '');
+  // the sum check, as the receipt stands now (the list above it is from the reading until Save)
+  const chk = $('#chk_sum');
+  if (chk && t != null && !isNaN(t) && its.length) {
+    const ok = Math.abs(s - t) <= 2;
+    chk.className = ok ? '' : 'bad';
+    chk.textContent = `${ok ? '✓' : '✗'} sum: items + tax = ${money(s)}, total = ${money(t)}`
+      + (ok !== (chk.dataset.was === 'ok') ? ' (not saved yet)' : '');
+  }
 }
 function bind() {
   document.querySelectorAll('#items .x').forEach(b => b.onclick = () => { b.closest('tr').remove(); sum(); });
@@ -335,12 +362,13 @@ async function send(approve) {
   const body = {items: items(), approve, used_fixes: usedFixes};
   for (const [f] of FIELDS) { const v = $('#f_' + f).value.trim(); body[f] = (f === 'total' || f === 'tax') ? toCents(v) : (v || null); }
   if (Number.isNaN(body.total) || Number.isNaN(body.tax) || body.items.some(i => Number.isNaN(i.line_total))) return say('A price isn\\'t a number.', true);
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/receipts/' + id, {json: body});
     if (approve) { const next = (await api('/api/receipts?status=parsed&limit=1')).receipts[0];
       if (next) location.href = '/review/' + next.id; else location.href = '/review'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 load().catch(e => say(e.message, true));
 </script>""")
@@ -651,12 +679,13 @@ async function load() {
 async function send(approve) {
   const body = {transcript: $('#f_text').value, written_on: $('#f_written').value || null, approve};
   body[n.kind === 'board' ? 'board' : 'event'] = $('#f_event').value;
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/notes/' + id, {json: body});
     if (approve) { const next = (await api('/api/notes?status=read&limit=1')).notes[0];
       location.href = next ? next.url : '/notes'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 async function readAgain() {
   try { await api(`/api/notes/${id}/reparse`, {method: 'POST'}); say('Reading again…'); setTimeout(waitForReading, 3000); }

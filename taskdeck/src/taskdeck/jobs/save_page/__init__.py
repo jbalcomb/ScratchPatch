@@ -17,7 +17,7 @@ POLL_SECONDS = 2
 SETTINGS = (
     Field.text("daemon_url", "Storage machine", required=True,
                help="The chromers daemon on it: http://<its Tailscale address>:7700"),
-    Field.text("token", "Token", secret=True, required=True,
+    Field.text("token", "Token", secret=True, required=True, credential="chromers_token",
                help="From that machine: scripts/token.sh new taskdeck (or ~/.config/chromers/token)"),
     Field.text("root", "Save root", default="web",
                help="A root name from the machine's CHROMERS_SAVE_ROOTS (default: web = ~/Archive/web)"),

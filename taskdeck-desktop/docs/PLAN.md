@@ -59,7 +59,8 @@ The questions as they were asked:
    Cancel, result, the confirm/commit step. All 20 phone jobs load (Python 3.14). Checked on Windows: JSON
    Formatter and Parse executable (through the file picker) run from the app.
 3. **Core features from the phone app (done, 2026-11-14):** pins (move, unpin), history (the last 100
-   runs, reopened with their inputs), drafts, settings per job (Save checks first, Test settings, the job's
+   runs, reopened with their inputs), drafts, settings per job (kept as you leave a field or the page and checked
+   in the background, Undo changes, Reset to defaults keeping keys, the job's
    settings buttons, Import file for key files, fixes the checks find are saved), secrets in Credential
    Manager, the palette's ranking with usage and quick actions (`core/commands.py`), all in `state.json` in
    the phone's layout. Checked on Windows: a key saved, read back after a restart, and removed; a draft kept

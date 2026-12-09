@@ -863,3 +863,78 @@ def test_receipts_approved_before_the_error_log_are_compared(api, model):
     assert api.svc.log_reviewed_errors() == 1
     assert [x["receipt_id"] for x in api.svc.store.q("SELECT receipt_id FROM reading_reviews")] == [1]
     assert "error log" in api.svc.work_once()
+
+
+def test_the_prompt_keeps_lines_printed_twice():
+    import parsing
+    assert "the same text on two lines is two items" in parsing.PROMPT
+    assert "a line that appears in two photos is still one line" not in parsing.PROMPT
+
+
+def test_a_line_printed_twice_and_read_once():
+    import errors
+    known = {"meijer": "mdy"}
+    once = reading(total=7.48)  # BANANAS printed twice (the total counts both), read once
+    [s] = [c for c in checks.assess(once, {}, known)["checks"] if c["name"] == "sum"]
+    assert not s["ok"] and s["fix"]["add"] == [{"name": "BANANAS", "price": 129}] and "remove" not in s["fix"]
+    twice = dict(TRUTH, total=748, items=TRUTH["items"] + [TRUTH["items"][0]])
+    assert errors.classify(once, twice, "mdy") == [
+        {"category": "repeat_merged", "detail": "'BANANAS' 1.29"}]
+    other = dict(TRUTH, total=748, items=TRUTH["items"] + [{"name": "GUM", "quantity": None, "price": 129}])
+    assert [e["category"] for e in errors.classify(once, other, "mdy")] == ["missed_line"]
+
+
+def test_saving_runs_the_checks_again_on_the_receipt_as_edited(api, model):
+    short = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
+    model.receipt = short
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    r = api("GET", "/api/receipts/1")[1]
+    sum_check = next(c for c in r["checks"] if c["name"] == "sum")
+    assert not sum_check["ok"] and sum_check["fix"]["add"] == [{"name": "BANANAS", "price": 129}]
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]} for i in r["items"]]
+    items.append({"raw_text": "BANANAS", "quantity": 1, "line_total": 129})
+    r = api("POST", "/api/receipts/1", {"items": items})[1]
+    assert next(c for c in r["checks"] if c["name"] == "sum") == {
+        "name": "sum", "ok": True, "detail": "items + tax = 8.48, total = 8.48"}
+    assert r["bucket"] == "review" and r["status"] == "parsed"  # how the reading went is kept
+    api("POST", "/api/receipts/1", {"approve": True, "used_fixes": [{"name": "BANANAS", "price": 129}]})
+    [e] = api.svc.store.q("SELECT category, detail, found_by FROM reading_errors")
+    assert e == {"category": "repeat_merged", "detail": "'BANANAS' 1.29", "found_by": "sum check suggestion"}
+
+
+def picks_asked(model):
+    return sum(1 for r in model.requests if "Which of these catalog products" in r[2].decode())
+
+
+def test_approve_never_waits_on_the_model_and_each_line_is_asked_once(tmp_path, model):
+    import timing
+    svc = make_service(tmp_path, model)
+    milk = svc.create_product([("milk.jpg", png(50))])
+    svc.parse_pending_products()
+    model.pick = milk
+    model.receipt = dict(RECEIPT, items=[{"name": "GV WHL MLK GAL", "price": 3.29}], tax=0, total=3.29)
+    rid = capture(svc, 10)
+    svc.parse_pending()
+    assert picks_asked(model) == 1  # reading the receipt (in the background) asks the model once
+    [item] = svc.unmatched_items()
+    assert item["suggestion"]["by"] == "model"
+
+    timing.start()
+    svc.edit(rid, {"approve": True})
+    assert picks_asked(model) == 1  # approving asks nothing: the line was asked about already
+    assert {"checks", "error log", "item matches"} <= {w for w, _ in timing.parts()}
+    assert svc.unmatched_items()[0]["suggestion"]["by"] == "model"  # and its suggestion is kept
+
+    # An edit that changes the lines: new lines are left to the worker, not asked while you wait.
+    svc.edit(rid, {"items": [{"raw_text": "GV 2% MLK GAL", "quantity": 1, "line_total": 329}]})
+    assert picks_asked(model) == 1
+    assert svc.work_once()["item suggestions"] == 1 and picks_asked(model) == 2
+    assert svc.work_once()["item suggestions"] == 0 and picks_asked(model) == 2  # once per line
+    assert svc.unmatched_items()[0]["suggestion"] == {"product_id": milk, "name": "Great Value Whole milk 1 gal", "by": "model",
+                                                       "score": 0.7}
+
+
+def test_the_review_page_says_it_is_working(api):
+    page = api("GET", "/review/1")[1].decode()
+    assert "busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…')" in page

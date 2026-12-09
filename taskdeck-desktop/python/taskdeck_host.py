@@ -7,7 +7,8 @@ over stdin and stdout. The jobs are loaded unchanged from the phone app's source
     python -u taskdeck_host.py --src <folder holding the taskdeck package> [--log <file>]
 
 Host -> app, unasked:
-    {"event": "ready", "python": "3.14.3", "jobs": [<job>...], "errors": {"module": "why it didn't load"}}
+    {"event": "ready", "python": "3.14.3", "jobs": [<job>...], "errors": {"module": "why it didn't load"},
+     "missing": ["rsa"], "install": "the pip command that installs them"}   (packages from requirements-release.txt)
     {"event": "fatal", "error": "..."}                       the jobs couldn't be loaded; the host exits
     {"event": "progress", "run": 7, "step": 1, "total": 4, "name": "check archive"}
     {"event": "status", "run": 7, "text": "Workstation: page 12 of 154", "fraction": 0.08}
@@ -61,6 +62,7 @@ import json
 import sys
 import threading
 import traceback
+from pathlib import Path
 from typing import Any
 
 _out = sys.stdout  # the protocol channel; sys.stdout itself is pointed at the log below
@@ -78,8 +80,10 @@ def field_json(f: Any) -> dict[str, Any]:
     return {
         "name": f.name, "label": f.label, "kind": f.kind.value, "required": f.required,
         "default": f.default, "help": f.help, "choices": list(f.choices), "secret": f.secret,
+        "credential": getattr(f, "credential", ""),
         "lines": f.lines, "extensions": list(f.extensions), "grouped": f.grouped, "importable": f.importable,
         "private": getattr(f, "private", False),  # never kept in run history (a message sent to other devices)
+        "group": getattr(f, "group", ""),  # fields next to each other with the same group share one box
     }
 
 
@@ -92,6 +96,7 @@ def job_json(p: Any) -> dict[str, Any]:
         "accounts": [[account, toggle] for account, toggle in p.accounts],
         "commit_label": p.commit_label, "committed_label": p.committed_label,
         "after_commit_job": getattr(p, "after_commit_job", ""),
+        "on_drop": getattr(p, "on_drop", ""),  # files dropped on the job: "", "run" or "commit"
         "quick_actions": [{"title": q.title, "inputs": q.inputs} for q in p.quick_actions],
     }
 
@@ -109,6 +114,7 @@ def result_json(r: Any) -> dict[str, Any] | None:
         "images": [i for i in r.images if isinstance(i, str)], "has_payload": r.payload is not None,
         "summary": (r.as_plain_text().splitlines() or ["Done"])[0],  # the line history shows, as on the phone
         "plain_text": r.as_plain_text(),  # what Copy copies: the whole result, as on the phone
+        "inputs": {k: v if isinstance(v, (str, bool, int, float)) else str(v) for k, v in getattr(r, "inputs", {}).items()},
     }
 
 
@@ -395,6 +401,30 @@ class Host:
               "confirm_label": outcome.confirm.confirm_label if outcome.confirm else None})
 
 
+REQUIREMENTS = Path(__file__).with_name("requirements-release.txt")
+
+
+def missing_packages(requirements: Path = REQUIREMENTS) -> list[str]:
+    """The packages in requirements-release.txt this Python doesn't have (a build from source runs on the
+    system's Python; a release brings its own with them)."""
+    from importlib.metadata import PackageNotFoundError, distribution
+
+    missing = []
+    try:
+        lines = requirements.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        name = line.split("#", 1)[0].strip().split("==", 1)[0].split(">=", 1)[0].strip()
+        if not name:
+            continue
+        try:
+            distribution(name)
+        except PackageNotFoundError:
+            missing.append(name)
+    return missing
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", required=True, help="folder holding the taskdeck package")
@@ -415,8 +445,10 @@ def main(argv: list[str] | None = None) -> int:
         send({"event": "fatal", "error": f"Couldn't load the jobs from {args.src}: {type(exc).__name__}: {exc}"})
         return 1
     host = Host(registry)
+    missing = missing_packages()
     send({"event": "ready", "python": sys.version.split()[0], "jobs": [job_json(p) for p in registry],
-          "errors": registry.errors})
+          "errors": registry.errors, "missing": missing,
+          "install": f'"{sys.executable}" -m pip install -r "{REQUIREMENTS}"' if missing else ""})
     for line in sys.stdin:  # ends when the app closes our stdin (or exits)
         if not line.strip():
             continue

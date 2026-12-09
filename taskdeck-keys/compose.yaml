@@ -1,0 +1,13 @@
+# TaskDeck keys service. From this folder: docker compose up -d --build
+services:
+  taskdeck-keys:
+    build: .
+    container_name: taskdeck-keys
+    restart: unless-stopped
+    # Listens on the workstation's localhost:8098 only; the Tailscale Service `keys` is the way in.
+    network_mode: host
+    # The data folder belongs to you, not root (1000 = the first user on Ubuntu).
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ${HOME}/taskdeck-keys:/data
+      - /etc/localtime:/etc/localtime:ro

@@ -20,8 +20,12 @@ jobs work on the shared platform, the phone app and the desktop app.
 
 1. **Download.** James downloads the three exports (Daily, Bills, Save). They keep the bank's name `stmt.csv`, with a number suffix added by hand.
 2. **Upload bank exports.**
-   * **Check files** does a dry run: the service says which account each file is, and stores nothing.
+   * The downloads go in one **Bank exports** box (Daily, Bills, Save rows; `Field.group`).
+   * **Check files** does a dry run: the service says which account each file is, and stores nothing. Each
+     file moves to its account's row (`Result.inputs`).
    * **Upload** stores the batch, or none of it.
+   * On the desktop, dropping the files on the box does both: Check files, then Upload when every file fits
+     (`on_drop = "commit"`).
    * An **Update budget** button follows (`after_commit_job`).
 3. **Update budget.** It reads the sheet and the service feed (`GET /api/transactions`), shows a preview, and
    **Write to sheet** writes TimeLine, Projected, ThisWeek and Reconcile (auto).
@@ -60,6 +64,9 @@ jobs work on the shared platform, the phone app and the desktop app.
 * **Class flags:**
   * `clear_after_commit` empties the inputs after a commit.
   * `after_commit_job` offers a button that opens and runs another job after a successful commit. It was added for this work; see `taskdeck/docs/DECISIONS.md`.
+  * `on_drop` (`"run"`/`"commit"`): files dropped on the job on the desktop run it, and with `"commit"` save it when it can.
+* **`Field.group`** puts neighbouring fields in one box; a FILES field in it takes files given to the box.
+  **`Result.inputs`** puts inputs the run worked out back in the form.
 * **Registration:** `PLUGINS` in the job package's `__init__.py`. A new job id goes in `BUILTIN` in
   `taskdeck/tests/test_plugins.py`, and must pass `python -m taskdeck.review --strict` (plugin hygiene).
 * **Network:** `taskdeck.shared.http` (`get_json`, `post_json`, `HttpError` with `.status` and `.body`). Find the
@@ -87,10 +94,13 @@ jobs work on the shared platform, the phone app and the desktop app.
   * `JobSpec` and `parse_job` in `src/shell.*`
   * the drawing code
   * Then keep `python/tests` passing: `TASKDECK_SRC=../taskdeck/src python -m unittest discover -s python/tests`.
-* **File fields:** the Windows picker, plus files dropped from Explorer (`WM_DROPFILES` in `main.cpp`, `Shell::drop_files` and
-  `take_drop` in `shell.cpp`).
+* **File fields:** the Windows picker, plus files dragged from Explorer (OLE: `DropTarget` in `main.cpp`;
+  `Shell::drag_over`, `drop_files` and `take_drop` in `shell.cpp`). The field or box under the cursor lights up
+  while files are dragged over it.
   * A file dropped on a field goes into that field.
+  * A file dropped on a field group's box goes into the box's multi-file field.
   * A file dropped anywhere else on the job goes into its first multi-file field.
+  * Then a job with `on_drop` runs (and commits).
 * **Building:** it can't be built in a Linux cloud session (MSVC). Push to the work branch and check that the `windows` check run
   (`taskdeck-desktop-ci.yml`, on any branch) passes before anything reaches `main`.
   * A push to `main` publishes a desktop release that installed copies offer as an update (`taskdeck-desktop-release.yml`).

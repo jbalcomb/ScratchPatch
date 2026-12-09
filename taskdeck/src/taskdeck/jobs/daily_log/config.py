@@ -10,9 +10,9 @@ SETTINGS = (
                help="llama.cpp chat endpoint, tried first, e.g. "
                     "http://192.168.1.50:8080/v1/chat/completions or its Tailscale address"),
     Field.text("llm_model", "AI Workstation model name", default="local"),
-    Field.text("llm_api_key", "AI Workstation API key", secret=True,
+    Field.text("llm_api_key", "AI Workstation API key", secret=True, credential="ai_workstation_llm_key",
                help="The --api-key llama-server was started with. Leave blank if it has none."),
-    Field.text("fallback_api_key", "Gemini API key (fallback)", secret=True,
+    Field.text("fallback_api_key", "Gemini API key (fallback)", secret=True, credential="gemini_api_key",
                help="Used when the AI Workstation is offline. Paste the key from aistudio.google.com (pasting the whole "
                     "curl command it shows works too). Leave blank for no fallback."),
     Field.text("fallback_model", "Gemini model(s)", default="gemini-flash-latest",
@@ -24,6 +24,7 @@ SETTINGS = (
     Field.text("sheet_tab", "Tab name", default="Database",
                help="The tab of recorded values. Reconcile builds the “Estimated” tab from it."),
     Field.text("service_account_json", "Google service account key (JSON)", secret=True, importable=True, required=True,
+               credential="google_service_account",
                help="Tap Paste after copying the whole .json key text, or Import the file. Share the sheet with the key's "
                     "client_email as Editor."),
     WIFI_ONLY,

@@ -141,7 +141,9 @@ change as a correction (so `export-labels` grows the bake-off set) and moves to 
 re-reads with the current engines.
 
 When items + tax don't equal the total and leaving out one line would fix it, the sum check offers a
-*Remove* button for that line (one per line when two would each do it). It only offers; you decide.
+*Remove* button for that line (one per line when two would each do it); when it is short by exactly the price of
+a line it read, *Add another* (that line may be printed twice and read once). It only offers; you decide.
+*Save* and *Approve* run the checks again on the receipt as edited, and the sum check follows your edits live.
 
 **Dates** are converted in code from the date as printed, never by the model. One that reads one way
 (2026-11-04, Nov 4 2026, 25/10/26) is used as is. One that reads two ways (11/04/26) uses the store's learned
@@ -159,6 +161,7 @@ counted as an extra line, a missed line, or a misread field, never guessed:
 |---|---|
 | summary line read as an item | a line not on the receipt whose amount is the other lines' total (subtotal) or the discount lines' total (savings), or whose text says subtotal, total, savings, saved or balance |
 | line listed twice | a line not on the receipt with the same text and price as another (photo overlap) |
+| line printed twice, read once | a line on the receipt twice (bought twice) that the reading has once |
 | line not on the receipt / line left out | any other line added, or missing |
 | price misread / line text misread | the same text with another price, or the same price with other text |
 | total, tax, date misread | the field differs; the date approved isn't any reading of what the model says is printed |
@@ -216,6 +219,9 @@ The pages also report what the phone saw, network included, e.g.
 `/stats` (linked from the home page; JSON at `/api/stats`) sums up the last 2000 of each: median, 95th
 percentile and slowest per kind of request, how often photos were ready-made, shrunk or fetched from Immich,
 and the slowest requests. Watch them with `docker logs -f photo-ocr`.
+
+Saving or approving a receipt is timed in parts too (`checks`, `error log`, `item matches`), and never waits
+on the model: product suggestions from the model are made by the background worker, once per receipt line.
 
 Pages never load the original photos: they ask for copies 400 or 1200 pixels wide (`/api/images/{id}?w=`),
 which the worker makes as soon as a photo arrives and keeps in `~/photo-ocr/cache/sized/`.

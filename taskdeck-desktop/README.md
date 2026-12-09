@@ -7,10 +7,12 @@ First built with **Dear ImGui** (Win32 + Direct3D 11, C++20); later measured and
 **Status:** the phone app's four places (Home with pinned tiles, All jobs, History, Settings), the command
 palette (Ctrl+K), live performance numbers in Settings, and the phone app's own jobs, run by Python: each job
 gets a screen built from its fields (with the Windows file picker for files, or files dragged from Explorer:
-onto a file field, or anywhere on the job for its first multi-file field), Run, progress (with a throbber,
+onto a file field or a box of them, which light up while files are over them, or anywhere on the job for its
+first multi-file field; a job can run, and save, on the drop, as Upload bank exports does), Run, progress (with a throbber,
 the time so far and what the step says it's doing, e.g. the PDF parser service's page), Cancel, the
-result, and the confirm/commit step. Each job's settings have their own screen (Save checks them first, Test
-settings, the job's own buttons such as "Test connection"); keys and passwords are kept in Windows Credential
+result, and the confirm/commit step. Each job's settings have their own screen (kept as soon as you leave a field
+or the page, then checked in the background; Undo changes, Reset to defaults, which never clears a key; the
+job's own buttons such as "Test connection"); keys and passwords are kept in Windows Credential
 Manager. Pins, history, drafts (what you typed and haven't finished) and the palette's ranking are kept
 between runs. Background tasks (an upload to Google Drive after Parse executable) show their progress on the
 job's screen and on Home, with Cancel and Retry, and go into History when they end. Closing the window while

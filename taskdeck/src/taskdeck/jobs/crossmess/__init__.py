@@ -71,7 +71,7 @@ class SendToDevices(JobPlugin):
         QuickAction("Send to agent inbox", {"channel": "agent-inbox"}),
     )
     settings = (
-        Field.text("credentials", "Sender credentials", secret=True, required=True,
+        Field.text("credentials", "Sender credentials", secret=True, required=True, credential="crossmess_sender",
                    help="On the gateway machine: python -m crossmess add-sender phone --kind human "
                         "--channels clip,agent-inbox --paste-string. Paste the line it prints."),
         Field.text("gateway_url", "Gateway URL",

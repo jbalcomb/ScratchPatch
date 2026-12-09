@@ -97,3 +97,14 @@ def test_sheets_errors_are_explained(keypair, monkeypatch):
     monkeypatch.setattr(google, "get_json", forbidden)
     with pytest.raises(google.GoogleError, match="Share the sheet with bot@proj"):
         client.get_values("'Sheet1'!A1:O1")
+
+
+def test_a_pasted_key_that_lost_its_line_breaks_still_loads(keypair):
+    # Copied from a document with real line breaks in the private key, then pasted into a one-line field
+    # (TaskDeck Desktop's), which drops them: the key is all on one line.
+    public, private = keypair
+    pasted = json.dumps(json.loads(key_json(private)), indent=2).replace("\\n", "\n").replace("\n", "")
+    key = google.ServiceAccountKey.from_json(pasted)
+    key.check()
+    head, claims, sig = google.make_assertion(key, google.SHEETS_SCOPE, now=1000).split(".")
+    assert rsa.verify(f"{head}.{claims}".encode(), b64d(sig), public) == "SHA-256"

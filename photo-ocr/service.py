@@ -414,6 +414,8 @@ class Service:
                     for raw, k in keep.items():
                         self.store.x("UPDATE receipt_items SET product_id = ?, match = ? WHERE receipt_id = ? AND raw_text = ?",
                                      k["product_id"], k["match"], rid, raw)
+            with timing.Timer("checks"):
+                self._recheck(rid)
             if data.get("approve"):
                 r = self._receipt_row(rid)
                 self.store.x("UPDATE receipts SET status = 'approved', approved_at = ? WHERE id = ?", now(), rid)
@@ -425,10 +427,28 @@ class Service:
                         # The spelling the engine read is this store from now on, too.
                         self.store.x("INSERT OR IGNORE INTO stores (norm_name, name, location) VALUES (?, ?, ?)",
                                      norm_store(r["merchant_raw"]), r["merchant"], r["location"])
-                    self._record_errors(r, data.get("used_fixes") or [])  # before learning: as it was read
+                    with timing.Timer("error log"):
+                        self._record_errors(r, data.get("used_fixes") or [])  # before learning: as it was read
                     self._learn_date_order(r)
-        catalog.match_receipt_items(self.store, rid, self.text_engine)
+        with timing.Timer("item matches"):
+            # aliases and text suggestions only: the model's suggestions are made by the worker, not while you wait
+            catalog.match_receipt_items(self.store, rid)
+        self.wake.set()
         return self.receipt(rid)
+
+    def _recheck(self, rid):
+        """The checks again, on the receipt as it stands after hand edits (they were made on the model's reading).
+        The bucket stays: it says how the reading went; the checks say how the receipt is now."""
+        r = self._receipt_row(rid)
+        run = self._primary_run(r)
+        read = loads(run["parsed_json"], {}) if run else {}
+        dollars = lambda c: None if c is None else c / 100  # noqa: E731
+        now_ = {"store": r["merchant"], "date": r["purchase_date"], "tax": dollars(r["tax"]), "total": dollars(r["total"]),
+                "savings": read.get("savings") if isinstance(read, dict) else None,
+                "items": [{"name": i["raw_text"], "price": dollars(i["line_total"])} for i in self.store.q(
+                    "SELECT raw_text, line_total FROM receipt_items WHERE receipt_id = ? ORDER BY position", rid)]}
+        found = checks.assess(now_, {}, self.known_stores())["checks"]
+        self.store.x("UPDATE receipts SET checks = ? WHERE id = ?", json.dumps(found), rid)
 
     def _primary_run(self, r):
         """The reading a receipt's fields came from: its engine's latest run with JSON."""
@@ -703,7 +723,7 @@ class Service:
         with self.work_lock:
             for name, fn in (("library", self.sync_library), ("albums", self.poll_albums),
                              ("receipts", self.parse_pending), ("products", self.parse_pending_products),
-                             ("notes", self.read_notes),
+                             ("item suggestions", self.suggest_items), ("notes", self.read_notes),
                              ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors)):
                 try:
                     done[name] = fn()
@@ -711,6 +731,9 @@ class Service:
                     log.warning("%s: %s", name, e)
                     done[name] = f"error: {e}"
         return done
+
+    def suggest_items(self):
+        return catalog.suggest_with_model(self.store, self.text_engine)
 
     def read_notes(self):
         return self.notes.read_pending() if self.notes else 0

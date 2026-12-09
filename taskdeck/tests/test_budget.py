@@ -655,3 +655,38 @@ def test_back_rent_pays_the_month_its_note_names(items):
     assert data.month_named("Jan's", date(2026, 12, 1)) == date(2026, 1, 1)
     assert data.month_named("December", date(2027, 1, 3)) == date(2026, 12, 1)
     assert data.month_named("", date(2026, 12, 1)) is None
+
+
+def test_upload_check_moves_each_file_to_its_accounts_row(tmp_path, monkeypatch):
+    from taskdeck.jobs.budget import upload
+    placed = {"a.csv": "savings", "b.csv": "checking", "c.csv": None, "d.csv": "checking"}
+
+    def post_json(url, body, timeout):
+        r = [{"name": f["name"], "account": f["account"] or placed[f["name"]],
+              "status": "ok" if (f["account"] or placed[f["name"]]) else "error", "message": "m"} for f in body["files"]]
+        return {"ok": False, "results": r}
+
+    monkeypatch.setattr(upload, "post_json", post_json)
+    monkeypatch.setattr(upload.data, "service_url", lambda typed: typed)
+    for name in ("a.csv", "b.csv", "c.csv", "d.csv", "picked.csv"):
+        (tmp_path / name).write_bytes(b"x")
+    more = "\n".join(str(tmp_path / n) for n in ("a.csv", "b.csv", "c.csv", "d.csv"))
+    report = upload.UploadExports().run({"bills": str(tmp_path / "picked.csv"), "more": more},
+                                        settings={"budget_url": "u"})
+    assert report.ok, report.error
+    # a and b go to their rows; c fits no account and d is a second Daily: they stay unsorted.
+    assert report.result.inputs == {"daily": str(tmp_path / "b.csv"), "bills": str(tmp_path / "picked.csv"),
+                                    "save": str(tmp_path / "a.csv"),
+                                    "more": str(tmp_path / "c.csv") + "\n" + str(tmp_path / "d.csv")}
+    assert upload.UploadExports.on_drop == "commit"
+    assert {f.group for f in upload.UploadExports.fields if f.name != "skip_check"} == {upload.GROUP}
+
+
+def test_upload_check_leaves_sorted_forms_alone(tmp_path, monkeypatch):
+    from taskdeck.jobs.budget import upload
+    monkeypatch.setattr(upload, "post_json", lambda url, body, timeout: {"ok": True, "results": [
+        {"name": "stmt.csv", "account": "checking", "status": "ok", "message": "m"}]})
+    monkeypatch.setattr(upload.data, "service_url", lambda typed: typed)
+    (tmp_path / "stmt.csv").write_bytes(b"x")
+    report = upload.UploadExports().run({"daily": str(tmp_path / "stmt.csv")}, settings={"budget_url": "u"})
+    assert report.result.inputs == {}

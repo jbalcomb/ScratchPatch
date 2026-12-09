@@ -6,6 +6,28 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## Keys are stored once, by name; the AI Workstation will hold the master copy
+*2026-12-08*
+
+**Decision**
+- Every secret setting names a credential (`core/credentials.py`). It's stored once under that name and
+  shared by every job using it. Names are never renamed or removed, only retired to a replacement.
+- A blank field never erases a key; removing one is asked for.
+- Next: the AI Workstation holds the master copy of every key and setting; the phone and the desktop
+  connect once, keep their own copy, and sync. An encrypted backup file in Drive (passphrase) is the manual
+  way back in. Details: [CREDENTIALS.md](CREDENTIALS.md), "Plan".
+
+**Why:** each key had to be entered on the phone and the desktop, once per job that used it, and again
+whenever an agent's change lost it (stored under job and field names that changed, or erased by a blank
+field saved over it).
+
+**Turned down**
+- An encrypted settings file in Drive as the main copy: syncing is manual-ish, and getting into Drive is
+  itself a credential. Kept as the backup instead.
+- A password manager as the source: none in use.
+
+**Revisit:** if the workstation stops being on most of the time.
+
 ## Online checks never make you wait
 *2026-12-05*
 
@@ -133,6 +155,33 @@ Write to sheet.
 
 **Turned down:** running Update budget automatically after the upload.
 
+## Fields can share a box; a run can fill in the form
+*2026-12-08*
+
+**Decision:**
+- Fields next to each other with the same `Field.group` are shown in one box headed by the group's name. A
+  FILES field in the group takes files given to the whole box: its Add files on the phone, a drop anywhere on
+  it on the desktop. Upload bank exports puts Daily, Bills, Save and the unsorted downloads in "Bank exports".
+- `Result.inputs` is inputs the run worked out, which the screen puts back in the form without making the
+  preview stale. Upload bank exports' check moves each download to its account's row.
+
+**Why:** three account fields and a separate field for downloads of any account read as two ways to do one
+thing. One box that takes all three downloads, and shows where each went, is the one way.
+
+## Dropping files can run a job, and save it
+*2026-12-08*
+
+**Decision:** a plug-in sets `on_drop`: `"run"` runs it when files are dropped on it (TaskDeck Desktop; the phone
+has no drag and drop); `"commit"` also saves the preview without the commit button when it has something to save
+(a payload). Upload bank exports uses `"commit"`: dropping the downloads checks them and, when they all fit,
+uploads them. Off by default. A drop is the decision to upload; Browse and typing still wait for Check files and
+Upload.
+
+**Why:** after dropping all three downloads nothing happened and nothing said what to do next. The check is the
+safety: a batch that doesn't fit stores nothing.
+
+**Turned down:** uploading after Browse or typing, where the form may still be half filled.
+
 ---
 
 ## Decisions made for the Daily Log plug-in
@@ -257,3 +306,20 @@ reports on title pages. A new version can change results without anyone noticing
 print sheet, with the printer's slug line in the text.
 
 **Turned down:** `remove_rotation()`.
+
+## 2026-12-08: Keys service on the workstation (credentials stage 2)
+
+* **Its own small service** (`taskdeck-keys/`, stdlib only, `localhost:8098`, Tailscale Service `keys`), not
+  a part of home-runner or budget: it holds every key, so it stays small and has nothing else to break.
+* **A token per device, from a one-time code** run on the workstation, rather than relying on Tailscale
+  identity: the code proves you're at the workstation, and a lost phone is revoked on its own. Only a hash
+  of each token is stored; five wrong codes cancel every open code.
+* **Revisions and refusal, not last-writer-wins.** Every change says which revision it was based on; a stale
+  one gets 409 with the workstation's value, and the device asks. A blank value is refused by the service,
+  and a missing key on a device is never sent as a removal (Android erasing the vault must not spread).
+* **Not encrypted at rest on the workstation.** The key would sit on the same disk; file permissions are the
+  same protection `~/.config/secrets.env` has. The passphrase-encrypted backup (stage 3) is the copy that
+  leaves the machine.
+* **The phone syncs credentials only, for now.** The service accepts job settings too; syncing them waits
+  until the credentials part has been used for a while.
+

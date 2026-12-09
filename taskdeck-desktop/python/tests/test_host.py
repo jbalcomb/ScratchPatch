@@ -59,7 +59,7 @@ def slow(ctx):
 
 @step(Stage.EXECUTE)
 def preview(ctx):
-    ctx.result = Result(title="Preview", rows=[("Rows", "2")], payload={"rows": 2})
+    ctx.result = Result(title="Preview", rows=[("Rows", "2")], payload={"rows": 2}, inputs={"name": "sorted"})
 
 
 class Slow(JobPlugin):
@@ -74,7 +74,7 @@ class Slow(JobPlugin):
 class TwoPhase(JobPlugin):
     id = "two_phase"
     title = "Two phase"
-    fields = (Field.text("name", "Name", required=True),)
+    fields = (Field.text("name", "Name", required=True, group="Box"),)
     settings = (Field.text("sheet", "Sheet", required=True), Field.text("url", "Server"),
                 Field.text("key", "API key", secret=True, importable=True))
     settings_actions = (SettingsAction("Find server", lambda s: SettingsResult(f"Found for {s['sheet']}",
@@ -117,8 +117,10 @@ class HostTest(unittest.TestCase):
         job = taskdeck_host.job_json(TwoPhase())
         self.assertEqual(job["commit_label"], "Write")
         self.assertEqual(job["after_commit_job"], "")
+        self.assertEqual(job["on_drop"], "")
         self.assertEqual([f["name"] for f in job["fields"]], ["name"])
         self.assertTrue(job["fields"][0]["required"])
+        self.assertEqual(job["fields"][0]["group"], "Box")
         self.assertEqual(job["settings"][0]["kind"], "text")
         self.assertEqual(job["settings_id"], "two_phase")
         self.assertEqual(job["settings_actions"], ["Find server", "Broken"])
@@ -189,6 +191,7 @@ class HostTest(unittest.TestCase):
         self.assertTrue(done["result"]["has_payload"])
         self.assertEqual(done["result"]["rows"], [["Rows", "2"]])
         self.assertEqual(done["result"]["summary"], "Preview")
+        self.assertEqual(done["result"]["inputs"], {"name": "sorted"})
         self.assertEqual(done["result"]["plain_text"], "Preview\nRows  2")
         self.host.handle({"op": "commit", "run": 2, "settings": {}})
         first = self.sent.wait(lambda m: m.get("event") == "committed")
@@ -238,3 +241,14 @@ class ProcessTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MissingPackagesTest(unittest.TestCase):
+    def test_lists_the_requirements_this_python_lacks(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            req = Path(tmp) / "requirements-release.txt"
+            req.write_text("# comment\npip  # here\nno-such-package-taskdeck==1.0\n\n", encoding="utf-8")
+            self.assertEqual(taskdeck_host.missing_packages(req), ["no-such-package-taskdeck"])
+            self.assertEqual(taskdeck_host.missing_packages(Path(tmp) / "none.txt"), [])

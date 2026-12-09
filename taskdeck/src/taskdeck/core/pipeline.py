@@ -55,6 +55,9 @@ class Result:
     table: list[tuple[str, str]] = field(default_factory=list)
     # Machine-readable data for a later commit step (see JobPlugin.commit); not displayed.
     payload: Any = None
+    # Inputs the run worked out, put back in the form (e.g. each bank export moved into its account's field).
+    # Field name -> value, as the field takes it; it doesn't make the preview stale.
+    inputs: dict[str, Any] = field(default_factory=dict)
 
     def as_plain_text(self) -> str:
         parts = []

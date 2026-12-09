@@ -149,8 +149,10 @@ def sum_check(rec):
 
 # ---------------------------------------------------------------- talking to models
 
-PROMPT = """These photos are one store receipt, in order from top to bottom. They may overlap: a line that appears
-in two photos is still one line, so list it once.
+PROMPT = """These photos are one store receipt, in order from top to bottom. Where one photo ends and the next
+begins they may overlap: a line at the bottom of one photo that appears again at the top of the next is the same
+line, so list it once. Anywhere else, the same text on two lines is two items (the same thing bought twice):
+list each one.
 
 Reply with JSON only, in this shape:
 {"store": "store name as printed", "location": "city, state as printed, or null", "date_printed": "the date exactly as printed on the receipt", "items": [{"name": "line text", "quantity": 1, "price": 3.49}],

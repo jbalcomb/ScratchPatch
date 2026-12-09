@@ -63,6 +63,7 @@ FieldSpec parse_field(const json& j) {
     f.secret = flag(j, "secret");
     f.importable = flag(j, "importable");
     f.is_private = flag(j, "private");
+    f.group = str(j, "group");
     f.lines = j.value("lines", 3);
     f.choices = strings(j, "choices");
     f.extensions = strings(j, "extensions");
@@ -80,6 +81,7 @@ JobSpec parse_job(const json& j) {
     job.commit_label = str(j, "commit_label");
     job.committed_label = str(j, "committed_label");
     job.after_commit_job = str(j, "after_commit_job");
+    job.on_drop = str(j, "on_drop");
     job.settings_id = str(j, "settings_id");
     if (job.settings_id.empty()) job.settings_id = job.id;
     job.tags = strings(j, "tags");
@@ -205,13 +207,55 @@ const char* const kDefaultPins[] = {"extract_archive", "exe_parse", "dll_parse",
 
 float dpi() { return ImGui::GetStyle().FontScaleDpi; }
 
+const float kFormWidth = 900;  // the widest a job's page gets, before DPI scaling
+
+void selectable_text(const char* id, std::string text, float width);
+
+// A message (an error, a warning, a notice): in a thin box with a copy button in its corner, like a code block,
+// and selectable too.
 void wrapped(const ImVec4& color, const std::string& text) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    ImGui::PushID(text.c_str());
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const float width = std::max(ImGui::GetContentRegionAvail().x, 80.0f);
+    const float pad = style.FramePadding.x, icon = ImGui::GetFrameHeight();
+    ImGui::SetCursorScreenPos(ImVec2(top.x + pad, top.y + style.FramePadding.y));
     ImGui::PushStyleColor(ImGuiCol_Text, color);
+    selectable_text("##message", text, width - pad * 2 - icon);
+    ImGui::PopStyleColor();
+    const float bottom = std::max(ImGui::GetItemRectMax().y + style.FramePadding.y, top.y + icon);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRect(top, ImVec2(top.x + width, bottom), ImGui::GetColorU32(ImGuiCol_Border), style.FrameRounding);
+
+    // The copy button: two overlapping pages, as in a code block's corner.
+    ImGui::SetCursorScreenPos(ImVec2(top.x + width - icon, top.y));
+    if (ImGui::InvisibleButton("copy", ImVec2(icon, icon))) {
+        ImGui::SetClipboardText(text.c_str());
+        ImGui::GetStateStorage()->SetFloat(ImGui::GetID("copied"), static_cast<float>(ImGui::GetTime()));
+    }
+    const bool hovered = ImGui::IsItemHovered();
+    const ImU32 ink = ImGui::GetColorU32(hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled);
+    const ImVec2 at = ImGui::GetItemRectMin();
+    const float s = icon * 0.3f, o = icon * 0.12f, line = std::max(1.0f, dpi());
+    const ImVec2 c(at.x + icon * 0.5f, at.y + icon * 0.5f);
+    draw->AddRect(ImVec2(c.x - s + o, c.y - s - o), ImVec2(c.x + s * 0.6f + o, c.y + s * 0.6f - o), ink, 2 * dpi(), 0, line);
+    draw->AddRectFilled(ImVec2(c.x - s * 1.0f - o, c.y - s * 0.6f + o), ImVec2(c.x + s * 0.6f - o, c.y + s + o),
+                        ImGui::GetColorU32(ImGuiCol_WindowBg));
+    draw->AddRect(ImVec2(c.x - s - o, c.y - s * 0.6f + o), ImVec2(c.x + s * 0.6f - o, c.y + s + o), ink, 2 * dpi(), 0, line);
+    const float copied = ImGui::GetStateStorage()->GetFloat(ImGui::GetID("copied"), -10);
+    if (ImGui::GetTime() - copied < 1.5) ImGui::SetTooltip("Copied");
+    else if (hovered) ImGui::SetTooltip("Copy");
+
+    ImGui::SetCursorScreenPos(ImVec2(top.x, bottom));
+    ImGui::Dummy(ImVec2(0, 0));  // ends the box's line: the next item goes below it
+    ImGui::PopID();
+}
+
+void hint(const std::string& text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
     ImGui::TextWrapped("%s", text.c_str());
     ImGui::PopStyleColor();
 }
-
-void hint(const std::string& text) { wrapped(ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), text); }
 
 // A throbber: a turning arc the height of a line of text, so a run that waits (on a service, say) visibly isn't
 // stuck. The caller asks for redraws while it shows (Shell::redraw_after_ms).
@@ -309,6 +353,10 @@ void Shell::start_host() {
 void Shell::stop() {
     for (const auto& [id, form] : forms_)
         if (form.dirty) save_draft(id);
+    if (const JobSpec* owner = settings_job_id_.empty() ? nullptr : find_job(settings_job_id_)) {
+        const json values = settings_form_values();  // quitting from the settings page keeps them too
+        if (values != settings_form_.saved) save_settings(*owner, values);
+    }
     native_.stop();
     host_.stop();
 }
@@ -730,12 +778,22 @@ void Shell::on_message(const json& msg) {
         jobs_.clear();
         for (const auto& j : msg.value("jobs", json::array())) jobs_.push_back(parse_job(j));
         add_native_jobs();
+        missing_packages_.clear();
+        for (const auto& p : msg.value("missing", json::array()))
+            if (p.is_string()) missing_packages_ += (missing_packages_.empty() ? "" : ", ") + p.get<std::string>();
+        if (!missing_packages_.empty())
+            missing_packages_ = "The Python that runs the jobs doesn't have " + missing_packages_ +
+                                ", so some jobs won't work (Google Sheets ones, for one). Install them, then restart the job host:\n" +
+                                str(msg, "install");
         load_errors_.clear();
         for (const auto& [k, v] : msg.value("errors", json::object()).items())
             load_errors_[k] = v.is_string() ? v.get<std::string>() : v.dump();
         for (auto& [id, form] : forms_) form.checked = form.checking = false;  // check again against the new host
         requests_.clear();
-        settings_form_.busy = false;
+        if (!settings_job_id_.empty()) {  // the settings page's check was lost with the old host: ask this one
+            settings_form_.checked = false;
+            settings_form_.check_at = 0;
+        }
         send_accounts();
     } else if (event == "fatal") {
         host_state_ = HostState::Failed;
@@ -809,6 +867,22 @@ void Shell::on_message(const json& msg) {
             run.seconds = msg.value("seconds", 0.0);
             run.result = msg.contains("result") ? msg["result"] : json();
             run.step = run.total;
+            // Inputs the run worked out (each bank export moved to its account's row): into the form shown with
+            // this run, and its draft. Not an edit: the preview stays good to commit.
+            if (run.ok && run.result.is_object() && run.result.contains("inputs") && run.result["inputs"].is_object())
+                if (auto f = forms_.find(run.job_id); f != forms_.end() && f->second.run_id == run.id) {
+                    for (const auto& [name, value] : run.result["inputs"].items()) {
+                        if (value.is_boolean()) f->second.flags[name] = value.get<bool>();
+                        else f->second.text[name] = value.is_string() ? value.get<std::string>() : value.dump();
+                    }
+                    f->second.dirty = true;
+                    save_draft(run.job_id);
+                }
+            // Files dropped on a job whose on_drop is "commit": the check passed with something to save, so save it.
+            if (run.auto_commit && run.ok && job && !job->commit_label.empty() && flag(run.result, "has_payload")) {
+                run.commit = RunState::Commit::Committing;
+                send({{"op", "commit"}, {"run", run.id}, {"settings", job_settings(*job)}, {"confirm", false}});
+            }
             ended_.push_back(run_activity(run));
             // A run that only starts background work (Extract archive) leaves History to its task.
             const bool background = run.result.is_object() && run.result.value("background", false);
@@ -866,27 +940,17 @@ void Shell::on_reply(const json& msg) {
         put_values(sf, job->settings, msg.value("values", json::object()));
         return;
     }
-    // Test settings, or Save (which tests first).
-    sf.busy = false;
+    // The check of what's kept. An answer for values changed since is dropped: a newer check is coming.
+    if (req.index != sf.check_req) return;
+    sf.checked = true;
     sf.passed = strings(msg, "passed");
     sf.problems = std::move(problems);
-    sf.ok = std::none_of(sf.problems.begin(), sf.problems.end(), [](const Problem& p) { return p.blocking; });
-    sf.fixed = fixes.is_object() && !fixes.empty();
-    put_values(sf, job->settings, fixes);  // fixes the checks found: show them in the form
-    if (req.save && sf.ok) {
-        json values = json::object();
-        const json tested = msg.value("settings", json::object());
-        for (const auto& f : job->settings)
-            if (tested.contains(f.name)) values[f.name] = tested[f.name];
-        save_settings(*job, values);
-        settings_job_id_.clear();
-        notice_ = "Settings saved and checked.";
-        notice_color_ = kOk;
-        if (!credential_error_.empty()) { notice_ = "Settings saved, but not the keys: " + credential_error_; notice_color_ = kError; }
-        return;
+    if (fixes.is_object() && !fixes.empty()) {  // what the check found that works (a corrected address): kept too
+        put_values(sf, job->settings, fixes);
+        keep_settings(false);
+        sf.checked = true;  // these are what it just checked
+        sf.check_at = -1;
     }
-    sf.tested = true;
-    sf.after_save = req.save;
 }
 
 // ---- jobs, forms, drafts ---------------------------------------------------------------------------------
@@ -926,7 +990,11 @@ JobForm& Shell::form_for(const JobSpec& job) {
     if (!form.filled) {
         form.filled = true;
         put_defaults(form, job.fields);
-        put_values(form, job.fields, Drafts::get(store_, job.id));
+        // Files picked before the app last closed aren't brought back: they were for that time.
+        json draft = Drafts::get(store_, job.id);
+        for (const auto& f : job.fields)
+            if ((f.kind == "file" || f.kind == "files") && draft.is_object()) draft.erase(f.name);
+        put_values(form, job.fields, draft);
     }
     if (!form.checked && job_ready(job)) {
         const int req = next_id_++;
@@ -947,7 +1015,7 @@ void Shell::save_draft(const std::string& job_id) {
 
 void Shell::go(int tab) {
     close_job();
-    settings_job_id_.clear();
+    close_settings();
     notice_.clear();
     tab_ = static_cast<Tab>(tab);
     google_.setup_open = false;
@@ -956,7 +1024,7 @@ void Shell::go(int tab) {
 void Shell::open_job(const std::string& id, const json* inputs) {
     if (!open_job_id_.empty() && open_job_id_ != id) save_draft(open_job_id_);
     open_job_id_ = id;
-    settings_job_id_.clear();
+    close_settings();
     notice_.clear();
     palette_open_ = false;
     const JobSpec* job = find_job(id);
@@ -1081,6 +1149,8 @@ void Shell::open_settings(const std::string& job_id) {
     settings_form_.action_busy.assign(owner.settings_actions.size(), false);
     fill_settings_form(owner, job_settings(owner));
     settings_job_id_ = owner.id;
+    settings_form_.original = settings_form_.saved = settings_form_values();
+    settings_form_.check_at = 0;  // check what's there when the page opens
     palette_open_ = false;
     notice_.clear();
 }
@@ -1099,6 +1169,25 @@ json Shell::settings_form_values() const {
         }
     }
     return values;
+}
+
+void Shell::keep_settings(bool check_now) {
+    SettingsForm& sf = settings_form_;
+    const JobSpec* owner = find_job(settings_job_id_);
+    if (!owner) return;
+    const json values = settings_form_values();
+    if (values == sf.saved) return;
+    save_settings(*owner, values);
+    sf.saved = values;
+    sf.checked = false;
+    sf.check_req = 0;  // an answer on its way is for the old values
+    sf.check_at = ImGui::GetTime() + (check_now ? 0.0 : 0.6);
+}
+
+void Shell::close_settings() {
+    if (settings_job_id_.empty()) return;
+    keep_settings(true);  // Back, Escape or going elsewhere keeps what was typed
+    settings_job_id_.clear();
 }
 
 // ---- the command palette ---------------------------------------------------------------------------------
@@ -1258,10 +1347,14 @@ bool Shell::draw(const PerfSnapshot& perf) {
     ImGui::EndChild();
     ImGui::SameLine();
 
-    ImGui::BeginChild("page", ImVec2(0, -bar_height));
-    draw_update_banner();
     const JobSpec* settings_job = settings_job_id_.empty() ? nullptr : find_job(settings_job_id_);
     const JobSpec* job = open_job_id_.empty() ? nullptr : find_job(open_job_id_);
+    // A form is a column, not the window's width: on a wide window a field's Browse... stays next to it, where
+    // the eye is, rather than a screen away. Lists (Home, All jobs, History) still use the whole width.
+    const bool form_page = google_.setup_open || settings_job || job;
+    const float page_w = form_page ? std::min(ImGui::GetContentRegionAvail().x, kFormWidth * dpi()) : 0.0f;
+    ImGui::BeginChild("page", ImVec2(page_w, -bar_height));
+    draw_update_banner();
     if (google_.setup_open) draw_google_setup();
     else if (settings_job) draw_job_settings(*settings_job);
     else if (job) draw_job(*job);
@@ -1292,6 +1385,15 @@ void Shell::drop_files(std::vector<std::wstring> paths, ImVec2 where) {
     }
     drops_.push_back({std::move(paths), where});
 }
+
+bool Shell::drag_over(const std::vector<std::wstring>& paths, ImVec2 where) {
+    drag_ = {true, static_cast<int>(paths.size()), where};
+    const JobSpec* job = open_job_id_.empty() || !settings_job_id_.empty() ? nullptr : find_job(open_job_id_);
+    return job && std::any_of(job->fields.begin(), job->fields.end(),
+                              [](const FieldSpec& f) { return f.kind == "file" || f.kind == "files"; });
+}
+
+void Shell::drag_leave() { drag_.active = false; }
 
 void Shell::take_drop(Drop& d, const std::string& job_id, const FieldSpec& f) {
     d.taken = true;
@@ -1384,6 +1486,9 @@ void Shell::draw_host_status() {
     } else if (host_state_ == HostState::Failed) {
         wrapped(kError, "The jobs can't run: " + host_error_);
         if (ImGui::Button("Start the job host again")) start_host();
+    } else if (!missing_packages_.empty()) {
+        wrapped(kWarn, missing_packages_);
+        if (ImGui::Button("Restart the job host")) start_host();
     }
 }
 
@@ -1597,8 +1702,9 @@ void Shell::draw_settings(const PerfSnapshot& perf) {
     ImGui::SeparatorText("Jobs");
     const char* state = host_state_ == HostState::Ready ? "running" : host_state_ == HostState::Starting ? "starting" : "stopped";
     ImGui::Text("Job host:      %s, Python %s, %d jobs", state, python_version_.c_str(), static_cast<int>(jobs_.size()));
-    if (!host_error_.empty()) ImGui::TextColored(kError, "%s", host_error_.c_str());
-    for (const auto& [name, error] : load_errors_) ImGui::TextColored(kWarn, "Not loaded: %s: %s", name.c_str(), error.c_str());
+    if (!host_error_.empty()) wrapped(kError, host_error_);
+    if (!missing_packages_.empty()) wrapped(kWarn, missing_packages_);
+    for (const auto& [name, error] : load_errors_) wrapped(kWarn, "Not loaded: " + name + ": " + error);
     ImGui::TextDisabled("Log: %s", to_utf8(host_.log_path()).c_str());
     if (ImGui::Button("Restart the job host")) start_host();
 
@@ -1625,7 +1731,7 @@ void Shell::draw_settings(const PerfSnapshot& perf) {
 
     ImGui::SeparatorText("Your data");
     hint("Pins, history, drafts and settings: " + to_utf8(store_.path().wstring()));
-    if (!store_.error().empty()) ImGui::TextColored(kError, "%s", store_.error().c_str());
+    if (!store_.error().empty()) wrapped(kError, store_.error());
 
     ImGui::SeparatorText("Performance (for comparing with the WinUI 3 build)");
     ImGui::Text("First frame:   %.0f ms after start", perf.first_frame_ms);
@@ -1679,9 +1785,9 @@ void Shell::draw_job(const JobSpec& job) {
     }
     ImGui::Spacing();
 
-    ImGui::PushItemWidth(-FLT_MIN);
-    for (const auto& f : job.fields) form.dirty |= draw_field(job.id, form, f, nullptr);
-    ImGui::PopItemWidth();
+    const bool dropped = std::any_of(drops_.begin(), drops_.end(), [](const Drop& d) { return !d.taken; });
+    const auto before = form.text;
+    draw_fields(job, form);
     ImGui::Spacing();
     // Files dropped anywhere else on the job: its first multi-file field, else its only file field.
     const FieldSpec* catch_all = nullptr;
@@ -1710,6 +1816,18 @@ void Shell::draw_job(const JobSpec& job) {
     const bool task_running = std::any_of(tasks_.begin(), tasks_.end(),
                                           [&](const auto& t) { return t.second.job_id == job.id && t.second.running(); });
     const bool can_run = !(blocked || running || task_running || form.checking || !job_ready(job));
+    // Files dropped on a job that runs on a drop (Upload bank exports: Check files, then Upload when they fit).
+    // Only a drop on the job's box runs it: one that missed it (below it, say) only fills in the form.
+    const bool has_box = std::any_of(job.fields.begin(), job.fields.end(), [](const FieldSpec& f) { return !f.group.empty(); });
+    if (dropped && form.text != before && !job.on_drop.empty() && (box_took_drop_ || !has_box)) run_after_drop_ = job.id;
+    box_took_drop_ = false;
+    if (run_after_drop_ == job.id && !form.checking) {
+        run_after_drop_.clear();
+        if (can_run) {
+            run_job(job, form);
+            runs_[form.run_id].auto_commit = job.on_drop == "commit";
+        }
+    }
     if (run_when_ready_ == job.id && form.checked && !form.checking) {  // opened by another job's button: run it
         run_when_ready_.clear();
         if (can_run) run_job(job, form);
@@ -1743,6 +1861,116 @@ void Shell::draw_job(const JobSpec& job) {
         ImGui::Spacing();
         draw_run(job, run_it->second);
     }
+}
+
+// The job's fields. Each run of fields sharing a group is one framed box headed by the group's name: its rows
+// show their labels on the left, its multi-file field (the files not sorted yet) shows only once it has files,
+// and files dropped anywhere on the box go there. While files are dragged over it, the box lights up and says
+// what a drop does.
+void Shell::draw_fields(const JobSpec& job, JobForm& form) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    ImGui::PushItemWidth(-FLT_MIN);
+    for (size_t i = 0; i < job.fields.size();) {
+        const FieldSpec& first = job.fields[i];
+        if (first.group.empty()) {
+            form.dirty |= draw_field(job.id, form, first, nullptr);
+            ++i;
+            continue;
+        }
+        size_t end = i;
+        const FieldSpec* intake = nullptr;
+        float label_w = 0;
+        for (; end < job.fields.size() && job.fields[end].group == first.group; ++end) {
+            const FieldSpec& f = job.fields[end];
+            if (f.kind == "files" && !intake) intake = &f;
+            else if (f.kind != "toggle") label_w = std::max(label_w, ImGui::CalcTextSize((f.label + (f.required ? " *" : "")).c_str()).x);
+        }
+        ImGui::PushID(first.group.c_str());
+        in_box_ = true;
+        hot_row_.clear();
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        draw->ChannelsSplit(2);  // the box's frame and highlight go behind the fields drawn in it
+        draw->ChannelsSetCurrent(1);
+        const float pad = style.FramePadding.x * 2;
+        const ImVec2 top = ImGui::GetCursorScreenPos();
+        const float right = top.x + ImGui::GetContentRegionAvail().x;
+        ImGui::Dummy(ImVec2(0, pad * 0.25f));
+        ImGui::Indent(pad);
+        right_inset_ = pad;
+        ImGui::PushTextWrapPos(ImGui::GetContentRegionMax().x - pad);
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(first.group.c_str());
+        if (intake && !intake->help.empty()) {  // how the box works, for whoever wants it, out of the way
+            ImGui::SameLine();
+            ImGui::TextDisabled("(?)");
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30);
+                ImGui::TextUnformatted(intake->help.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+        }
+        const float heading_end = ImGui::GetItemRectMax().x;
+        if (intake) {
+            const char* add = "Add files...";
+            ImGui::SameLine(ImGui::GetContentRegionMax().x - pad - (ImGui::CalcTextSize(add).x + style.FramePadding.x * 2));
+            if (ImGui::Button(add)) browse_.push_back({job.id, intake->name, true, false, false, intake->extensions});
+        }
+        for (size_t k = i; k < end; ++k) {
+            const FieldSpec& f = job.fields[k];
+            if (&f != intake) {
+                inline_label_w_ = f.kind == "toggle" ? 0 : label_w;
+                form.dirty |= draw_field(job.id, form, f, nullptr);
+                inline_label_w_ = 0;
+                continue;
+            }
+            std::string& value = form.text[f.name];
+            if (!trim(value).empty()) {
+                ImGui::TextDisabled("%s", f.label.c_str());
+                const int n = static_cast<int>(std::count(value.begin(), value.end(), '\n')) + 1;
+                const ImVec2 size(ImGui::GetContentRegionAvail().x - pad, ImGui::GetTextLineHeight() * std::clamp(n, 1, 8) + 8);
+                form.dirty |= ImGui::InputTextMultiline("##unsorted", &value, size);
+            }
+        }
+
+        ImGui::PopTextWrapPos();
+        right_inset_ = 0;
+        ImGui::Unindent(pad);
+        const ImVec2 box_min = top, box_max(right, ImGui::GetCursorScreenPos().y);
+        in_box_ = false;
+        const bool hot = dragging_over(box_min, box_max) && hot_row_.empty();  // the row lights instead, not both
+        draw->ChannelsSetCurrent(0);
+        const float rounding = style.FrameRounding;
+        draw->AddRectFilled(box_min, box_max, hot ? ImGui::GetColorU32(ImGuiCol_Header, 0.45f) : ImGui::GetColorU32(ImGuiCol_FrameBg, 0.35f),
+                            rounding);
+        draw->AddRect(box_min, box_max, ImGui::GetColorU32(hot ? ImGuiCol_ButtonHovered : ImGuiCol_Border), rounding, 0,
+                      hot ? 2 * dpi() : 1);
+        draw->ChannelsMerge();
+        const ImVec2 after_heading(heading_end + style.ItemSpacing.x * 3, top.y + pad * 0.25f + style.FramePadding.y);
+        if (!hot_row_.empty())  // what a drop on the row does
+            draw->AddText(after_heading, ImGui::GetColorU32(ImGuiCol_Text), ("Drop: " + hot_row_ + (job.on_drop == "commit" && !job.commit_label.empty() ? ", then " + (job.run_label.empty() ? std::string("Run") : job.run_label) + " and " + job.commit_label : "")).c_str());
+        else if (intake && !hot)  // says the box is where the downloads go
+            draw->AddText(after_heading, ImGui::GetColorU32(ImGuiCol_TextDisabled), "Drag the files here from Explorer");
+        if (hot) {  // what a drop here does, after the heading
+            std::string what = "Drop " + std::to_string(drag_.count) + (drag_.count == 1 ? " file" : " files");
+            const std::string run = job.run_label.empty() ? "Run" : job.run_label;
+            if (job.on_drop == "commit" && !job.commit_label.empty()) what += ": " + run + ", then " + job.commit_label;
+            else if (!job.on_drop.empty()) what += ": then " + run;
+            draw->AddText(after_heading, ImGui::GetColorU32(ImGuiCol_Text), what.c_str());
+        }
+        ImGui::Dummy(ImVec2(0, style.ItemSpacing.y));
+        if (intake)  // dropped on the box but not on one of its rows: the files to sort
+            for (Drop& d : drops_)
+                if (!d.taken && d.where.x >= box_min.x && d.where.x < box_max.x && d.where.y >= box_min.y && d.where.y < box_max.y) {
+                    take_drop(d, job.id, *intake);
+                    form.dirty = true;
+                    box_took_drop_ = true;
+                }
+        ImGui::PopID();
+        i = end;
+    }
+    ImGui::PopItemWidth();
 }
 
 void Shell::draw_task(TaskState& t, bool on_job_screen) {
@@ -1949,7 +2177,10 @@ bool Shell::draw_field(const std::string& owner, FormValues& form, const FieldSp
     if (f.kind == "toggle") {
         changed = ImGui::Checkbox(f.label.c_str(), &form.flags[f.name]);
     } else {
+        const float label_x = ImGui::GetCursorPosX();
+        if (inline_label_w_ > 0) ImGui::AlignTextToFramePadding();
         ImGui::Text("%s%s", f.label.c_str(), f.required ? " *" : "");
+        if (inline_label_w_ > 0) ImGui::SameLine(label_x + inline_label_w_ + style.ItemSpacing.x * 2);
         std::string& value = form.text[f.name];
         const float line = ImGui::GetTextLineHeight();
         auto button_w = [&](const char* label) { return ImGui::CalcTextSize(label).x + style.FramePadding.x * 2; };
@@ -1977,7 +2208,7 @@ bool Shell::draw_field(const std::string& owner, FormValues& form, const FieldSp
             const bool multiple = f.kind == "files";
             const char* button = multiple ? "Add files..." : "Browse...";
             const float w = std::max(button_w("Add files..."), button_w("Browse..."));  // the same width for both
-            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - w - style.ItemSpacing.x);
+            ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - w - style.ItemSpacing.x - right_inset_);
             if (multiple) changed = ImGui::InputTextMultiline("##v", &value, ImVec2(0, line * 4 + 8));
             else changed = ImGui::InputText("##v", &value);
             const ImVec2 top_left = ImGui::GetItemRectMin();
@@ -1987,10 +2218,19 @@ bool Shell::draw_field(const std::string& owner, FormValues& form, const FieldSp
             if (!shown && &form == &forms_[owner]) {
                 const float right = ImGui::GetItemRectMax().x;
                 const float bottom = std::max(ImGui::GetItemRectMax().y, top_left.y + (multiple ? line * 4 + 8 : ImGui::GetFrameHeight()));
+                // A row of a box takes one file: several dropped on it go to the box, to be sorted.
+                const bool one_only = in_box_ && !multiple;
+                if (dragging_over(top_left, ImVec2(right, bottom)) && !(one_only && drag_.count != 1)) {  // lit while files are dragged over it
+                    ImGui::GetWindowDrawList()->AddRect(top_left, ImVec2(right, bottom), ImGui::GetColorU32(ImGuiCol_ButtonHovered),
+                                                        style.FrameRounding, 0, 2 * dpi());
+                    if (in_box_) hot_row_ = f.label;
+                }
                 for (Drop& d : drops_)
-                    if (!d.taken && d.where.x >= top_left.x && d.where.x < right && d.where.y >= top_left.y && d.where.y < bottom) {
+                    if (!d.taken && !(one_only && d.paths.size() != 1) && d.where.x >= top_left.x && d.where.x < right &&
+                        d.where.y >= top_left.y && d.where.y < bottom) {
                         take_drop(d, owner, f);
                         changed = true;
+                        if (in_box_) box_took_drop_ = true;
                     }
             }
         } else {
@@ -2148,7 +2388,12 @@ void Shell::draw_run(const JobSpec& job, RunState& run) {
 
 void Shell::draw_job_settings(const JobSpec& job) {
     SettingsForm& sf = settings_form_;
-    if (ImGui::Button("< Back")) { settings_job_id_.clear(); return; }
+    // Escape leaves too, keeping what was typed: checked before the fields are drawn, as a text field being
+    // edited would otherwise take Escape as "undo my typing".
+    if (ImGui::Button("< Back") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !palette_open_)) {
+        close_settings();
+        return;
+    }
     ImGui::SameLine();
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.4f);
     ImGui::Text("Settings: %s", job.title.c_str());
@@ -2192,42 +2437,52 @@ void Shell::draw_job_settings(const JobSpec& job) {
     }
     ImGui::Spacing();
 
-    auto ask = [&](bool save) {
+    // Kept as soon as a field is left (a toggle, at once), as settings are everywhere else; then checked.
+    if (!ImGui::IsAnyItemActive()) keep_settings(false);
+    if (sf.check_at >= 0 && ImGui::GetTime() >= sf.check_at && ready) {
         const int req = next_id_++;
-        requests_[req] = {Request::Test, job.id, 0, save};
-        send({{"op", "test_settings"}, {"req", req}, {"job", job.id}, {"values", settings_form_values()}});
-        sf.busy = true;
-    };
-    ImGui::BeginDisabled(sf.busy || !ready);
-    if (ImGui::Button("Save")) ask(true);
-    ImGui::SetItemTooltip("Checks the settings first; settings that don't work are only saved after Save anyway.");
-    ImGui::SameLine();
-    if (ImGui::Button("Test settings")) ask(false);
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("Reset to defaults")) {
-        put_defaults(sf, job.settings);
-        sf.tested = false;
-    }
-    ImGui::SetItemTooltip("Puts the defaults in the form; nothing is saved until Save.");
-    if (!ready) {
-        ImGui::SameLine();
-        ImGui::TextDisabled("(the job host isn't running)");
+        requests_[req] = {Request::Test, job.id, req};
+        send({{"op", "test_settings"}, {"req", req}, {"job", job.id}, {"values", sf.saved}});
+        sf.check_req = req;
+        sf.check_at = -1;
+    } else if (sf.check_at >= 0) {
+        redraw_ms_ = 100;  // the check is due shortly, with no input to wake the loop
     }
 
-    if (sf.busy) ImGui::TextDisabled("Checking the settings...");
-    else if (sf.tested) {
-        ImGui::Spacing();
-        if (sf.ok) ImGui::TextColored(kOk, "%s", sf.fixed ? "Everything checked out. Save to keep these settings." : "Everything checked out.");
-        else wrapped(kError, sf.after_save ? "These settings don't work yet: nothing was saved, your saved settings are unchanged."
-                                           : "These settings don't work yet:");
+    const bool changed = settings_form_values() != sf.original;
+    if (changed && ImGui::Button("Undo changes")) {
+        fill_settings_form(job, sf.original);
+        keep_settings(true);
+    }
+    if (changed) {
+        ImGui::SetItemTooltip("Back to the settings as they were when this page opened.");
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Reset to defaults")) {
+        // Keys and passwords have no default to go back to: resetting must never throw one away.
+        std::map<std::string, std::string> secrets;
+        for (const auto& f : job.settings)
+            if (f.secret) secrets[f.name] = sf.text[f.name];
+        put_defaults(sf, job.settings);
+        for (const auto& [name, value] : secrets) sf.text[name] = value;
+        keep_settings(true);
+    }
+    ImGui::SetItemTooltip(changed ? "The defaults, kept at once; keys stay as they are (Undo changes brings yours back)."
+                                  : "The defaults, kept at once; keys stay as they are.");
+    if (!ready) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("(the job host isn't running: changes are kept, and checked once it is)");
+    }
+
+    // What the check found, for the settings as kept.
+    ImGui::Spacing();
+    if (!sf.checked) {
+        ImGui::TextDisabled("%s", changed ? "Saved. Checking..." : "Checking...");
+    } else {
+        const bool ok = std::none_of(sf.problems.begin(), sf.problems.end(), [](const Problem& p) { return p.blocking; });
+        if (ok) ImGui::TextColored(kOk, "%s", changed ? "Saved, and everything checked out." : "Everything checked out.");
+        else ImGui::TextColored(kWarn, "%s", changed ? "Saved, but not working yet:" : "Not working yet:");
         for (const auto& m : sf.passed) ImGui::TextColored(kOk, "  OK  %s", m.c_str());
-        for (const auto& p : sf.problems) wrapped(p.blocking ? kError : ImGui::GetStyleColorVec4(ImGuiCol_Text), (p.blocking ? "  X   " : "  -   ") + p.message);
-        if (!sf.ok && sf.after_save && ImGui::Button("Save anyway")) {
-            save_settings(job, settings_form_values());
-            settings_job_id_.clear();
-            notice_ = credential_error_.empty() ? "Settings saved (not working yet)." : "Settings saved, but not the keys: " + credential_error_;
-            notice_color_ = credential_error_.empty() ? kWarn : kError;
-        }
+        for (const auto& p : sf.problems) wrapped(p.blocking ? kError : ImGui::GetStyleColorVec4(ImGuiCol_Text), (p.blocking ? "X  " : "-  ") + p.message);
     }
 }
