@@ -57,6 +57,8 @@ def run_checks(parsed, known_stores, today=None, receipt_source="in-store"):
                  if i["price"] and abs(rec["total"] - got - i["price"]) <= SUM_SLACK}
         if not ok and twice:
             check.setdefault("fix", {})["add"] = [{"name": n, "price": p} for n, p in twice]
+            check["detail"] += "; short by exactly the price of " + " or ".join(
+                f"{n} ({p / 100:.2f})" for n, p in twice) + ": printed twice, read once?"
         out.append(check)
 
     if rec["savings"] and any(i["price"] is not None and i["price"] < 0 for i in rec["items"]):

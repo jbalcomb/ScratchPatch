@@ -938,3 +938,17 @@ def test_approve_never_waits_on_the_model_and_each_line_is_asked_once(tmp_path, 
 def test_the_review_page_says_it_is_working(api):
     page = api("GET", "/review/1")[1].decode()
     assert "busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…')" in page
+
+
+def test_a_line_printed_twice_is_said_plainly_everywhere(api, model):
+    import parsing
+    assert "Never merge or skip a repeated line" in parsing.PROMPT
+    model.receipt = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    s = next(c for c in api("GET", "/api/receipts/1")[1]["checks"] if c["name"] == "sum")
+    # the detail is what TaskDeck's result and the review page show
+    assert s["detail"] == ("items + tax = 7.19, total = 8.48; short by exactly the price of BANANAS (1.29): "
+                           "printed twice, read once?")
+    page = api("GET", "/review/1")[1].decode()
+    assert "function twiceAlert()" in page and "A line may be missing:" in page

@@ -138,11 +138,14 @@ Every reading, receipt or product, lands in one of three buckets:
 `/review` shows receipts that need a look and, under *Products to check*, products. Suspect fields are
 highlighted and each engine's reading is shown where they differ. *Approve* saves the edits, keeps every
 change as a correction (so `export-labels` grows the bake-off set) and moves to the next one. *Read again*
-re-reads with the current engines.
+re-reads with the current engines. It sends the same prompt and photos as before, and the model answers the same way
+(temperature 0), so it changes a reading only after something changed: a new prompt version, a photo turned
+or added.
 
 When items + tax don't equal the total and leaving out one line would fix it, the sum check offers a
 *Remove* button for that line (one per line when two would each do it); when it is short by exactly the price of
-a line it read, *Add another* (that line may be printed twice and read once). It only offers; you decide.
+a line it read, *Add another* (that line may be printed twice and read once). That case is also said at the top of the
+page and in the sum check's detail (so TaskDeck's result shows it). It only offers; you decide.
 *Save* and *Approve* run the checks again on the receipt as edited, and the sum check follows your edits live.
 
 **Dates** are converted in code from the date as printed, never by the model. One that reads one way
