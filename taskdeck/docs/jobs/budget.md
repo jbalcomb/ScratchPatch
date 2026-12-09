@@ -32,7 +32,8 @@ from its account into it, an ATM deposit moves it back, and the **Cash** tab rec
 The Cash side is dated the day it was made, from the date in the bank's description ("ATM 11/04"), while the
 bank side keeps its posting date so it stays in step with the bank's running balance. (No date there, or one
 after the posting date or more than 10 days before it: the posting date.) Within a day, cash comes in before
-it goes out, so cash withdrawn and spent the same day never shows as negative.
+it goes out, so cash withdrawn and spent the same day never shows as negative. Pending rows typed on TimeLine
+are ordered the same way (a pending deposit before the transfers it pays for).
 Rent's money is kept in **Bills** and its cash comes out of **Daily** (its ATM card): on each rent day the
 projection moves it from Bills to Daily and withdraws it, unless an ATM withdrawal for it (at least the rent)
 already happened in the week before.
@@ -111,7 +112,9 @@ from three places, and the more official one replaces the other:
 
 A row is replaced when a more official one is in the same account for the same amount, dated the same day or
 later (a purchase posts a day or two after it's made). The rows the job wrote last time match their own bank
-transactions, so they're replaced too; whatever is left over is yours and stays. A typed row's balance carries on
+transactions, so they're replaced too; whatever is left over is yours and stays. A Cash row on TimeLine with the
+same date and description as a Cash tab entry but another amount is that entry from before its amount was
+changed, so it's dropped too. A typed row's balance carries on
 top of the bank's running balance, so the balances match the bank's screen rather than the export. A typed row
 counts like any other transaction: against its SnapShot line (its Category, or a Description that is a line's
 name) and in the weekly targets. Dated after the bank data ends, it also stands in for what would be expected that

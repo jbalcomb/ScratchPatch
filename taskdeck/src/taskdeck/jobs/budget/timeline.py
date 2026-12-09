@@ -110,12 +110,12 @@ def _transfer(item: Item, feed: Feed, through: date, end: date, events: list[Row
             events.append(Row(day, dest, f"{item.name} (from {ACCOUNT_LABELS[source]})", TRANSFER, item.amount, {}))
 
 
-def _cash_in_first(events: list[Row]) -> None:
-    """Within a day, the actual Cash rows in their own places, money in first: Cash has no bank balance to
-    follow, so cash withdrawn that day is there before it's spent."""
+def _money_in_first(events: list[Row]) -> None:
+    """Within a day, the actual rows that follow no bank balance (Cash, and pending rows typed on TimeLine) in
+    their own places, money in first: cash withdrawn, or a deposit still pending, is there before it's spent."""
     slots: dict[date, list[int]] = {}
     for i, r in enumerate(events):
-        if r.kind == ACTUAL and r.account == CASH:
+        if r.kind == ACTUAL and (r.account == CASH or r.pending):
             slots.setdefault(r.date, []).append(i)
     for places in slots.values():
         for i, r in zip(places, sorted((events[i] for i in places), key=lambda r: -r.amount)):
@@ -223,7 +223,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
 
     # Same day: actual before projected, money in before money out (the bank's own order kept for actual rows).
     events.sort(key=lambda r: (r.date, r.kind != ACTUAL, 0 if r.kind == ACTUAL else -r.amount))
-    _cash_in_first(events)
+    _money_in_first(events)
     # A pending row (typed on TimeLine) isn't in the bank's running balance yet: carry it on top of it, so the
     # balances match the bank's screen.
     pending = dict.fromkeys(BANK_ACCOUNTS, 0)

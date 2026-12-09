@@ -780,3 +780,22 @@ def test_savings_without_a_goal_line_says_so():
                       savings.Plan(), date(2026, 12, 10))
     assert s.weekly == 0 and s.weeks[-1].total == 10000
     assert "No transfer line into Save" in savings.as_text(s)
+
+
+def test_a_cash_tab_amount_changed_after_a_write_leaves_no_old_row_behind():
+    cash = [cash_entry("2026-12-09", "Found money", 4700)]
+    previous = [typed("2026-12-09", "cash", "Found money", 6800),   # written from the Cash tab before the change
+                typed("2026-12-09", "cash", "Bus fare", -300)]      # typed on TimeLine: kept
+    kept = ledger.merge([], cash, previous, date(2026, 9, 1))
+    assert [(t.description, t.amount) for t in kept] == [("Found money", 4700), ("Bus fare", -300)]
+
+
+def test_pending_money_in_comes_first_within_a_day(items):
+    bank = feed(txn("2026-12-08", "checking", "MEIJER", -2160, 18370, "Groceries"))
+    pending = [typed("2026-12-09", "checking", "TRANSFER TO ACCT #2389", -30000, "Transfer"),
+               typed("2026-12-09", "bills", "TRANSFER FROM ACCT #2392", 30000, "Transfer"),
+               typed("2026-12-09", "checking", "ACH CREDIT STRIPE Instacart", 85395, "Instacart")]
+    tl = timeline.build(items, data.with_cash(bank, pending), end=date(2026, 12, 10))
+    day = [r for r in tl.rows if r.date == date(2026, 12, 9) and r.kind == timeline.ACTUAL]
+    assert day[0].description == "ACH CREDIT STRIPE Instacart"
+    assert min(r.balances["checking"] for r in day) >= 0

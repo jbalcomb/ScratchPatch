@@ -15,7 +15,7 @@ from typing import Any
 
 from taskdeck.core import StepError
 
-from .data import NICKNAMES, TIMELINE, Txn, add_months, cash_side, is_atm, sheet_date
+from .data import CASH, NICKNAMES, TIMELINE, Txn, add_months, cash_side, is_atm, sheet_date
 from .snapshot import cents
 
 WINDOW_MONTHS = 3  # TimeLine starts on the 1st of the month three months back
@@ -79,9 +79,26 @@ def _unmatched(entries: list[Txn], official: list[Txn]) -> list[Txn]:
     return out
 
 
+def _restated(typed: list[Txn], cash_tab: list[Txn]) -> tuple[list[Txn], list[Txn]]:
+    """TimeLine's Cash rows that are a Cash tab entry written there before, whose amount has since been changed on
+    the Cash tab (same date and description): left out, so the old amount doesn't stay on as a row of its own.
+    Returns the TimeLine rows left, and the Cash tab entries not used for that."""
+    free = list(cash_tab)
+    left = []
+    for t in typed:
+        same = next((c for c in free if t.account == CASH and c.date == t.date and c.amount != t.amount
+                     and c.description.strip().lower() == t.description.strip().lower()), None)
+        if same is None:
+            left.append(t)
+        else:
+            free.remove(same)
+    return left, free
+
+
 def merge(bank: list[Txn], cash_tab: list[Txn], typed: list[Txn], start: date) -> list[Txn]:
     """What to add to the bank transactions: the Cash tab entries the bank doesn't cover, and the TimeLine rows
     (from ``start`` on; older ones have scrolled off) that neither the bank nor the Cash tab covers."""
     official = bank + atm_cash_sides(bank)
     cash = _unmatched(cash_tab, official)
-    return cash + _unmatched([t for t in typed if t.date >= start], official + cash_tab)
+    typed, free = _restated([t for t in typed if t.date >= start], cash_tab)
+    return cash + _unmatched(typed, official + free)
