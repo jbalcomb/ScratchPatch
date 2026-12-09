@@ -170,12 +170,12 @@ What has been saved toward the weekly goal, week by week. The goal is SnapShot's
 | L | M | N | O |
 |---|---|---|---|
 | Stretch goal | $200.00 | | |
-| Started | 12/9/2026 | | |
+| Started | 11/25/2026 | | |
 | Date | Amount | Used for | Note |
 | 12/16/2026 | $450.00 | Back rent | November's |
 
 * **Money into Save** counts as saved. **Money out of Save** counts against it (borrowed: owed back), unless it's
-  listed under Date/Amount as a **qualified use** (back rent catch-up). A listed use is matched to a withdrawal
+  listed under Date/Amount as a **qualified use** (back rent catch-up; the new cell phone on 11/30). A listed use is matched to a withdrawal
   from Save of the same amount within a week of its date; one with no withdrawal yet shows as "not in Save yet".
 * **Started** is the first budget week counted (blank: the earliest week with Save data). **Stretch goal** is
   optional.
