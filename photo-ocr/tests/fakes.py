@@ -94,7 +94,7 @@ class FakeModel:
         req = json.loads(body)
         content = req["messages"][0]["content"]
         text = content if isinstance(content, str) else " ".join(c.get("text", "") for c in content if c.get("type") == "text")
-        if "one grocery or household product" in text:
+        if "These photos show one product" in text:
             reply = self.product_by_model.get(req.get("model"), self.product)
         elif "Which of these catalog products" in text:
             reply = {"product_id": self.pick}

@@ -190,8 +190,12 @@ def run_product_checks(parsed):
         out.append({"name": "name", "ok": False, "fields": ["name"], "detail": f"{name!r} doesn't say what it is"})
     else:
         out.append({"name": "name", "ok": True, "fields": [], "detail": name})
-    if not rec["size"]:
+    if not rec["size"] and rec["kind"] == "other":
+        out.append({"name": "size", "ok": True, "fields": [], "detail": "no size (not needed for this kind)"})
+    elif not rec["size"]:
         out.append({"name": "size", "ok": False, "fields": ["size"], "detail": "no size"})
+    elif rec["kind"] != "packaged":  # a clothing size (L, 34W 32L) is right as printed
+        out.append({"name": "size", "ok": True, "fields": [], "detail": rec["size"]})
     elif norm_size(rec["size"]) is None:
         out.append({"name": "size", "ok": False, "fields": ["size"], "detail": f"{rec['size']!r} has no amount and unit"})
     else:

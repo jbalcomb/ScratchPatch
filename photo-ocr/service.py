@@ -18,6 +18,8 @@ import timing
 import checks
 import immich
 import notes as notes_mod
+import photohash
+import upc
 import reconcile
 from db import Store, loads, now
 import parsing
@@ -69,7 +71,34 @@ class Service:
 
     # ------------------------------------------------------------ photos
 
+    def known_photos(self, hashes):
+        """Which of these photos (photohash.content_hash) are already stored, and where: {hash: {kind, id, url}}.
+        The phone asks before uploading."""
+        out = {}
+        for h in dict.fromkeys(str(x) for x in hashes or [] if x):
+            img = self.store.one("SELECT receipt_id, product_id FROM images WHERE content_hash = ? ORDER BY id LIMIT 1", h)
+            if img and img["receipt_id"]:
+                out[h] = {"kind": "receipt", "id": img["receipt_id"], "url": f"/review/{img['receipt_id']}"}
+            elif img and img["product_id"]:
+                out[h] = {"kind": "product", "id": img["product_id"], "url": f"/products/{img['product_id']}"}
+            elif img:
+                out[h] = {"kind": "photo", "id": None, "url": None}
+            elif self.notes is not None:
+                nid = self.notes.note_with_photo(h)
+                if nid:
+                    out[h] = {"kind": "note", "id": nid, "url": f"/notes/{nid}"}
+        return out
+
+    def _where(self, h):
+        w = self.known_photos([h]).get(h)
+        return f"{w['kind']} #{w['id']}" if w and w["id"] else (w["kind"] if w else "")
+
     def _add_image(self, data, filename, album, via, receipt_id=None, product_id=None, position=None, asset_id=None):
+        content_hash = photohash.content_hash(data) if data is not None else None
+        if content_hash:  # checked here, before the upload: the same picture, even re-tagged or re-dated
+            dup = self.store.one("SELECT id FROM images WHERE content_hash = ?", content_hash)
+            if dup:
+                raise ValueError(f"{filename} is already stored ({self._where(content_hash)})")
         if asset_id is None:
             asset_id = self.photos.upload(data, filename, album=ALBUMS[album])
         if self.store.one("SELECT id FROM images WHERE immich_asset_id = ?", asset_id):
@@ -79,8 +108,50 @@ class Service:
             cache_path = str(self.cache / f"{asset_id}{Path(filename).suffix.lower() or '.jpg'}")
             Path(cache_path).write_bytes(data)
         return self.store.x(
-            "INSERT INTO images (receipt_id, product_id, position, immich_asset_id, album, via, source_path, cache_path, added_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", receipt_id, product_id, position, asset_id, album, via, filename, cache_path, now())
+            "INSERT INTO images (receipt_id, product_id, position, immich_asset_id, album, via, source_path, cache_path, "
+            "content_hash, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", receipt_id, product_id, position, asset_id,
+            album, via, filename, cache_path, content_hash, now())
+
+    def hash_photos(self, limit=25):
+        """Background work: the checksum of photos stored before it was kept (fetched from Immich if need be)."""
+        done = 0
+        for img in self.store.q("SELECT id FROM images WHERE content_hash IS NULL ORDER BY id DESC LIMIT ?", limit):
+            try:
+                h = photohash.content_hash(self.image_path(img["id"]).read_bytes())
+            except Exception as e:  # noqa: BLE001 - Immich down, file gone: try again next round
+                log.warning("image %s: no checksum yet: %s", img["id"], e)
+                continue
+            self.store.x("UPDATE images SET content_hash = ? WHERE id = ?", h, img["id"])
+            done += 1
+        return done
+
+    def turn_image(self, image_id, degrees):
+        """How far a photo is turned (clockwise) to make it upright, for pages and the next reading. The photo
+        itself, and its checksum, never change."""
+        if degrees not in (0, 90, 180, 270):
+            raise ValueError("turn must be 0, 90, 180 or 270")
+        img = self.store.one("SELECT id, receipt_id, product_id FROM images WHERE id = ?", image_id)
+        if not img:
+            raise NotFound(f"no image {image_id}")
+        self.store.x("UPDATE images SET turn = ? WHERE id = ?", degrees, image_id)
+        return {"id": image_id, "turn": degrees, "receipt_id": img["receipt_id"], "product_id": img["product_id"]}
+
+    def model_photo(self, image_id):
+        """The file a model reads: the photo itself, or an upright copy when it was turned by hand."""
+        img = self.store.one("SELECT turn FROM images WHERE id = ?", image_id)
+        original = self.image_path(image_id)
+        if not img or not img["turn"]:
+            return original
+        turned = self.cache / "turned" / f"{image_id}-t{img['turn']}.jpg"
+        if not turned.exists():
+            from PIL import Image, ImageOps
+            with Image.open(original) as im:
+                im = ImageOps.exif_transpose(im).rotate(-img["turn"], expand=True)
+                turned.parent.mkdir(exist_ok=True)
+                tmp = turned.with_suffix(".part")
+                im.convert("RGB").save(tmp, "JPEG", quality=92)
+                tmp.replace(turned)
+        return turned
 
     def image_path(self, image_id):
         """A local file for a stored photo, fetched from Immich the first time."""
@@ -103,7 +174,8 @@ class Service:
         Made once, then kept in the cache. The original when Pillow can't (or the photo is already small)."""
         original = self.image_path(image_id)
         w = next((s for s in self.SIZES if s >= width), self.SIZES[-1])
-        sized = self.cache / "sized" / f"{image_id}-{w}.jpg"
+        turn = self._turn_of(image_id)
+        sized = self.cache / "sized" / (f"{image_id}-{w}.jpg" if not turn else f"{image_id}-{w}-t{turn}.jpg")
         if sized.exists():
             timing.note("ready-made")
             return sized
@@ -116,6 +188,8 @@ class Service:
                 if im.format == "JPEG":
                     im.draft("RGB", (w, w))  # decode at 1/2, 1/4 or 1/8 size when that is still at least w: far faster
                 im = ImageOps.exif_transpose(im)
+                if turn:
+                    im = im.rotate(-turn, expand=True)
                 if im.width > w:
                     im = im.resize((w, round(im.height * w / im.width)), Image.LANCZOS)
                 sized.parent.mkdir(exist_ok=True)
@@ -127,16 +201,21 @@ class Service:
             return original
         return sized
 
+    def _turn_of(self, image_id):
+        img = self.store.one("SELECT turn FROM images WHERE id = ?", image_id)
+        return img["turn"] if img else 0
+
     PAGE_SIZES = (400, 1200)  # what the pages ask for: the gallery's tiles and the photo beside the fields
 
     def make_page_copies(self, limit=50):
         """Background work: the copies the pages will ask for, made before anyone opens a page."""
         made = 0
-        for img in self.store.q("SELECT id FROM images ORDER BY id DESC"):
+        for img in self.store.q("SELECT id, turn FROM images ORDER BY id DESC"):
             for w in self.PAGE_SIZES:
                 if made >= limit:
                     return made
-                if not (self.cache / "sized" / f"{img['id']}-{w}.jpg").exists():
+                name = f"{img['id']}-{w}.jpg" if not img["turn"] else f"{img['id']}-{w}-t{img['turn']}.jpg"
+                if not (self.cache / "sized" / name).exists():
                     try:
                         self.image_resized(img["id"], w)
                         made += 1
@@ -146,11 +225,11 @@ class Service:
         return made
 
     def receipt_photos(self, receipt_id):
-        return [self.image_path(i["id"]) for i in
+        return [self.model_photo(i["id"]) for i in
                 self.store.q("SELECT id FROM images WHERE receipt_id = ? ORDER BY position, id", receipt_id)]
 
     def product_photos(self, product_id):
-        return [self.image_path(i["id"]) for i in
+        return [self.model_photo(i["id"]) for i in
                 self.store.q("SELECT id FROM images WHERE product_id = ? ORDER BY position, id", product_id)]
 
     # ------------------------------------------------------------ receipts in
@@ -327,8 +406,9 @@ class Service:
         out = self.summary(r)
         out.update({
             "location": r["location"], "error": r["error"], "note": r["note"], "merchant_raw": r["merchant_raw"],
-            "images": [{"id": i["id"], "position": i["position"], "url": f"/api/images/{i['id']}"} for i in
-                       self.store.q("SELECT id, position FROM images WHERE receipt_id = ? ORDER BY position", rid)],
+            "images": [{"id": i["id"], "position": i["position"], "turn": i["turn"], "url": f"/api/images/{i['id']}"}
+                       for i in self.store.q("SELECT id, position, turn FROM images WHERE receipt_id = ? ORDER BY position",
+                                             rid)],
             "items": self.store.q(
                 "SELECT i.id, i.position, i.raw_text, i.quantity, i.unit_price, i.line_total, i.product_id, "
                 "p.name AS product_name, i.match, i.confidence FROM receipt_items i LEFT JOIN products p ON p.id = i.product_id "
@@ -648,12 +728,34 @@ class Service:
             return
         others = {name: run["parsed"] for name, run in runs.items() if run["parsed"] is not None}
         a = checks.assess_product(primary["parsed"], others if len(others) > 1 else {})
-        rec, auto = a["record"], a["bucket"] == "auto"
-        self.store.x("UPDATE products SET name = ?, brand = ?, size = ?, status = ?, bucket = ?, engine = ?, checks = ?, "
-                     "confidence = ?, disagreements = ?, error = NULL, approved_at = ? WHERE id = ?",
-                     rec["name"], rec["brand"], rec["size"], "ready" if auto else "review", a["bucket"], primary["engine"],
-                     json.dumps(a["checks"]), json.dumps(a["confidence"]), json.dumps(a["disagreements"]),
-                     now() if auto else None, pid)
+        rec = a["record"]
+        # The barcode itself, when it decodes, beats the digits the model read; either only with a valid check digit.
+        code = upc.decode(self.product_photos(pid)) or rec["upc"]
+        if code:
+            twin = next((p for p in self.store.q("SELECT id, name, upc FROM products WHERE upc IS NOT NULL AND id != ?", pid)
+                         if upc.gtin(p["upc"]) == upc.gtin(code)), None)
+            if twin:  # the same barcode is the same product: say so, and let a person merge them
+                a["checks"].append({"name": "upc", "ok": False,
+                                    "detail": f"same UPC as product #{twin['id']} ({twin['name'] or 'no name'}): "
+                                              f"merge them on its page if it is the same product"})
+                a["bucket"] = "review" if a["bucket"] == "auto" else a["bucket"]
+            else:
+                a["checks"].append({"name": "upc", "ok": True, "detail": code})
+        auto = a["bucket"] == "auto"
+        self.store.x("UPDATE products SET name = ?, brand = ?, size = ?, kind = ?, upc = ?, status = ?, bucket = ?, "
+                     "engine = ?, checks = ?, confidence = ?, disagreements = ?, error = NULL, approved_at = ? WHERE id = ?",
+                     rec["name"], rec["brand"], rec["size"], rec["kind"], code, "ready" if auto else "review", a["bucket"],
+                     primary["engine"], json.dumps(a["checks"]), json.dumps(a["confidence"]),
+                     json.dumps(a["disagreements"]), now() if auto else None, pid)
+
+    def add_product_photos(self, pid, photos, via="capture"):
+        """More photos of a product (its tag, its back): added after the others, and the product read again."""
+        self.product(pid)
+        last = self.store.one("SELECT COALESCE(MAX(position), 0) AS n FROM images WHERE product_id = ?", pid)["n"]
+        for n, (filename, data) in enumerate(photos, last + 1):
+            self._add_image(data, filename, "products", via, product_id=pid, position=n)
+        self.reparse_product(pid)
+        return self.store.one("SELECT COUNT(*) AS n FROM images WHERE product_id = ?", pid)["n"]
 
     def reparse_product(self, pid):
         self.product(pid)
@@ -665,9 +767,10 @@ class Service:
         if not p:
             raise NotFound(f"no product {pid}")
         out = catalog.product_summary(self.store, p)
+        out["kind"], out["upc"] = p["kind"], p["upc"]
         out["aliases"] = [a["raw_text"] for a in self.store.q("SELECT raw_text FROM product_aliases WHERE product_id = ?", pid)]
-        out["images"] = [{"id": i["id"], "url": f"/api/images/{i['id']}"} for i in
-                         self.store.q("SELECT id FROM images WHERE product_id = ? ORDER BY position, id", pid)]
+        out["images"] = [{"id": i["id"], "turn": i["turn"], "url": f"/api/images/{i['id']}"} for i in
+                         self.store.q("SELECT id, turn FROM images WHERE product_id = ? ORDER BY position, id", pid)]
         out["history"] = catalog.history(self.store, pid)
         out.update({"checks": loads(p["checks"], []), "confidence": loads(p["confidence"], {}),
                     "disagreements": loads(p["disagreements"], {}), "error": p["error"],
@@ -690,10 +793,16 @@ class Service:
         if not p:
             raise NotFound(f"no product {pid}")
         with self.store.tx():
-            for f in ("name", "brand", "size"):
+            for f in ("name", "brand", "size", "kind", "upc"):
                 if f not in data:
                     continue
                 v = str(data[f] or "").strip() or None
+                if f == "kind" and v not in (None, *parsing.PRODUCT_KINDS):
+                    raise ValueError(f"kind must be one of {', '.join(parsing.PRODUCT_KINDS)}")
+                if f == "upc" and v is not None:
+                    if not upc.clean(v):
+                        raise ValueError(f"{v} isn't a valid UPC or EAN (its check digit is wrong)")
+                    v = upc.clean(v)
                 if v != p[f]:
                     self.store.x("INSERT INTO corrections (product_id, field, before, after, at) VALUES (?, ?, ?, ?, ?)",
                                  pid, f, p[f], v, now())
@@ -712,6 +821,8 @@ class Service:
             for table in ("images", "receipt_items", "product_aliases"):
                 self.store.x(f"UPDATE {table} SET product_id = ? WHERE product_id = ?", into, pid)
             self.store.x("UPDATE receipt_items SET suggested_product_id = ? WHERE suggested_product_id = ?", into, pid)
+            self.store.x("UPDATE products SET upc = (SELECT upc FROM products WHERE id = ?) WHERE id = ? AND upc IS NULL",
+                         pid, into)
             self.store.x("DELETE FROM products WHERE id = ?", pid)
         return self.product(into)
 
@@ -761,6 +872,7 @@ class Service:
             for name, fn in (("library", self.sync_library), ("albums", self.poll_albums),
                              ("receipts", self.parse_pending), ("products", self.parse_pending_products),
                              ("item suggestions", self.suggest_items), ("notes", self.read_notes),
+                             ("photo checksums", self.hash_photos),
                              ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors),
                              ("date orders", self.learn_date_orders)):
                 try:

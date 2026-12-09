@@ -209,3 +209,25 @@ kept as a correction; `approve` makes the transcript final and measures every re
 
 `GET /api/notes/accuracy` → `{"by_prompt", "by_engine": {name: {readings, wer, cer, words, uncertain,
 uncertain_right}}, "worst": [...]}` over approved notes.
+
+## Photos: duplicates, turning, more photos of a product
+
+Every photo has a checksum of its picture alone (`photohash.content_hash`: a JPEG's image data without its
+metadata, so a re-tagged or re-dated copy has the same one). A photo already stored is refused before it is
+uploaded anywhere (400 "x.jpg is already stored (receipt #12)").
+
+`POST /api/photos/known` `{"hashes": ["jpeg:…", …]}` → `{"known": {hash: {"kind": "receipt" | "product" |
+"note", "id", "url"}}}`: which of these the service has, asked by TaskDeck before uploading.
+
+`POST /api/images/{id}` `{"turn": 90}`: degrees clockwise to make a receipt or product photo upright (0, 90,
+180, 270). Pages and the next reading use it; the photo and its checksum never change. Receipts and products
+list `turn` with each image.
+
+`POST /api/products/{id}/photos`: multipart, `photo` repeated. Adds photos (a tag, a label, the back) after the
+others and reads the product again with all of them.
+
+Products have `kind` (`packaged`, `clothing`, `other`: packaged needs a size with an amount and unit, clothing
+takes its size as printed, other may have none) and `upc` (UPC-A, EAN-13 or EAN-8, decoded from the barcode,
+else the digits the model read; kept only with a right check digit). Both can be edited
+(`POST /api/products/{id}` `{"kind", "upc"}`; a wrong check digit is refused). A product read with the same
+UPC as another goes to review with a `upc` check naming it.

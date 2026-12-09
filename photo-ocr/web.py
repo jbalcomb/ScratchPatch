@@ -116,6 +116,9 @@ class App:
             ("POST", r"/api/products/(\d+)", lambda m, q, b, h: (200, self.s.edit_product(int(m[1]), self.json(b)))),
             ("POST", r"/api/products/(\d+)/merge", self.merge_product),
             ("POST", r"/api/products/(\d+)/reparse", self.reparse_product),
+            ("POST", r"/api/products/(\d+)/photos", self.post_product_photos),
+            ("POST", r"/api/images/(\d+)", lambda m, q, b, h: (200, self.s.turn_image(int(m[1]), self.json(b).get("turn")))),
+            ("POST", r"/api/photos/known", lambda m, q, b, h: (200, {"known": self.s.known_photos(self.json(b).get("hashes"))})),
             ("GET", r"/api/shopping-list", lambda m, q, b, h: (200, catalog.shopping_list(self.s.store))),
             ("GET", r"/api/picker/status", self.picker_status),
             ("POST", r"/api/picker/sessions", self.picker_start),
@@ -259,6 +262,11 @@ class App:
         fields, files = self.form(h, b)
         pid = self.s.create_product(photos_from(files), name=fields.get("name") or None)
         return 201, {"id": pid, "status": "pending" if not fields.get("name") else "ready"}
+
+    def post_product_photos(self, m, q, b, h):
+        _, files = self.form(h, b)
+        n = self.s.add_product_photos(int(m[1]), photos_from(files))
+        return 200, {"id": int(m[1]), "photos": n, "status": "pending"}
 
     def reparse_product(self, m, q, b, h):
         self.s.reparse_product(int(m[1]))

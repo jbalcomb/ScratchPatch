@@ -191,25 +191,32 @@ SCHEMA = {
     "required": ["store", "date_printed", "items", "tax", "total"],
 }
 
-PRODUCT_PROMPT = """These photos show one grocery or household product (front, back or sides of the packaging).
-Read the packaging.
+PRODUCT_PROMPT = """These photos show one product: its packaging (front, back or sides), its label, or its tag (a clothing
+tag, a hang tag, a price tag). Read them.
 
 Reply with JSON only, in this shape:
-{"name": "what the product is, e.g. Whole milk", "brand": "brand as printed, or null", "size": "net size with unit as printed, e.g. 1 gal or 12 x 12 fl oz, or null"}
+{"kind": "packaged, clothing or other", "name": "what the product is, e.g. Whole milk", "brand": "brand as printed, or null", "size": "the size as printed, or null", "upc": "the digits printed under the barcode, or null"}
 
+- kind: packaged for food, drinks and household goods in a package; clothing for clothes and shoes; other for
+  anything else.
 - name is what the product is, without the brand or size.
+- size: for packaged goods the net size with its unit (1 gal, 12 x 12 fl oz); for clothing the size on the tag
+  (L, 34W 32L, 10.5); for anything else its size if it has one.
+- upc: only the digits printed under the barcode, all of them (usually 12 or 13); null if there is no barcode or
+  you can't read every digit.
 - Use null for anything you can't read; don't guess."""
 
-PRODUCT_TEXT_PROMPT = """Below is OCR text from photos of one grocery or household product's packaging (photos are
+PRODUCT_TEXT_PROMPT = """Below is OCR text from photos of one product's packaging, label or tag (photos are
 separated by "--- photo N ---").
 
 """ + PRODUCT_PROMPT.split("\n\n", 1)[1] + "\n\nOCR text:\n{text}"
 
 PRODUCT_SCHEMA = {
     "type": "object",
-    "properties": {"name": {"type": ["string", "null"]}, "brand": {"type": ["string", "null"]},
-                   "size": {"type": ["string", "null"]}},
-    "required": ["name", "brand", "size"],
+    "properties": {"kind": {"type": ["string", "null"]}, "name": {"type": ["string", "null"]},
+                   "brand": {"type": ["string", "null"]}, "size": {"type": ["string", "null"]},
+                   "upc": {"type": ["string", "null"]}},
+    "required": ["kind", "name", "brand", "size"],
 }
 
 # What can be read from photos: each kind has its prompt for a vision model, its prompt for OCR text, and the
@@ -456,11 +463,18 @@ def norm_size(size):
     return None
 
 
+PRODUCT_KINDS = ("packaged", "clothing", "other")
+
+
 def normalize_product(record):
-    """Model output or a hand label -> {name, brand, size} (stripped strings or None)."""
+    """Model output or a hand label -> {name, brand, size, kind, upc} (stripped strings or None). kind is one of
+    PRODUCT_KINDS (packaged when it isn't said); upc only when its check digit is right."""
+    import upc as upc_mod
     record = record if isinstance(record, dict) else {}
     clean = lambda v: str(v).strip() if v not in (None, "") and str(v).strip().lower() not in ("null", "none") else None  # noqa: E731
-    return {"name": clean(record.get("name")), "brand": clean(record.get("brand")), "size": clean(record.get("size"))}
+    kind = (clean(record.get("kind")) or "packaged").lower()
+    return {"name": clean(record.get("name")), "brand": clean(record.get("brand")), "size": clean(record.get("size")),
+            "kind": kind if kind in PRODUCT_KINDS else "other", "upc": upc_mod.clean(record.get("upc"))}
 
 
 def prompt_version(template: str) -> str:

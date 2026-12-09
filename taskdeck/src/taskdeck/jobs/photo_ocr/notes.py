@@ -41,8 +41,14 @@ def _send(ctx, kind: str, extra: list[tuple[str, str]]):
     TaskDeck's camera are deleted once their note is sent (the service keeps the originals)."""
     fields = [("kind", kind)] + extra + ([("written_on", ctx["written"])] if ctx["written"] else [])
     ctx["sent_all"], ctx["send_errors"] = [], []
+    dupes = api.already_sent(ctx.settings, [p for parts in ctx["parts_by_group"] for p in parts])
     for group, parts in zip(ctx["groups"], ctx["parts_by_group"]):
         ctx.check_cancelled()
+        mine = {name: dupes[name] for _, name, _ in parts if name in dupes}
+        if mine:  # asked first: nothing of a note already sent is uploaded again
+            ctx["sent_all"].append(None)
+            ctx["send_errors"].append(api.sent_before(mine))
+            continue
         try:
             ctx["sent_all"].append(api.call(ctx.settings, "POST", "/api/notes", fields=fields, files=parts,
                                             timeout=UPLOAD_TIMEOUT))

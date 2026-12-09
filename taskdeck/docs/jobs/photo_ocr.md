@@ -30,4 +30,9 @@ the reason is that the phone isn't on Tailscale. Errors from the service are sho
 | **Shopping list** | Products that are due, with how many days overdue, the usual store, the last price and the best price and store. |
 | **Reconciliation** | Matches receipts to bank charges, then lists receipts with no bank charge and charges with no receipt. Bank charges come from the budget store, which the service reads on every run; bank exports are imported in the budget project, not here. No inputs. Match the leftovers by hand on the `/reconcile` page. |
 
+Before uploading, the photo jobs ask the service which photos it already has (by a checksum of the picture that
+ignores its metadata, so a copy rotated in the gallery counts too) and upload nothing already sent: Receipt
+capture stops with where the photo went (e.g. "a.jpg was already sent: receipt #12" and its link); Product
+photo, Handwritten note and Cork board list it as not sent and send the rest.
+
 Amounts come from the service in cents and are shown in dollars.

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from taskdeck.core import WIFI_ONLY, Field, JobPlugin, Problem, Stage, Step, StepError, step
-from taskdeck.shared import service
+from taskdeck.shared import photos, service
 
 SERVICE = service.Service("photo OCR service", "https://ai-workstation.tail1234.ts.net:8443")
 SETTINGS_ID = "photo_ocr_capture"  # the job that stores the settings all Photo OCR jobs use
@@ -42,6 +42,33 @@ def dollars(cents: Any) -> str:
 def call(settings: dict[str, Any], method: str, path: str, **kw: Any) -> dict[str, Any]:
     """One API request. The service's ``{"error": ...}`` (or a network failure) becomes a StepError."""
     return SERVICE.call(settings, method, path, **kw)
+
+
+def already_sent(settings: dict[str, Any], parts: list[tuple[str, str, bytes]]) -> dict[str, str]:
+    """Asked before uploading: {file name: where the service already has it, e.g. "receipt #12 (<link>)"}. The
+    checksum ignores the photo's metadata (shared/photos.py, content_hash), so a re-tagged copy counts too. A
+    service from before this question was added answers 404: then {} (it still refuses duplicates itself)."""
+    hashes = {name: photos.content_hash(data) for _, name, data in parts}
+    if not hashes:
+        return {}
+    try:
+        known = call(settings, "POST", "/api/photos/known", json_body={"hashes": sorted(set(hashes.values()))})
+    except StepError as exc:
+        if str(exc).startswith("nothing at /api/photos/known"):
+            return {}
+        raise
+    out = {}
+    for name, h in hashes.items():
+        where = (known.get("known") or {}).get(h)
+        if where:
+            label = f"{where.get('kind')} #{where.get('id')}" if where.get("id") else str(where.get("kind") or "stored")
+            out[name] = label + (f" ({page_url(settings, where['url'])})" if where.get("url") else "")
+    return out
+
+
+def sent_before(dupes: dict[str, str]) -> str:
+    """The words for photos already sent: "IMG_1.jpg was already sent: receipt #12 (<link>)"."""
+    return "; ".join(f"{name} was already sent: {where}" for name, where in dupes.items())
 
 
 def read_files(paths: list[str], extensions: tuple[str, ...], field: str = "photo") -> list[tuple[str, str, bytes]]:

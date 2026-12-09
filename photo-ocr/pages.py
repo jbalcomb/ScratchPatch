@@ -79,6 +79,21 @@ function busy(sel, text) {
   row.forEach(x => x.disabled = true); b.textContent = text;
   return () => { row.forEach(x => x.disabled = false); b.textContent = label; };
 }
+// A stored photo with Turn under it: the turn is saved with the photo (the photo itself never changes), and the
+// page and the next reading show it upright. The ?t= in the address makes the browser fetch the turned copy.
+function turnablePhoto(img, width) {
+  return `<div><a href="${img.url}" target="_blank"><img src="${img.url}?w=${width || 1200}&t=${img.turn || 0}" alt="" decoding="async"></a>
+    <div class="row" style="margin:-4px 0 10px"><span class="grow"></span><button class="turn" data-img="${img.id}" data-t="${img.turn || 0}"
+    title="Turn so it is upright; Read again to have it read upright">Turn ↻</button></div></div>`;
+}
+function bindTurns(after) {
+  document.querySelectorAll('.turn[data-img]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/api/images/' + b.dataset.img, {json: {turn: (Number(b.dataset.t) + 90) % 360}}); await after();
+      say('Turned. Read again to have it read upright.'); }
+    catch (e) { b.disabled = false; say(e.message, true); }
+  });
+}
 function say(text, bad) { const m = $('#msg'); if (m) { m.textContent = text; m.className = 'msg' + (bad ? ' bad' : ''); } }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // Load times as the phone sees them (network included), sent to the service for its log and /stats.
@@ -212,7 +227,8 @@ async function load() {
   r = await api('/api/receipts/' + id);
   $('#title').textContent = r.merchant || 'Receipt ' + id;
   $('#bucket').innerHTML = `<span class="tag ${r.bucket || r.status}">${r.status === 'approved' ? 'approved' : (r.bucket || r.status)}</span>`;
-  $('#photos').innerHTML = r.images.map(i => `<a href="${i.url}" target="_blank"><img src="${i.url}?w=1200" alt="photo ${i.position}" decoding="async"></a>`).join('');
+  $('#photos').innerHTML = r.images.map(i => turnablePhoto(i)).join('');
+  bindTurns(load);
   const sus = new Set(r.suspect);
   const val = (f, v) => (f === 'total' || f === 'tax') ? (v == null ? '' : (v / 100).toFixed(2)) : (v ?? '');
   const dis = r.disagreements || {};
@@ -440,14 +456,17 @@ BODIES["products/"] = ("Product", """
 <button id="reparse">Read again</button></div>
 <h2>Checks</h2><ul class="checks" id="checks"></ul>
 <h2>More</h2>
-<div class="row"><input id="into" placeholder="product #" inputmode="numeric" style="width:110px"><button id="merge">Merge into</button></div>
+<div class="row"><input type="file" id="more" accept="image/*" capture="environment" multiple hidden>
+<button id="addphoto" title="A photo of its tag, label or back; the product is read again with every photo">Add a photo</button>
+<input id="into" placeholder="product #" inputmode="numeric" style="width:110px"><button id="merge">Merge into</button></div>
 <h2>Receipt text that means this product</h2><ul id="aliases"></ul>
 <h2>Purchases</h2><table><thead><tr><th>Date</th><th>Store</th><th class="num">Price</th></tr></thead><tbody id="hist"></tbody></table>
 <p class="muted" id="runs"></p>
 </div></div>
 <script>
 const id = Number(location.pathname.split('/').pop());
-const FIELDS = [['name', 'Name'], ['brand', 'Brand'], ['size', 'Size (amount and unit)']];
+const FIELDS = [['name', 'Name'], ['brand', 'Brand'], ['size', 'Size'], ['upc', 'UPC / EAN (barcode number)']];
+const KINDS = [['packaged', 'Packaged (food, drink, household)'], ['clothing', 'Clothing or shoes'], ['other', 'Other']];
 async function load() {
   const p = await api('/api/products/' + id);
   $('#title').textContent = p.name || 'Product ' + id;
@@ -457,27 +476,40 @@ async function load() {
   const sus = new Set(p.suspect), dis = p.disagreements || {};
   $('#f_wrap').innerHTML = FIELDS.map(([f, l]) => `<div class="${sus.has(f) ? 'suspect' : ''}"><label for="f_${f}">${l}${dis[f]
     ? ' · engines read: ' + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + (v ?? '?')).join(', ')) : ''}</label>
-    <input id="f_${f}" value="${esc(p[f] || '')}"></div>`).join('');
+    <input id="f_${f}" value="${esc(p[f] || '')}" ${f === 'upc' ? 'inputmode="numeric"' : ''}></div>`).join('')
+    + `<div><label for="f_kind">Kind</label><select id="f_kind">${KINDS.map(([k, l]) =>
+      `<option value="${k}" ${(p.kind || 'packaged') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
   $('#checks').innerHTML = (p.checks || []).map(c => `<li class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')
     || '<li class="muted">Named by hand, not read from a photo.</li>';
-  $('#photos').innerHTML = p.images.map(i => `<a href="${i.url}" target="_blank"><img src="${i.url}?w=1200" alt="" decoding="async"></a>`).join('');
+  $('#photos').innerHTML = p.images.map(i => turnablePhoto(i)).join('');
+  bindTurns(load);
   $('#aliases').innerHTML = p.aliases.map(a => `<li>${esc(a)}</li>`).join('') || '<li class="muted">none yet</li>';
   $('#hist').innerHTML = p.history.map(h => `<tr><td><a href="/review/${h.receipt_id}">${esc(h.date)}</a></td><td>${esc(h.merchant || '')}${h.location ? ' · ' + esc(h.location) : ''}</td>
     <td class="num">${money(h.line_total)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No purchases yet.</td></tr>';
   $('#runs').textContent = (p.runs || []).map(x => x.engine + ' ' + (x.seconds ?? '?') + ' s' + (x.error ? ' (' + x.error + ')' : '')).join(' · ');
 }
 async function send(approve) {
-  const body = {approve}; FIELDS.forEach(([f]) => body[f] = $('#f_' + f).value);
+  const body = {approve, kind: $('#f_kind').value}; FIELDS.forEach(([f]) => body[f] = $('#f_' + f).value);
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/products/' + id, {json: body});
     if (approve) { const next = (await api('/api/products?status=review')).products.find(p => p.id !== id);
       location.href = next ? next.url : '/review?products'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 $('#save').onclick = () => send(false);
 $('#approve').onclick = () => send(true);
 $('#reparse').onclick = async () => { await api(`/api/products/${id}/reparse`, {json: {}}); say('Reading again… reload in a minute.'); };
+$('#addphoto').onclick = () => $('#more').click();
+$('#more').onchange = async () => {
+  const files = [...$('#more').files]; if (!files.length) return;
+  const form = new FormData(); files.forEach(f => form.append('photo', f, f.name || 'photo.jpg'));
+  const done = busy('#addphoto', 'Adding…');
+  try { const r = await api(`/api/products/${id}/photos`, {method: 'POST', body: form});
+    say(`Added: ${r.photos} photos. Reading again with all of them… reload in a minute.`); await load(); }
+  catch (e) { say(e.message, true); } finally { done(); $('#more').value = ''; }
+};
 $('#merge').onclick = async () => { const into = Number($('#into').value); if (!into) return;
   try { await api(`/api/products/${id}/merge`, {json: {into}}); location.href = '/products/' + into; } catch (e) { say(e.message, true); } };
 load().catch(e => say(e.message, true));

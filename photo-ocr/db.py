@@ -176,13 +176,19 @@ class Store:
     # Columns added after the store was first made: (table, column, type). Added in place on startup.
     ADDED = [("engine_runs", "prompt", "TEXT"), ("engine_runs", "prompt_version", "TEXT"),
              ("stores", "date_order", "TEXT"),
-             ("receipt_items", "model_asked", "TEXT")]  # when the text model was asked for a suggestion
+             ("receipt_items", "model_asked", "TEXT"),  # when the text model was asked for a suggestion
+             ("images", "content_hash", "TEXT"),        # photohash.content_hash: the picture, not its metadata
+             ("images", "turn", "INTEGER NOT NULL DEFAULT 0"),  # degrees clockwise to make it upright (by hand)
+             ("products", "kind", "TEXT"),              # packaged, clothing, other
+             ("products", "upc", "TEXT")]               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if column not in have:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS images_content_hash ON images(content_hash)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS products_upc ON products(upc)")
 
     def q(self, sql, *args):
         with self.lock:

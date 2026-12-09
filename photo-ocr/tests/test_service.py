@@ -554,7 +554,7 @@ def test_pages_get_smaller_copies_of_photos(api):
 
     gallery = api("GET", "/products")[1].decode()
     assert '${p.image_url}?w=400' in gallery and 'loading="lazy"' in gallery
-    assert '?w=1200' in api("GET", "/review/1")[1].decode()
+    assert '?w=${width || 1200}' in api("GET", "/review/1")[1].decode()
 
 
 def test_load_times_are_logged_and_summarized(api, caplog):
@@ -989,3 +989,136 @@ def test_receipts_approved_before_teach_their_store_and_waiting_ones_get_their_d
     assert r["purchase_date"] == "2026-10-04"
     assert next(c for c in r["checks"] if c["name"] == "date")["ok"]
     assert svc.work_once()["date orders"] == 0  # nothing left to learn
+
+
+# ------------------------------------------------------------ photos: checksums, turning, products' tags and UPC
+
+def jpeg_photo(orientation=1, taken=None, shade=90, size=(40, 20), extra=b""):
+    import io
+    from PIL import Image
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    if taken:
+        exif[0x0132] = taken
+    b = io.BytesIO()
+    Image.new("RGB", size, (shade, 30, 200)).save(b, "JPEG", exif=exif)
+    return b.getvalue() + extra
+
+
+def test_the_checksum_ignores_metadata():
+    import photohash
+    assert photohash.content_hash(photohash.TEST_JPEG) == photohash.TEST_JPEG_HASH  # TaskDeck checks the same
+    a = jpeg_photo()
+    re_tagged = jpeg_photo(orientation=6, taken="2026:01:02 03:04:05")
+    assert a != re_tagged and photohash.content_hash(a) == photohash.content_hash(re_tagged)
+    assert photohash.content_hash(a + b"motion photo video") == photohash.content_hash(a)
+    assert photohash.content_hash(a) != photohash.content_hash(jpeg_photo(shade=91))
+    assert photohash.content_hash(png(1)).startswith("file:")
+
+
+def test_a_re_tagged_photo_is_refused_before_it_is_uploaded(api, model):
+    import photohash
+    svc = api.svc
+    svc.create_receipt([("a.jpg", jpeg_photo())])
+    uploads = len(list((svc.home / "photos").rglob("*.*")))
+    with pytest.raises(ValueError, match=r"a2.jpg is already stored \(receipt #1\)"):
+        svc.create_product([("a2.jpg", jpeg_photo(orientation=8))])
+    assert len(list((svc.home / "photos").rglob("*.*"))) == uploads  # nothing uploaded
+    h = photohash.content_hash(jpeg_photo())
+    status, r = api("POST", "/api/photos/known", {"hashes": [h, "jpeg:unknown"]})
+    assert status == 200 and r == {"known": {h: {"kind": "receipt", "id": 1, "url": "/review/1"}}}
+
+
+def test_photos_stored_before_get_their_checksum(api, model):
+    import photohash
+    svc = api.svc
+    svc.create_receipt([("a.jpg", jpeg_photo())])
+    svc.store.x("UPDATE images SET content_hash = NULL")
+    assert svc.work_once()["photo checksums"] == 1
+    assert svc.store.one("SELECT content_hash FROM images")["content_hash"] == photohash.content_hash(jpeg_photo())
+
+
+def test_turning_a_photo_for_pages_and_readings(api, model):
+    from PIL import Image
+    import io
+    svc = api.svc
+    svc.create_receipt([("a.jpg", jpeg_photo(size=(40, 20)))])
+    before = svc.store.one("SELECT content_hash, cache_path FROM images")
+    assert api("POST", "/api/images/1", {"turn": 90})[1] == {"id": 1, "turn": 90, "receipt_id": 1, "product_id": None}
+    raw = api("GET", "/api/images/1?w=400")[1]
+    assert Image.open(io.BytesIO(raw)).size == (20, 40)
+    assert Image.open(svc.receipt_photos(1)[0]).size == (20, 40)  # the model gets it upright too
+    after = svc.store.one("SELECT content_hash, cache_path FROM images")
+    assert after == before and Image.open(after["cache_path"]).size == (40, 20)  # the photo itself is unchanged
+    assert api("GET", "/api/receipts/1")[1]["images"][0]["turn"] == 90
+    assert api("POST", "/api/images/1", {"turn": 45})[1] == {"error": "turn must be 0, 90, 180 or 270"}
+
+
+def test_a_tag_photo_added_to_a_product_reads_it_again(api, model):
+    svc = api.svc
+    pid = svc.create_product([("front.jpg", jpeg_photo(shade=10))])
+    svc.parse_pending_products()
+    body, ctype = form([("photo", "tag.jpg", jpeg_photo(shade=20))])
+    assert api("POST", f"/api/products/{pid}/photos", body, ctype)[1] == {"id": pid, "photos": 2, "status": "pending"}
+    svc.parse_pending_products()
+    request = json.loads(model.requests[-1][2])
+    assert sum(c["type"] == "image_url" for c in request["messages"][0]["content"]) == 2
+    assert "its tag (a clothing" in request["messages"][0]["content"][-1]["text"]
+
+
+def test_clothing_sizes_and_the_upc(api, model):
+    svc = api.svc
+    model.product = {"kind": "clothing", "name": "Jeans", "brand": "Levi's", "size": "34W 32L", "upc": "036000291452"}
+    jeans = svc.create_product([("tag.jpg", jpeg_photo(shade=110))])
+    svc.parse_pending_products()
+    p = svc.product(jeans)
+    assert (p["kind"], p["size"], p["upc"], p["status"]) == ("clothing", "34W 32L", "036000291452", "ready")
+
+    model.product = {"kind": "packaged", "name": "Jeans", "brand": "Levi's", "size": "XL", "upc": "036000291453"}
+    other = svc.create_product([("tag2.jpg", jpeg_photo(shade=150))])
+    svc.parse_pending_products()
+    p = svc.product(other)
+    assert p["upc"] is None  # a wrong check digit: dropped, not stored
+    assert p["status"] == "review" and any(c["name"] == "size" and not c["ok"] for c in p["checks"])  # packaged: unit
+
+    model.product = {"kind": "clothing", "name": "Jeans", "brand": "Levi's", "size": "34W 32L", "upc": "0036000291452"}
+    twin = svc.create_product([("tag3.jpg", jpeg_photo(shade=190))])
+    svc.parse_pending_products()
+    p = svc.product(twin)
+    upc_check = next(c for c in p["checks"] if c["name"] == "upc")
+    assert not upc_check["ok"] and f"same UPC as product #{jeans}" in upc_check["detail"] and p["status"] == "review"
+
+    status, err = api("POST", f"/api/products/{other}", {"upc": "036000291453"})
+    assert status == 400 and "check digit" in err["error"]
+    assert api("POST", f"/api/products/{other}", {"upc": "4006381333931", "kind": "other"})[1]["upc"] == "4006381333931"
+    svc.merge_products(other, twin)
+    assert svc.product(twin)["upc"] == "0036000291452"  # the product kept keeps its own
+
+
+def test_a_barcode_that_decodes_beats_the_digits_read(api, model, monkeypatch):
+    import upc
+    monkeypatch.setattr(upc, "decode", lambda paths: "4006381333931")
+    model.product = {"kind": "packaged", "name": "Pencils", "brand": "Faber", "size": "12 ct", "upc": "036000291452"}
+    pid = api.svc.create_product([("p.jpg", jpeg_photo(shade=40))])
+    api.svc.parse_pending_products()
+    assert api.svc.product(pid)["upc"] == "4006381333931"
+
+
+def test_check_digits():
+    import upc
+    assert upc.check_digit_ok("036000291452") and upc.check_digit_ok("4006381333931") and upc.check_digit_ok("96385074")
+    assert not upc.check_digit_ok("036000291453") and not upc.check_digit_ok("12345") and not upc.check_digit_ok("abc")
+    assert upc.clean("0 36000 29145 2") == "036000291452" and upc.clean(None) is None
+    assert upc.gtin("036000291452") == upc.gtin("0036000291452")
+
+
+def test_a_real_barcode_decodes(tmp_path):
+    """With zbar installed (as in the Docker image): the barcode's own number, check digit and all."""
+    pytest.importorskip("pyzbar.pyzbar")
+    barcode = pytest.importorskip("barcode")
+    from barcode.writer import ImageWriter
+    import upc
+    path = barcode.get("upca", "03600029145", writer=ImageWriter()).save(str(tmp_path / "upc"))
+    from pathlib import Path
+    assert upc.decode([Path(path)]) == "036000291452"
+    assert upc.decode([tmp_path / "missing.jpg"]) is None

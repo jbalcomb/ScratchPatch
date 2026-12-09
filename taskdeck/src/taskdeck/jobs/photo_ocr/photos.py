@@ -31,6 +31,9 @@ def read_photos(ctx):
 @step(Stage.EXECUTE, name="send receipt")
 def send_receipt(ctx):
     note = (ctx.get("note") or "").strip()
+    dupes = api.already_sent(ctx.settings, ctx["parts"])
+    if dupes:
+        raise StepError(api.sent_before(dupes) + ". Nothing was uploaded.")
     ctx["sent_all"] = [api.call(ctx.settings, "POST", "/api/receipts", fields=[("note", note)] if note else [],
                                 files=ctx["parts"], timeout=UPLOAD_TIMEOUT)]
     ctx["send_errors"] = [None]
@@ -182,8 +185,14 @@ def read_product_photos(ctx):
 def send_products(ctx):
     """One product per group. A product the service refuses is reported; the others still go."""
     ctx["sent_all"], ctx["send_errors"] = [], []
+    dupes = api.already_sent(ctx.settings, [p for parts in ctx["parts_by_group"] for p in parts])
     for parts in ctx["parts_by_group"]:
         ctx.check_cancelled()
+        mine = {name: dupes[name] for _, name, _ in parts if name in dupes}
+        if mine:  # asked first: nothing of a product already sent is uploaded again
+            ctx["sent_all"].append(None)
+            ctx["send_errors"].append(api.sent_before(mine))
+            continue
         try:
             ctx["sent_all"].append(api.call(ctx.settings, "POST", "/api/products", files=parts, timeout=UPLOAD_TIMEOUT))
             ctx["send_errors"].append(None)

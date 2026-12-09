@@ -177,6 +177,22 @@ nobody checked them. Receipts approved before this was added are compared by the
 `/stats` shows the errors by prompt version, engine and store (readings, how many had errors, each category)
 and the latest ones with links; JSON at `/api/errors`. The log is `reading_reviews` and `reading_errors`.
 
+### Photos: duplicates, turning, tags, barcodes
+
+- **The same photo twice** is refused before it is uploaded: each photo's checksum covers its picture only, not
+  its metadata, so a copy re-tagged by a gallery "rotate" or with its date fixed is still the same photo. TaskDeck
+  asks first (`POST /api/photos/known`) and uploads nothing already sent, saying where it went. Photos stored
+  before this get their checksum from the worker.
+- **Turn ↻** under each receipt and product photo, for one the phone saved sideways (the orientation tag is often
+  wrong when shooting at odd angles). It is kept with the photo, which itself never changes; the next *Read
+  again* reads it upright.
+- **Add a photo** on a product page: its tag, its label, its back; the product is read again with every photo.
+  The product prompt reads packaging, labels and tags, and says the product's kind: packaged goods need a size
+  with an amount and unit, clothing takes the size on the tag (L, 34W 32L), anything else may have none.
+- **UPC / EAN**: decoded from the barcode in a photo (zbar, in the Docker image), else the digits the model read
+  under it, and kept only when the check digit is right. A second product with the same barcode goes to review
+  as probably the same product (merge it on its page). Later: matching receipt lines that print UPCs.
+
 ### Handwritten notes and cork boards
 
 The third kind of photo (NOTES-PRD.md). Phase 1: TaskDeck sends a note's pages (or a board's photos) to
