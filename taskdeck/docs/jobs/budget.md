@@ -112,7 +112,10 @@ later (a purchase posts a day or two after it's made). The rows the job wrote la
 transactions, so they're replaced too; whatever is left over is yours and stays. A typed row's balance carries on
 top of the bank's running balance, so the balances match the bank's screen rather than the export. A typed row
 counts like any other transaction: against its SnapShot line (its Category, or a Description that is a line's
-name) and in the weekly targets. Rows older than the window drop off.
+name) and in the weekly targets. Dated after the bank data ends, it also stands in for what would be expected that
+week: a pending Instacart deposit for the baseline, a pending transfer from Daily to Bills for Bills funding, and
+pending spending comes off the week's target. On Projected and ThisWeek it's marked **Pending** (not Actual) until
+the bank posts it. Rows older than the window drop off.
 
 **Projected**: the same history, then the expected rows through the end of next month (newest first), with an
 **Actual / Expected** column:

@@ -690,3 +690,23 @@ def test_upload_check_leaves_sorted_forms_alone(tmp_path, monkeypatch):
     (tmp_path / "stmt.csv").write_bytes(b"x")
     report = upload.UploadExports().run({"daily": str(tmp_path / "stmt.csv")}, settings={"budget_url": "u"})
     assert report.result.inputs == {}
+
+
+def test_pending_rows_typed_after_the_bank_data_replace_what_was_expected(items):
+    # Bank data through Tuesday 12/8; Wednesday's deposit, Bills funding and a purchase typed on TimeLine.
+    bank = feed(txn("2026-12-08", "checking", "MEIJER", -2160, 5592, "Groceries"),
+                txn("2026-12-08", "bills", "X", -1, 8918, None))
+    pending = [typed("2026-12-09", "checking", "ACH CREDIT STRIPE Instacart", 85395, "Instacart"),
+               typed("2026-12-09", "checking", "TRANSFER TO ACCT #2389", -30000, "Transfer"),
+               typed("2026-12-09", "bills", "TRANSFER FROM ACCT #2392", 30000, "Transfer"),
+               typed("2026-12-09", "checking", "GIANT EAGLE", -4000, "Groceries")]
+    f = data.with_cash(bank, pending)
+    tl = timeline.build(items, f, end=date(2026, 12, 22))
+    week = [(r.description, r.amount) for r in tl.rows if date(2026, 12, 9) <= r.date <= date(2026, 12, 15)]
+    assert ("Instacart (baseline)", 50000) not in week                # the deposit is in
+    assert not any(d.startswith("Bills funding") for d, _ in week)   # so is this week's transfer
+    assert ("Groceries (rest of week)", -2000) in week                 # $60 target, $40 spent
+    assert ("Instacart (baseline)", 50000) in [(r.description, r.amount) for r in tl.rows if r.date == date(2026, 12, 16)]
+    kinds = {r[2]: r[-1] for r in timeline.as_rows(tl)[1:]}
+    assert kinds["ACH CREDIT STRIPE Instacart"] == "Pending" and kinds["MEIJER"] == "Actual"
+    assert kinds["Groceries (rest of week)"] == "Expected"
