@@ -90,6 +90,8 @@ AUTOZONE = Car
 ADVANCE AUTO = Car
 
 # Shopping and health
+# The phone itself (bought 11/30/2026), not the monthly bill
+CELLULAR SALES = Cell Phone
 AMAZON PRIME = Amazon Prime
 AMAZON = Shopping
 CVS = Pharmacy
