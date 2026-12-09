@@ -9,18 +9,19 @@ from taskdeck.core import (
     JobPlugin, Pipeline, Problem, Result, Stage, StepError, step,
 )
 
-from . import data, ledger, reconcile, sheets, thisweek, timeline, upload
+from . import data, ledger, reconcile, savings, sheets, thisweek, timeline, upload
 from .config import SETTINGS
 
 # The tabs the job writes (settings key -> default name). It alone writes ThisWeek and Reconcile; TimeLine is
 # shared with you (rows you type there are kept), and Projected follows TimeLine.
 TABS = {"timeline_tab": "TimeLine", "projected_tab": "Projected", "thisweek_tab": "ThisWeek",
-        "reconcile_tab": "Reconcile (auto)"}
+        "reconcile_tab": "Reconcile (auto)", "savings_tab": "Savings"}
 OWN_TABS = ("thisweek_tab", "reconcile_tab")
 HISTORY_MONTHS = 4  # the TimeLine window (3 months) plus a month, to tell repeats from one-offs
 
 
-@step(Stage.EXECUTE, name="read the sheet's SnapShot, Exceptions, Cash and TimeLine tabs and the bank transactions")
+@step(Stage.EXECUTE, name="read the sheet's SnapShot, Exceptions, Cash, TimeLine and Savings tabs and the bank "
+                          "transactions")
 def load(ctx):
     """The budget list, exceptions, cash entries and TimeLine rows from the sheet, and a few months of
     transactions from the budget service. Cash tab and TimeLine rows the bank (or the Cash tab) now covers are
@@ -29,6 +30,7 @@ def load(ctx):
     ctx["exceptions"] = sheets.read_exceptions(ctx.settings)
     cash = sheets.read_cash(ctx.settings)
     typed = sheets.read_timeline(ctx.settings, {i.name for i in items})
+    ctx["plan"] = sheets.read_savings(ctx.settings)
     since = data.add_months(date.today(), -HISTORY_MONTHS)
     feed = data.fetch(ctx.settings.get("budget_url"), since)
     if feed.through is None:
@@ -44,6 +46,7 @@ def update(ctx):
     start = ledger.window_start(today)
     ctx["timeline"] = timeline.build(items, feed, rows=rows, start=start)
     ctx["week"] = thisweek.build(items, feed, today, rows)
+    ctx["savings"] = savings.build(items, feed, ctx["plan"], today)
     months, m = [], min(start, feed.through.replace(day=1))
     while m <= feed.through.replace(day=1):
         months.append(m)
@@ -53,7 +56,7 @@ def update(ctx):
 
 @step(Stage.PRESENT)
 def show(ctx):
-    tl, tw, reports = ctx["timeline"], ctx["week"], ctx["reports"]
+    tl, tw, reports, saved = ctx["timeline"], ctx["week"], ctx["reports"], ctx["savings"]
     latest = reports[-1]
     soon = {a: r for a, r in tl.first_negative().items()
             if r.date <= tw.start + timedelta(days=7 * (1 + thisweek.WEEKS_AFTER))}
@@ -65,11 +68,13 @@ def show(ctx):
                                                       for a, r in soon.items()) + ".")
     ctx.result = Result(
         title=f"Budget updated from bank data through {data.md(tl.through)}",
-        text="\n\n".join([thisweek.as_text(tw), "BALANCES\n" + timeline.as_text(tl),
+        text="\n\n".join([thisweek.as_text(tw), "SAVINGS\n" + savings.as_text(saved),
+                           "BALANCES\n" + timeline.as_text(tl),
                            f"{latest.month:%B %Y} AGAINST SNAPSHOT\n" + reconcile.as_text(latest)]),
         warning=" ".join(warnings) or None,
         payload={"tabs": {"timeline_tab": timeline.timeline_rows(tl), "projected_tab": timeline.projected_rows(tl),
-                          "thisweek_tab": thisweek.as_rows(tw), "reconcile_tab": reconcile.as_rows_by_month(reports)},
+                          "thisweek_tab": thisweek.as_rows(tw), "reconcile_tab": reconcile.as_rows_by_month(reports),
+                          "savings_tab": savings.as_rows(saved)},
                  "through": tl.through.isoformat()},
     )
 
@@ -79,7 +84,7 @@ class UpdateBudget(JobPlugin):
     id = "budget_reconcile"
     title = "Update budget"
     description = ("Reconcile the bank transactions and update the whole budget sheet: TimeLine, Projected, "
-                   "ThisWeek and Reconcile (every month, with a Month column to filter by).")
+                   "ThisWeek, Reconcile (every month, with a Month column to filter by) and Savings.")
     icon = "FACT_CHECK_OUTLINED"
     tags = ("budget", "bills", "bank", "reconcile", "timeline", "forecast", "balance", "week", "wednesday",
             "snapshot", "google sheets", "money")
@@ -154,6 +159,10 @@ class UpdateBudget(JobPlugin):
         done = []
         for key, rows in payload["tabs"].items():
             tab = (settings.get(key) or TABS[key]).strip()
+            if key == "savings_tab":  # columns A-J only: the rest of the tab is typed by you
+                done.append(sheets.write_columns(settings, tab, savings.OWN_COLUMNS, sheets.savings_note(
+                    date.fromisoformat(payload["through"])), rows))
+                continue
             done.append(sheets.write_tab(settings, tab, note if key in OWN_TABS else None, rows))
         return "; ".join(done)
 

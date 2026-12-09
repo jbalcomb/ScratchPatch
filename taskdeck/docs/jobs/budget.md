@@ -162,6 +162,27 @@ Run the job after the Wednesday-morning update (exports uploaded with **Upload b
 expense and transfer with every account's balance (actual where the bank has it, expected otherwise), then the
 three weeks after: income, expenses and the balances at the end of each week. It is a slice of the same projection as Projected.
 
+## Savings
+
+What has been saved toward the weekly goal, week by week. The goal is SnapShot's transfer line into Save
+(Savings, `Daily → Save`). Columns A to J are written by the job; the rest of the tab is yours:
+
+| L | M | N | O |
+|---|---|---|---|
+| Stretch goal | $200.00 | | |
+| Started | 12/9/2026 | | |
+| Date | Amount | Used for | Note |
+| 12/16/2026 | $450.00 | Back rent | November's |
+
+* **Money into Save** counts as saved. **Money out of Save** counts against it (borrowed: owed back), unless it's
+  listed under Date/Amount as a **qualified use** (back rent catch-up). A listed use is matched to a withdrawal
+  from Save of the same amount within a week of its date; one with no withdrawal yet shows as "not in Save yet".
+* **Started** is the first budget week counted (blank: the earliest week with Save data). **Stretch goal** is
+  optional.
+* Each week (newest first): Saved (since Started), Goal (the weekly goal times the weeks), Ahead / behind,
+  Deposited, Borrowed, Qualified uses, Saved that week, then the stretch goal's columns.
+* Pending transfers typed on TimeLine count, like everywhere else.
+
 ## One-time setup
 
 1. **Share the budget sheet** with the service account's `client_email` (inside its `.json` key: the same one
