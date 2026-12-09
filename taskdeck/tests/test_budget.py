@@ -112,7 +112,7 @@ EXCEPTIONS = [exceptions.Entry("KLARNA", "set aside", note="look into later"),
 def test_reconcile_month(items):
     report = reconcile.reconcile(items, SEPT, date(2026, 9, 1), EXCEPTIONS)
     bills = {l.name: l for l in report.section(reconcile.BILLS)}
-    assert bills["Rent"].status == "not paid: no Rent entry in the Cash tab"  # September's rent: a debt now
+    assert bills["Rent"].status == "late: not paid"  # September's rent: a debt now
     assert bills["Phone Payment"].status == "paid +$77.16 vs the budget"
     # The $106.75 charge is the budget line; the $21.35 one is listed as an extra.
     assert bills["Claude AI Subscription"].amount == -10675
@@ -265,7 +265,7 @@ def test_cash_tab_feeds_the_reconcile_and_timeline(items):
     f = data.with_cash(OCT, cashbook.parse(CASH_TAB))
     report = reconcile.reconcile(items, f, date(2026, 10, 1))
     rent = next(l for l in report.section(reconcile.BILLS) if l.name == "Rent")
-    assert (rent.status, rent.date) == ("paid", date(2026, 10, 20))  # paid late, in cash
+    assert (rent.status, rent.date) == ("paid late, 10/20", date(2026, 10, 20))  # in cash
     groceries = next(l for l in report.section(reconcile.SPENDING) if l.name == "Groceries")
     assert groceries.amount == -2200  # $10 at Giant Eagle + $12 cash at the farm stand
     income = {l.name: l.amount for l in report.section(reconcile.INCOME)}
@@ -638,3 +638,20 @@ def test_upload_refused_batch_offers_no_upload(tmp_path, monkeypatch):
     assert report.ok and report.result.payload is None
     assert report.result.title.startswith("Not uploaded")
     assert not upload.UploadExports().run({}, settings={"budget_url": "u"}).ok  # nothing chosen
+
+
+def test_back_rent_pays_the_month_its_note_names(items):
+    # Two months behind: paid September's on 11/4 and October's on 12/1 (as Back Rent, or Rent with the month).
+    cash = cashbook.parse([["Date", "Description", "Amount", "Line", "Note"],
+                           ["9/1/2026", "Cash On-Hand", "$900.00", "", ""],
+                           ["11/4/2026", "Landlord - Rent", "-$450.00", "Back Rent", "September's"],
+                           ["12/1/2026", "Landlord - Rent", "-$450.00", "Rent", "October's"]])
+    f = data.with_cash(feed(txn("2026-12-08", "checking", "X", 1, 1, None)), cash)
+    status = {m: next(l for l in reconcile.reconcile(items, f, date(2026, m, 1)).section(reconcile.BILLS)
+                      if l.name == "Rent").status for m in (9, 10, 11, 12)}
+    assert status == {9: "paid late, 11/4", 10: "paid late, 12/1", 11: "late: not paid", 12: "late: not paid"}
+    dec = reconcile.reconcile(items, f, date(2026, 12, 1))
+    assert not [l for l in dec.section(reconcile.NOT_LISTED) if "Rent" in l.name]  # October's rent, paid in December, isn't spending off the list
+    assert data.month_named("Jan's", date(2026, 12, 1)) == date(2026, 1, 1)
+    assert data.month_named("December", date(2027, 1, 3)) == date(2026, 12, 1)
+    assert data.month_named("", date(2026, 12, 1)) is None

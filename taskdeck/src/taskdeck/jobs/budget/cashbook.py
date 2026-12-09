@@ -27,5 +27,6 @@ def parse(values: list[list[Any]]) -> list[Txn]:
         day, amount = sheet_date(col(row, "date")), cents(col(row, "amount"))
         if day is None or not amount:
             continue
-        out.append(Txn(CASH, day, col(row, "description") or "Cash", amount, None, col(row, "line") or None, CASH_TAB))
+        out.append(Txn(CASH, day, col(row, "description") or "Cash", amount, None, col(row, "line") or None, CASH_TAB,
+                       col(row, "note")))
     return out

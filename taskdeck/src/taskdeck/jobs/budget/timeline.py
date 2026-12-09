@@ -8,7 +8,7 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months, cash_side,
+    ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months, cash_payments, cash_side,
     cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
 )
 from .snapshot import Item
@@ -79,6 +79,8 @@ def _months(start: date, end: date) -> list[date]:
 
 
 def _paid_in(txns: list[Txn], item: Item, first: date, last: date) -> bool:
+    if item.account == CASH and item.kind != "annual":  # Rent: the month a Cash tab payment pays, when it was made
+        return first.replace(day=1) in cash_payments(txns, item.name)
     return any(t.category == item.name and first <= t.date <= last for t in txns)
 
 

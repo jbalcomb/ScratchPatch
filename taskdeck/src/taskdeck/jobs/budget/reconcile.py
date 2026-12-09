@@ -7,7 +7,8 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, Txn, add_months, cash_withdrawal, due_date, md, mdy, merchant, money, month_end,
+    ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, Txn, add_months, cash_payments, cash_withdrawal, due_date, md, mdy, merchant,
+    money, month_end,
     wednesdays,
 )
 from .snapshot import Item
@@ -80,6 +81,28 @@ def _weekly(report: Report, item: Item, txns: list[Txn], through: date | None, s
     report.lines += lines
 
 
+def _cash_bill(report: Report, item: Item, usable: list[Txn], in_month: list[Txn], used: set[int],
+               through: date | None) -> None:
+    """A monthly bill paid in cash (Rent): paid when a Cash tab payment pays this month, whenever it was made
+    (a Note such as "October's" says which month; see data.cash_payments). Payments made this month for
+    another month count there, not here, and not as spending off the list."""
+    payments = cash_payments(usable, item.name)
+    for t in payments.values():
+        if any(t is m for m in in_month):
+            used.add(id(t))
+    due = due_date(report.month.year, report.month.month, item.day)
+    t = payments.get(report.month)
+    if t:
+        status = "paid" if t.date <= due + GRACE else f"paid late, {md(t.date)}"
+        report.lines.append(Line(BILLS, item.name, status, t.date, t.amount, item.amount))
+        return
+    atm = cash_withdrawal(usable, due, item.amount or 0)
+    seen = f"; ATM withdrawal from {ACCOUNT_LABELS[atm.account]} {md(atm.date)}" if atm else ""
+    late = through is not None and through >= due + GRACE
+    report.lines.append(Line(BILLS, item.name, ("late: not paid" if late else f"due {md(due)}") + seen,
+                             due, None, item.amount))
+
+
 def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.Entry] = ()) -> Report:
     month = month.replace(day=1)
     last = month_end(month)
@@ -121,6 +144,9 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
             continue
         if item.weekly:
             _weekly(report, item, usable, feed.through, BILLS)
+            continue
+        if item.account == CASH and item.kind != "annual" and item.day and not item.cancelled:
+            _cash_bill(report, item, usable, in_month, used, feed.through)
             continue
         options = [t for t in in_month if t.category == item.name and t.amount < 0 and id(t) not in used]
         if item.kind == "annual":

@@ -35,6 +35,7 @@ class Txn:
     balance: int | None    # the bank's running balance after it
     category: str | None
     source: str = BANK     # BANK (an export), CASH_TAB, or TIMELINE (a row typed on the TimeLine tab)
+    note: str = ""         # the Cash tab's Note column
 
     @property
     def is_income(self) -> bool:
@@ -239,6 +240,32 @@ def cash_withdrawal(txns: list[Txn], due: date, amount: int) -> Txn | None:
     """The ATM withdrawal that pays a cash bill: at least ``amount``, in the week up to its day (or 3 days after)."""
     return next((t for t in txns if t.category == ATM and -t.amount >= amount
                  and date.fromordinal(due.toordinal() - 7) <= t.date <= date.fromordinal(due.toordinal() + 3)), None)
+
+
+MONTH_NAMES = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b", re.I)
+
+
+def month_named(note: str, paid: date) -> date | None:
+    """The month a note names ("October's"), on or before the month it was paid in; None if it names none."""
+    m = MONTH_NAMES.search(note or "")
+    if not m:
+        return None
+    month = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(m.group(1).lower()) + 1
+    return date(paid.year - (month > paid.month), month, 1)
+
+
+def cash_payments(txns: list[Txn], name: str) -> dict[date, Txn]:
+    """A cash bill's payments (Cash tab rows with Line `name` or `Back name`) by the month each one pays (its
+    first day): the month its Note names ("October's"), else the month it's dated in. A second payment for a
+    month already paid goes to the first unpaid month after it."""
+    paid: dict[date, Txn] = {}
+    for t in sorted((t for t in txns if t.account == CASH and t.amount < 0 and t.category in (name, f"Back {name}")),
+                    key=lambda t: t.date):
+        month = month_named(t.note, t.date) or t.date.replace(day=1)
+        while month in paid:
+            month = add_months(month, 1)
+        paid[month] = t
+    return paid
 
 
 def week_start(d: date) -> date:
