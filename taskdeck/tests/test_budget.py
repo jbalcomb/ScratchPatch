@@ -56,7 +56,8 @@ def test_snapshot_sections_accounts_and_periods(items):
     assert by["Groceries"].kind == "spending" and by["Groceries"].amount == 6000 and by["Groceries"].weekly
     assert by["Motor Fuel"].amount is None
     assert by["LinkedIn"].cancelled and not by["Car Payment"].cancelled
-    assert by["Bills funding"] == snapshot.Item("Bills funding", "transfer", "bills", "weekly", 2, 30000)
+    assert by["Bills funding"] == snapshot.Item("Bills funding", "transfer", "bills", "weekly", 2, 30000,
+                                                       source="checking")
     assert "Bills total" not in by and "Expense totals" not in by
 
 
@@ -222,6 +223,33 @@ def test_timeline_shows_bills_funding_every_wednesday(items):
     tuesday = feed(txn("2026-10-20", "checking", "GIANT EAGLE", -1000, 9000, "Groceries"))
     days = [r.date for r in timeline.build(items, tuesday).rows if r.description == "Bills funding (to Bills)"]
     assert days[0] == date(2026, 10, 21) and days.count(date(2026, 10, 21)) == 1
+
+
+def test_a_savings_line_moves_money_to_save_every_week():
+    rows = [["Bills funding", "Daily → Bills", "Weekly", "Wed", "$1,200.00", "$300.00"],
+            ["Savings", "Daily → Save", "Weekly", "Fri", "$400.00", "$100.00"],
+            ["Income", *H], ["Instacart", "Daily", "Weekly", "Wed", "$2,400.00", "$600.00"],
+            ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]]
+    items = snapshot.parse(rows)
+    assert snapshot.Item("Savings", "transfer", "savings", "weekly", 4, 10000, source="checking") in items
+    tl = timeline.build(items, OCT, end=date(2026, 10, 31))  # bank data ends Friday 10/16
+    moves = [(r.date, r.account, r.amount) for r in tl.rows if r.description.startswith("Savings")]
+    assert sorted(moves) == [(date(2026, 10, 17), "checking", -10000), (date(2026, 10, 17), "savings", 10000),
+                     (date(2026, 10, 23), "checking", -10000), (date(2026, 10, 23), "savings", 10000),
+                     (date(2026, 10, 30), "checking", -10000), (date(2026, 10, 30), "savings", 10000)]
+    assert [r.description for r in tl.rows if r.account == "savings"][:1] == ["Savings (from Daily)"]
+    # A transfer to Save typed on TimeLine while it's pending covers that week's.
+    pending = [typed("2026-10-21", "checking", "TRANSFER TO ACCT #0235", -20000, "Transfer"),
+               typed("2026-10-21", "savings", "TRANSFER FROM ACCT #2392", 20000, "Transfer")]
+    tl = timeline.build(items, data.with_cash(OCT, pending), end=date(2026, 10, 31))
+    assert [r.date for r in tl.rows if r.description == "Savings (to Save)"] == [date(2026, 10, 17), date(2026, 10, 30)]
+
+
+def test_a_top_row_without_an_account_move_is_not_a_transfer():
+    items = snapshot.parse([["Expense totals", "", "", "", "$1,156.97", "$289.24"],
+                            ["Bills total", "Bills", "", "", "$674.03", "$168.51"],
+                            ["Income", *H], ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]])
+    assert not any(i.section == "transfer" for i in items)
 
 
 def test_thisweek_leaves_transfers_out_of_income_and_expenses(items):

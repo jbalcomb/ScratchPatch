@@ -54,8 +54,10 @@ By name. A SnapShot line's name is also a **category** in the budget service's `
 exactly the same name, then `categorize` on the workstation (or upload anything). A rule can be limited to one
 account, e.g. `[bills] Monthly Maintenance Fee = BofA Fee - Bills`.
 
-SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills) and **Bills funding**:
-the weekly transfer from Daily to Bills, typed in the Weekly column. The code reads only Bills funding.
+SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills), **Bills funding** (the
+weekly transfer from Daily to Bills) and any other weekly transfer, such as **Savings** (`Daily → Save`, `Weekly`,
+`Fri`, amount in the Weekly column). A top row is a transfer when its Account cell names two accounts with an arrow
+(`→` or `->`); its Day of Period is the weekday (Wednesday when blank). The totals rows are ignored.
 
 SnapShot: an **Income** section, then an **Expense** section, each starting with a header row whose first cell is
 "Income" or "Expense". Columns used, found by their header: **Status**, **Account**, **Periodicity**,
@@ -113,7 +115,7 @@ transactions, so they're replaced too; whatever is left over is yours and stays.
 top of the bank's running balance, so the balances match the bank's screen rather than the export. A typed row
 counts like any other transaction: against its SnapShot line (its Category, or a Description that is a line's
 name) and in the weekly targets. Dated after the bank data ends, it also stands in for what would be expected that
-week: a pending Instacart deposit for the baseline, a pending transfer from Daily to Bills for Bills funding, and
+week: a pending Instacart deposit for the baseline, a pending transfer from Daily to Bills for Bills funding (Daily to Save for Savings), and
 pending spending comes off the week's target. On Projected and ThisWeek it's marked **Pending** (not Actual) until
 the bank posts it. Rows older than the window drop off.
 
@@ -122,8 +124,9 @@ the bank posts it. Rows older than the window drop off.
 * bills on their day, unless already paid (or disputed) that month; yearly lines on their date; a cash bill due
   and not paid isn't projected (it's a debt);
 * income lines on their weekday at the baseline;
-* **Bills funding** every Wednesday: a row out of Daily and a row into Bills (this week's only when no transfer from
-  Daily to Bills is in yet);
+* **Bills funding**, **Savings** and any other transfer line on its weekday: a row out of one account and a row
+  into the other (a week's only when no transfer between those accounts is in that week yet, from the bank or typed
+  as pending);
 * spending: each week's target on its Wednesday, and for the current week only what's left of it;
 * rent: its money is kept in Bills, so it's moved from Bills to Daily, withdrawn at the ATM (Daily's card) into
   Cash, then paid from Cash (unless an ATM withdrawal for it already happened that week);
