@@ -222,6 +222,7 @@ async function load() {
     + (r.status === 'pending' ? '<p class="msg">Reading… this page updates when it is done.</p>' : '')
     + (r.error ? `<p class="msg bad">${esc(r.error)}</p>` : '')
     + (r.bucket === 'retake' ? '<p class="msg bad">The total or date couldn\\'t be read: add a new photo below, or type them in.</p>' : '')
+    + twiceAlert()
     + FIELDS.map(([f, l]) => `<div class="${sus.has(f) ? 'suspect' : ''}"><label for="f_${f}">${l}${dis[f] ? ' · engines read: '
       + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + ((f === 'total' || f === 'tax') ? money(v) : v)).join(', ')) : ''}</label>
       <input id="f_${f}" value="${esc(val(f, r[f]))}" ${f === 'total' || f === 'tax' ? 'inputmode="decimal"' : ''}>${f === 'purchase_date' ? dateChoices() : ''}</div>`).join('')
@@ -268,6 +269,16 @@ async function load() {
   bind(); sum();
 }
 let usedFixes = [];
+function twiceAlert() {
+  // the total is short by exactly the price of a line read: most often the same item bought twice, read once
+  const c = (r.checks || []).find(c => c.fix && c.fix.add);
+  if (!c || r.status === 'approved') return '';
+  return '<div class="msg bad" id="twice"><b>A line may be missing:</b> the total is short by exactly the price of '
+    + c.fix.add.map(x => `“${esc(x.name)}” (${money(x.price)})`).join(' or ')
+    + '. If the photo shows it printed twice, add it again:<div class="row" style="margin-top:6px">'
+    + c.fix.add.map(x => `<button class="sumadd" data-name="${esc(x.name)}" data-price="${x.price}">Add another “${esc(x.name)}”</button>`).join('')
+    + '</div></div>';
+}
 function sumFix() {
   // the sum check found one line whose removal makes items + tax equal the total: offer to remove it
   const c = (r.checks || []).find(c => c.fix);

@@ -540,11 +540,48 @@ class Service:
         options = parsing.date_options(printed)
         orders = [o for o, d in options.items() if o and d == r["purchase_date"]]
         if len(orders) != 1:  # unreadable, written one way only, or the same date both ways (04/04/26)
-            return
-        for name in {r["merchant"], r["merchant_raw"]} - {None}:
-            self.store.x("UPDATE stores SET date_order = ? WHERE norm_name = ? AND date_order IS NOT ?",
-                         orders[0], norm_store(name), orders[0])
-        log.info("store %s prints dates %s (%r on receipt %s)", r["merchant"], parsing.DATE_ORDERS[orders[0]], printed, r["id"])
+            return None
+        # every spelling of the store learns it: the model reads "MEIJER", "MEIJER #262", ... as separate rows
+        names = {norm_store(n) for n in (r["merchant"], r["merchant_raw"]) if n}
+        names |= {x["norm_name"] for x in self.store.q("SELECT norm_name FROM stores WHERE name = ?", r["merchant"])}
+        changed = [x["norm_name"] for x in self.store.q("SELECT norm_name, date_order FROM stores")
+                   if x["norm_name"] in names and x["date_order"] != orders[0]]
+        for name in changed:
+            self.store.x("UPDATE stores SET date_order = ? WHERE norm_name = ?", orders[0], name)
+        if changed:
+            log.info("store %s prints dates %s (%r on receipt %s)", r["merchant"], parsing.DATE_ORDERS[orders[0]],
+                     printed, r["id"])
+            self._date_waiting(r["merchant"])
+        return orders[0]
+
+    def _date_waiting(self, merchant):
+        """Receipts from a store waiting in review because their date read two ways: now that the store's order is
+        known, their date is filled in and their checks run again."""
+        known = self.known_stores()
+        for w in self.store.q("SELECT * FROM receipts WHERE status = 'parsed' AND purchase_date IS NULL AND merchant = ?",
+                              merchant):
+            run = self._primary_run(w)
+            parsed = loads(run["parsed_json"], {}) if run else {}
+            if not isinstance(parsed, dict):
+                continue
+            d = parsing.to_date(parsed.get("date_printed") or parsed.get("date"), checks.store_date_order(parsed, known)
+                                or known.get(norm_store(merchant)))
+            if d:
+                self.store.x("UPDATE receipts SET purchase_date = ? WHERE id = ?", d, w["id"])
+                self._recheck(w["id"])
+                log.info("receipt %s: date %s, now that %s's date order is known", w["id"], d, merchant)
+
+    def learn_date_orders(self):
+        """Background work: stores with no date order learn it from receipts already approved (by hand or by
+        themselves), as an approval would have. -> how many stores learned."""
+        rows = self.store.q("SELECT r.* FROM receipts r WHERE r.status = 'approved' AND r.merchant IS NOT NULL AND "
+                            "EXISTS (SELECT 1 FROM stores s WHERE s.name = r.merchant AND s.date_order IS NULL) "
+                            "ORDER BY r.id DESC")
+        learned = set()
+        for r in rows:
+            if r["merchant"] not in learned and self._learn_date_order(r):
+                learned.add(r["merchant"])
+        return len(learned)
 
     def counts(self):
         c = self.store.one(
@@ -724,7 +761,8 @@ class Service:
             for name, fn in (("library", self.sync_library), ("albums", self.poll_albums),
                              ("receipts", self.parse_pending), ("products", self.parse_pending_products),
                              ("item suggestions", self.suggest_items), ("notes", self.read_notes),
-                             ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors)):
+                             ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors),
+                             ("date orders", self.learn_date_orders)):
                 try:
                     done[name] = fn()
                 except Exception as e:  # noqa: BLE001 - keep the worker alive; log and go on

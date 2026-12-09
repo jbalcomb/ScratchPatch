@@ -158,6 +158,8 @@ Reply with JSON only, in this shape:
 {"store": "store name as printed", "location": "city, state as printed, or null", "date_printed": "the date exactly as printed on the receipt", "items": [{"name": "line text", "quantity": 1, "price": 3.49}],
  "subtotal": 0.00, "tax": 0.00, "total": 0.00, "savings": 0.00}
 
+- Every printed line is its own item, even when its text and price are exactly the same as another line's (the
+  same thing bought twice): list it each time it is printed. Never merge or skip a repeated line.
 - price is the amount printed for that line (the line total, not the unit price).
 - Discounts, coupons and savings printed as their own lines are items with a negative price.
 - Summary lines are not items: subtotal, tax, total, total savings or "you saved", balance due.

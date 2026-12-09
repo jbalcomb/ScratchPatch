@@ -938,3 +938,54 @@ def test_approve_never_waits_on_the_model_and_each_line_is_asked_once(tmp_path, 
 def test_the_review_page_says_it_is_working(api):
     page = api("GET", "/review/1")[1].decode()
     assert "busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…')" in page
+
+
+def test_a_line_printed_twice_is_said_plainly_everywhere(api, model):
+    import parsing
+    assert "Never merge or skip a repeated line" in parsing.PROMPT
+    model.receipt = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    s = next(c for c in api("GET", "/api/receipts/1")[1]["checks"] if c["name"] == "sum")
+    # the detail is what TaskDeck's result and the review page show
+    assert s["detail"] == ("items + tax = 7.19, total = 8.48; short by exactly the price of BANANAS (1.29): "
+                           "printed twice, read once?")
+    page = api("GET", "/review/1")[1].decode()
+    assert "function twiceAlert()" in page and "A line may be missing:" in page
+
+
+def test_every_spelling_of_a_store_learns_its_date_order(api, model):
+    svc = api.svc
+    # Two spellings already known as Walmart (approved before; neither knows its date order)
+    svc.store.x("INSERT INTO stores (norm_name, name) VALUES ('walmart', 'Walmart'), ('walmartsupercenter', 'Walmart')")
+    model.receipt = dict(RECEIPT, store="WAL-MART #1234", date_printed="10/04/26")
+    svc.create_receipt([("r.png", png(1))])
+    svc.parse_pending()
+    svc.edit(1, {"merchant": "Walmart", "purchase_date": "2026-10-04", "approve": True})
+    assert {k: v for k, v in svc.known_stores().items() if k.startswith("wal")} == {
+        "walmart": "mdy", "walmartsupercenter": "mdy", "walmart1234": "mdy"}
+    model.receipt = dict(RECEIPT, store="Walmart Supercenter", date_printed="10/05/26")  # another spelling
+    svc.create_receipt([("s.png", png(2))])
+    svc.parse_pending()
+    assert svc.receipt(2)["purchase_date"] == "2026-10-05"
+
+
+def test_receipts_approved_before_teach_their_store_and_waiting_ones_get_their_date(api, model):
+    svc = api.svc
+    model.receipt = dict(RECEIPT, store="Meijer", date_printed="10/25/26")  # reads one way only: month first
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    model.receipt = dict(RECEIPT, store="Meijer", date_printed="10/04/26")  # two ways: waits for review
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    svc.store.x("INSERT INTO stores (norm_name, name) VALUES ('meijer', 'Meijer')")  # as if approved before
+    svc.store.x("UPDATE receipts SET status = 'approved', merchant = 'Meijer' WHERE id = 1")
+    svc.store.x("UPDATE receipts SET merchant = 'Meijer' WHERE id = 2")
+    assert svc.receipt(2)["purchase_date"] is None
+    done = svc.work_once()
+    assert done["date orders"] == 1
+    assert svc.known_stores()["meijer"] == "mdy"
+    r = svc.receipt(2)
+    assert r["purchase_date"] == "2026-10-04"
+    assert next(c for c in r["checks"] if c["name"] == "date")["ok"]
+    assert svc.work_once()["date orders"] == 0  # nothing left to learn
