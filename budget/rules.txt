@@ -93,6 +93,8 @@ ADVANCE AUTO = Car
 # The phone itself (bought 11/30/2026), not the monthly bill
 CELLULAR SALES = Cell Phone Device
 AMAZON PRIME = Amazon Prime
+# Crunchyroll's yearly charge (through Amazon) is "AMAZON DIGITAL" on Bills; on Daily it stays Shopping
+[bills] AMAZON DIGITAL = Crunchy Roll
 AMAZON = Shopping
 CVS = Pharmacy
 WALGREENS = Pharmacy

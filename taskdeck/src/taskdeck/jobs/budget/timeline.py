@@ -84,33 +84,38 @@ def _paid_in(txns: list[Txn], item: Item, first: date, last: date) -> bool:
     return any(t.category == item.name and first <= t.date <= last for t in txns)
 
 
-def _bills_funding(item: Item, feed: Feed, through: date, end: date, events: list[Row]) -> None:
-    """The weekly transfer from Daily to Bills, every Wednesday: a row out of Daily and a row into Bills. A
-    week's is left out when a transfer from Daily to Bills is already in that week (from the bank, or typed on
-    TimeLine while it's pending); this week's, when it isn't, is expected the day after the bank data ends."""
+def _transfer(item: Item, feed: Feed, through: date, end: date, events: list[Row]) -> None:
+    """A weekly transfer on SnapShot (Bills funding: Daily to Bills; a savings line: Daily to Save), on its weekday:
+    a row out of one account and a row into the other. A week's is left out when a transfer between those two
+    accounts is already in that week (from the bank, or typed on TimeLine while it's pending); this week's, when
+    it isn't, is expected the day after the bank data ends."""
+    source, dest = item.source or "checking", item.account
     sent = {(t.date, -t.amount) for t in feed.txns
-            if t.account == "checking" and t.category == TRANSFER and t.amount < 0}
+            if t.account == source and t.category == TRANSFER and t.amount < 0}
     done = {week_start(t.date) for t in feed.txns
-            if t.account == "bills" and t.category == TRANSFER and t.amount > 0 and (t.date, t.amount) in sent}
+            if t.account == dest and t.category == TRANSFER and t.amount > 0 and (t.date, t.amount) in sent}
     week = week_start(through)
-    day = week + timedelta(days=7)
-    days = [] if week in done or through + timedelta(days=1) >= day else [through + timedelta(days=1)]
+    day, days = week + timedelta(days=(item.day - week.weekday()) % 7), []  # this week's
+    if day <= through:  # its day is in the bank data already: expected the day after, unless it's done
+        if week not in done and through + timedelta(days=1) < week + timedelta(days=7):
+            days.append(through + timedelta(days=1))
+        day += timedelta(days=7)
     while day <= end:
-        if day not in done:
+        if week_start(day) not in done:
             days.append(day)
         day += timedelta(days=7)
     for day in days:
         if day <= end:
-            events.append(Row(day, "checking", "Bills funding (to Bills)", TRANSFER, -item.amount, {}))
-            events.append(Row(day, "bills", "Bills funding (from Daily)", TRANSFER, item.amount, {}))
+            events.append(Row(day, source, f"{item.name} (to {ACCOUNT_LABELS[dest]})", TRANSFER, -item.amount, {}))
+            events.append(Row(day, dest, f"{item.name} (from {ACCOUNT_LABELS[source]})", TRANSFER, item.amount, {}))
 
 
-def _cash_in_first(events: list[Row]) -> None:
-    """Within a day, the actual Cash rows in their own places, money in first: Cash has no bank balance to
-    follow, so cash withdrawn that day is there before it's spent."""
+def _money_in_first(events: list[Row]) -> None:
+    """Within a day, the actual rows that follow no bank balance (Cash, and pending rows typed on TimeLine) in
+    their own places, money in first: cash withdrawn, or a deposit still pending, is there before it's spent."""
     slots: dict[date, list[int]] = {}
     for i, r in enumerate(events):
-        if r.kind == ACTUAL and r.account == CASH:
+        if r.kind == ACTUAL and (r.account == CASH or r.pending):
             slots.setdefault(r.date, []).append(i)
     for places in slots.values():
         for i, r in zip(places, sorted((events[i] for i in places), key=lambda r: -r.amount)):
@@ -158,7 +163,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
 
     for item in items:
         if item.section == "transfer" and not item.cancelled:
-            _bills_funding(item, feed, through, end, events)
+            _transfer(item, feed, through, end, events)
             continue
         if item.cancelled or not item.amount:
             if not item.cancelled and item.section == "expense" and item.kind == "spending":
@@ -218,7 +223,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
 
     # Same day: actual before projected, money in before money out (the bank's own order kept for actual rows).
     events.sort(key=lambda r: (r.date, r.kind != ACTUAL, 0 if r.kind == ACTUAL else -r.amount))
-    _cash_in_first(events)
+    _money_in_first(events)
     # A pending row (typed on TimeLine) isn't in the bank's running balance yet: carry it on top of it, so the
     # balances match the bank's screen.
     pending = dict.fromkeys(BANK_ACCOUNTS, 0)

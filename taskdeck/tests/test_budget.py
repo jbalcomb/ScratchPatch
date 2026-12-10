@@ -7,7 +7,7 @@ import pytest
 
 from taskdeck.core import StepError
 from taskdeck.jobs import budget
-from taskdeck.jobs.budget import cashbook, data, exceptions, ledger, reconcile, snapshot, thisweek, timeline
+from taskdeck.jobs.budget import cashbook, data, exceptions, ledger, reconcile, savings, snapshot, thisweek, timeline
 
 H = ["Account", "Periodicity", "Day of Period", "Monthly", "Weekly", "Annually", "Rounded"]
 # The budget sheet's SnapShot tab as the Sheets API returns it: a totals row, Income section, Expense section.
@@ -56,7 +56,8 @@ def test_snapshot_sections_accounts_and_periods(items):
     assert by["Groceries"].kind == "spending" and by["Groceries"].amount == 6000 and by["Groceries"].weekly
     assert by["Motor Fuel"].amount is None
     assert by["LinkedIn"].cancelled and not by["Car Payment"].cancelled
-    assert by["Bills funding"] == snapshot.Item("Bills funding", "transfer", "bills", "weekly", 2, 30000)
+    assert by["Bills funding"] == snapshot.Item("Bills funding", "transfer", "bills", "weekly", 2, 30000,
+                                                       source="checking")
     assert "Bills total" not in by and "Expense totals" not in by
 
 
@@ -224,6 +225,33 @@ def test_timeline_shows_bills_funding_every_wednesday(items):
     assert days[0] == date(2026, 10, 21) and days.count(date(2026, 10, 21)) == 1
 
 
+def test_a_savings_line_moves_money_to_save_every_week():
+    rows = [["Bills funding", "Daily → Bills", "Weekly", "Wed", "$1,200.00", "$300.00"],
+            ["Savings", "Daily → Save", "Weekly", "Fri", "$400.00", "$100.00"],
+            ["Income", *H], ["Instacart", "Daily", "Weekly", "Wed", "$2,400.00", "$600.00"],
+            ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]]
+    items = snapshot.parse(rows)
+    assert snapshot.Item("Savings", "transfer", "savings", "weekly", 4, 10000, source="checking") in items
+    tl = timeline.build(items, OCT, end=date(2026, 10, 31))  # bank data ends Friday 10/16
+    moves = [(r.date, r.account, r.amount) for r in tl.rows if r.description.startswith("Savings")]
+    assert sorted(moves) == [(date(2026, 10, 17), "checking", -10000), (date(2026, 10, 17), "savings", 10000),
+                     (date(2026, 10, 23), "checking", -10000), (date(2026, 10, 23), "savings", 10000),
+                     (date(2026, 10, 30), "checking", -10000), (date(2026, 10, 30), "savings", 10000)]
+    assert [r.description for r in tl.rows if r.account == "savings"][:1] == ["Savings (from Daily)"]
+    # A transfer to Save typed on TimeLine while it's pending covers that week's.
+    pending = [typed("2026-10-21", "checking", "TRANSFER TO ACCT #0235", -20000, "Transfer"),
+               typed("2026-10-21", "savings", "TRANSFER FROM ACCT #2392", 20000, "Transfer")]
+    tl = timeline.build(items, data.with_cash(OCT, pending), end=date(2026, 10, 31))
+    assert [r.date for r in tl.rows if r.description == "Savings (to Save)"] == [date(2026, 10, 17), date(2026, 10, 30)]
+
+
+def test_a_top_row_without_an_account_move_is_not_a_transfer():
+    items = snapshot.parse([["Expense totals", "", "", "", "$1,156.97", "$289.24"],
+                            ["Bills total", "Bills", "", "", "$674.03", "$168.51"],
+                            ["Income", *H], ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]])
+    assert not any(i.section == "transfer" for i in items)
+
+
 def test_thisweek_leaves_transfers_out_of_income_and_expenses(items):
     tw = thisweek.build(items, OCT, date(2026, 10, 20))
     assert tw.weeks[0].income == 50000 and tw.weeks[0].expenses == 6000  # the $300 to Bills moves balances only
@@ -334,11 +362,12 @@ def test_one_run_updates_every_tab(monkeypatch, items):
     monkeypatch.setattr(budget.sheets, "read_exceptions", lambda settings: EXCEPTIONS)
     monkeypatch.setattr(budget.sheets, "read_cash", lambda settings: cashbook.parse(CASH_TAB))
     monkeypatch.setattr(budget.sheets, "read_timeline", lambda settings, names: [])
+    monkeypatch.setattr(budget.sheets, "read_savings", lambda settings: savings.Plan())
     monkeypatch.setattr(budget.data, "fetch", lambda url, since: OCT)
     report = budget.PLUGIN.run({}, settings={"budget_url": "https://x.ts.net"})
     assert report.ok, report.error
     tabs = report.result.payload["tabs"]
-    assert list(tabs) == ["timeline_tab", "projected_tab", "thisweek_tab", "reconcile_tab"]
+    assert list(tabs) == ["timeline_tab", "projected_tab", "thisweek_tab", "reconcile_tab", "savings_tab"]
     rec = tabs["reconcile_tab"]
     assert rec[0] == ["Month", "Section", "Item", "Status", "Date", "Amount", "Budget"]
     assert [m for m in dict.fromkeys(r[0] for r in rec[1:])] == ["2026-10", "2026-09", "2026-08", "2026-07"]
@@ -346,9 +375,12 @@ def test_one_run_updates_every_tab(monkeypatch, items):
 
     written = []
     monkeypatch.setattr(budget.sheets, "write_tab", lambda settings, tab, note, rows: written.append((tab, note)) or tab)
+    monkeypatch.setattr(budget.sheets, "write_columns",
+                        lambda settings, tab, columns, note, rows: written.append((tab, columns)) or tab)
     assert budget.PLUGIN.try_commit(report.result.payload, budget.PLUGIN.resolve_settings({}))[0]
     assert [(tab, note is not None) for tab, note in written] == [
-        ("TimeLine", False), ("Projected", False), ("ThisWeek", True), ("Reconcile (auto)", True)]
+        ("TimeLine", False), ("Projected", False), ("ThisWeek", True), ("Reconcile (auto)", True), ("Savings", True)]
+    assert written[-1][1] == "A:J"  # the typed columns are left alone
 
 
 def test_candidates_turn_what_was_typed_into_the_serve_address(monkeypatch):
@@ -710,3 +742,60 @@ def test_pending_rows_typed_after_the_bank_data_replace_what_was_expected(items)
     kinds = {r[2]: r[-1] for r in timeline.as_rows(tl)[1:]}
     assert kinds["ACH CREDIT STRIPE Instacart"] == "Pending" and kinds["MEIJER"] == "Actual"
     assert kinds["Groceries (rest of week)"] == "Expected"
+
+
+SAVINGS_HAND = [["Stretch goal", "$200.00"], ["Started", "12/2/2026"], [],
+                ["Date", "Amount", "Used for", "Note"],
+                ["12/7/2026", "$450.00", "Back rent", "November's"],
+                ["12/20/2026", "$50.00", "Back rent", "not taken out yet"]]
+
+
+def test_savings_counts_deposits_less_borrowing_and_leaves_qualified_uses_out():
+    plan = savings.parse(SAVINGS_HAND)
+    assert plan.stretch == 20000 and plan.started == date(2026, 12, 2) and len(plan.uses) == 2
+    items = snapshot.parse([["Savings", "Daily → Save", "Weekly", "Wed", "$400.00", "$100.00"],
+                            ["Income", *H], ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]])
+    f = feed(txn("2026-11-25", "savings", "From CHK", 50000, 50000, "Transfer"),   # before Started: not counted
+             txn("2026-12-02", "savings", "From CHK", 10000, 60000, "Transfer"),
+             txn("2026-12-06", "savings", "To CHK", -45000, 15000, "Transfer"),     # back rent: qualified
+             txn("2026-12-07", "savings", "To CHK", -10000, 5000, "Transfer"),      # borrowed
+             txn("2026-12-09", "savings", "From CHK", 30000, 35000, "Transfer"),
+             txn("2026-12-10", "savings", "Monthly Maintenance Fee", -500, 34500, "BofA Fee - Save"))
+    s = savings.build(items, f, plan, date(2026, 12, 10))
+    assert [(w.start, w.deposited, w.borrowed, w.qualified, w.total, w.goal) for w in s.weeks] == [
+        (date(2026, 12, 2), 10000, 10000, 45000, 0, 10000),
+        (date(2026, 12, 9), 30000, 500, 0, 29500, 20000)]
+    assert [u.amount for u in s.unmatched] == [5000]
+    assert savings.summary(s) == ("Saved $295.00 since 12/2. Goal $100.00 a week: $95.00 ahead. "
+                                  "Stretch $200.00 a week: $105.00 behind.")
+    rows = savings.as_rows(s)
+    assert rows[2][:4] == ["Week of", "Saved", "Goal", "Ahead / behind"]
+    assert rows[3][:4] == ["12/9/2026", 295.0, 200.0, 95.0]
+    assert ["12/20/2026", 50.0, "Back rent", "not in Save yet"] in rows
+
+
+def test_savings_without_a_goal_line_says_so():
+    items = snapshot.parse([["Income", *H], ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]])
+    s = savings.build(items, feed(txn("2026-12-09", "savings", "From CHK", 10000, 10000, "Transfer")),
+                      savings.Plan(), date(2026, 12, 10))
+    assert s.weekly == 0 and s.weeks[-1].total == 10000
+    assert "No transfer line into Save" in savings.as_text(s)
+
+
+def test_a_cash_tab_amount_changed_after_a_write_leaves_no_old_row_behind():
+    cash = [cash_entry("2026-12-09", "Found money", 4700)]
+    previous = [typed("2026-12-09", "cash", "Found money", 6800),   # written from the Cash tab before the change
+                typed("2026-12-09", "cash", "Bus fare", -300)]      # typed on TimeLine: kept
+    kept = ledger.merge([], cash, previous, date(2026, 9, 1))
+    assert [(t.description, t.amount) for t in kept] == [("Found money", 4700), ("Bus fare", -300)]
+
+
+def test_pending_money_in_comes_first_within_a_day(items):
+    bank = feed(txn("2026-12-08", "checking", "MEIJER", -2160, 18370, "Groceries"))
+    pending = [typed("2026-12-09", "checking", "TRANSFER TO ACCT #2389", -30000, "Transfer"),
+               typed("2026-12-09", "bills", "TRANSFER FROM ACCT #2392", 30000, "Transfer"),
+               typed("2026-12-09", "checking", "ACH CREDIT STRIPE Instacart", 85395, "Instacart")]
+    tl = timeline.build(items, data.with_cash(bank, pending), end=date(2026, 12, 10))
+    day = [r for r in tl.rows if r.date == date(2026, 12, 9) and r.kind == timeline.ACTUAL]
+    assert day[0].description == "ACH CREDIT STRIPE Instacart"
+    assert min(r.balances["checking"] for r in day) >= 0

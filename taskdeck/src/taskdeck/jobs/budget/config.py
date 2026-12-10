@@ -25,6 +25,9 @@ SETTINGS = (
                help="Every month against SnapShot, with a Month column to filter by. Written by the job alone."),
     Field.text("cash_tab", "Cash tab", default="Cash",
                help="Cash in and out that the bank can't see: Date, Description, Amount, Line, Note. Optional."),
+    Field.text("savings_tab", "Savings tab", default="Savings",
+               help="Saved against the weekly goal (SnapShot's transfer line into Save). The job writes columns A-J; "
+                    "you type the stretch goal, the start and the qualified uses in columns L-O."),
     Field.text("service_account_json", "Google service account key (JSON)", secret=True, importable=True, required=True,
                credential="google_service_account",
                help="The same key as Daily Log works: import the same .json. Share the budget sheet with the key's "

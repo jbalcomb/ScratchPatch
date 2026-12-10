@@ -32,7 +32,8 @@ from its account into it, an ATM deposit moves it back, and the **Cash** tab rec
 The Cash side is dated the day it was made, from the date in the bank's description ("ATM 11/04"), while the
 bank side keeps its posting date so it stays in step with the bank's running balance. (No date there, or one
 after the posting date or more than 10 days before it: the posting date.) Within a day, cash comes in before
-it goes out, so cash withdrawn and spent the same day never shows as negative.
+it goes out, so cash withdrawn and spent the same day never shows as negative. Pending rows typed on TimeLine
+are ordered the same way (a pending deposit before the transfers it pays for).
 Rent's money is kept in **Bills** and its cash comes out of **Daily** (its ATM card): on each rent day the
 projection moves it from Bills to Daily and withdraws it, unless an ATM withdrawal for it (at least the rent)
 already happened in the week before.
@@ -54,8 +55,10 @@ By name. A SnapShot line's name is also a **category** in the budget service's `
 exactly the same name, then `categorize` on the workstation (or upload anything). A rule can be limited to one
 account, e.g. `[bills] Monthly Maintenance Fee = BofA Fee - Bills`.
 
-SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills) and **Bills funding**:
-the weekly transfer from Daily to Bills, typed in the Weekly column. The code reads only Bills funding.
+SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills), **Bills funding** (the
+weekly transfer from Daily to Bills) and any other weekly transfer, such as **Savings** (`Daily → Save`, `Weekly`,
+`Fri`, amount in the Weekly column). A top row is a transfer when its Account cell names two accounts with an arrow
+(`→` or `->`); its Day of Period is the weekday (Wednesday when blank). The totals rows are ignored.
 
 SnapShot: an **Income** section, then an **Expense** section, each starting with a header row whose first cell is
 "Income" or "Expense". Columns used, found by their header: **Status**, **Account**, **Periodicity**,
@@ -109,11 +112,13 @@ from three places, and the more official one replaces the other:
 
 A row is replaced when a more official one is in the same account for the same amount, dated the same day or
 later (a purchase posts a day or two after it's made). The rows the job wrote last time match their own bank
-transactions, so they're replaced too; whatever is left over is yours and stays. A typed row's balance carries on
+transactions, so they're replaced too; whatever is left over is yours and stays. A Cash row on TimeLine with the
+same date and description as a Cash tab entry but another amount is that entry from before its amount was
+changed, so it's dropped too. A typed row's balance carries on
 top of the bank's running balance, so the balances match the bank's screen rather than the export. A typed row
 counts like any other transaction: against its SnapShot line (its Category, or a Description that is a line's
 name) and in the weekly targets. Dated after the bank data ends, it also stands in for what would be expected that
-week: a pending Instacart deposit for the baseline, a pending transfer from Daily to Bills for Bills funding, and
+week: a pending Instacart deposit for the baseline, a pending transfer from Daily to Bills for Bills funding (Daily to Save for Savings), and
 pending spending comes off the week's target. On Projected and ThisWeek it's marked **Pending** (not Actual) until
 the bank posts it. Rows older than the window drop off.
 
@@ -122,8 +127,9 @@ the bank posts it. Rows older than the window drop off.
 * bills on their day, unless already paid (or disputed) that month; yearly lines on their date; a cash bill due
   and not paid isn't projected (it's a debt);
 * income lines on their weekday at the baseline;
-* **Bills funding** every Wednesday: a row out of Daily and a row into Bills (this week's only when no transfer from
-  Daily to Bills is in yet);
+* **Bills funding**, **Savings** and any other transfer line on its weekday: a row out of one account and a row
+  into the other (a week's only when no transfer between those accounts is in that week yet, from the bank or typed
+  as pending);
 * spending: each week's target on its Wednesday, and for the current week only what's left of it;
 * rent: its money is kept in Bills, so it's moved from Bills to Daily, withdrawn at the ATM (Daily's card) into
   Cash, then paid from Cash (unless an ATM withdrawal for it already happened that week);
@@ -158,6 +164,27 @@ dropped right on a row is that account's.
 Run the job after the Wednesday-morning update (exports uploaded with **Upload bank exports**). This budget week, Wednesday to Tuesday: each income,
 expense and transfer with every account's balance (actual where the bank has it, expected otherwise), then the
 three weeks after: income, expenses and the balances at the end of each week. It is a slice of the same projection as Projected.
+
+## Savings
+
+What has been saved toward the weekly goal, week by week. The goal is SnapShot's transfer line into Save
+(Savings, `Daily → Save`). Columns A to J are written by the job; the rest of the tab is yours:
+
+| L | M | N | O |
+|---|---|---|---|
+| Stretch goal | $200.00 | | |
+| Started | 11/25/2026 | | |
+| Date | Amount | Used for | Note |
+| 12/16/2026 | $450.00 | Back rent | November's |
+
+* **Money into Save** counts as saved. **Money out of Save** counts against it (borrowed: owed back), unless it's
+  listed under Date/Amount as a **qualified use** (back rent catch-up; the new cell phone on 11/30). A listed use is matched to a withdrawal
+  from Save of the same amount within a week of its date; one with no withdrawal yet shows as "not in Save yet".
+* **Started** is the first budget week counted (blank: the earliest week with Save data). **Stretch goal** is
+  optional.
+* Each week (newest first): Saved (since Started), Goal (the weekly goal times the weeks), Ahead / behind,
+  Deposited, Borrowed, Qualified uses, Saved that week, then the stretch goal's columns.
+* Pending transfers typed on TimeLine count, like everywhere else.
 
 ## One-time setup
 
