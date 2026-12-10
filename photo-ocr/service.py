@@ -748,6 +748,18 @@ class Service:
                      primary["engine"], json.dumps(a["checks"]), json.dumps(a["confidence"]),
                      json.dumps(a["disagreements"]), now() if auto else None, pid)
 
+    def set_main_photo(self, pid, image_id):
+        """The photo that shows the product in the gallery and on the phone: it goes first, the others keep their
+        order (and stay: Read again reads them all)."""
+        self.product(pid)
+        ids = [i["id"] for i in self.store.q("SELECT id FROM images WHERE product_id = ? ORDER BY position, id", pid)]
+        if image_id not in ids:
+            raise ValueError(f"photo {image_id} isn't one of product {pid}'s")
+        with self.store.tx():
+            for n, i in enumerate([image_id] + [i for i in ids if i != image_id], 1):
+                self.store.x("UPDATE images SET position = ? WHERE id = ?", n, i)
+        return self.product(pid)
+
     def add_product_photos(self, pid, photos, via="capture"):
         """More photos of a product (its tag, its back): added after the others, and the product read again."""
         self.product(pid)
@@ -782,7 +794,9 @@ class Service:
         rows = self.store.q("SELECT * FROM products ORDER BY name COLLATE NOCASE")
         if status:
             rows = [p for p in rows if p["status"] == status]
-        if q:
+        if q and upc.clean(q):  # a barcode number: the product with that UPC / EAN
+            rows = [p for p in rows if p["upc"] and upc.gtin(p["upc"]) == upc.gtin(upc.clean(q))]
+        elif q:
             words = q.lower().split()
             rows = [p for p in rows if all(w in catalog.product_label(p).lower() for w in words)]
         return [catalog.product_summary(self.store, p) for p in rows]

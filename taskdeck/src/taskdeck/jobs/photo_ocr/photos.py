@@ -183,10 +183,11 @@ def read_product_photos(ctx):
 
 @step(Stage.EXECUTE, name="send product photos")
 def send_products(ctx):
-    """One product per group. A product the service refuses is reported; the others still go."""
+    """One product per group. A product the service refuses, or already has, is reported; the others still go.
+    Photos from TaskDeck's camera are deleted once their product is sent."""
     ctx["sent_all"], ctx["send_errors"] = [], []
     dupes = api.already_sent(ctx.settings, [p for parts in ctx["parts_by_group"] for p in parts])
-    for parts in ctx["parts_by_group"]:
+    for group, parts in zip(ctx["groups"], ctx["parts_by_group"]):
         ctx.check_cancelled()
         mine = {name: dupes[name] for _, name, _ in parts if name in dupes}
         if mine:  # asked first: nothing of a product already sent is uploaded again
@@ -196,6 +197,7 @@ def send_products(ctx):
         try:
             ctx["sent_all"].append(api.call(ctx.settings, "POST", "/api/products", files=parts, timeout=UPLOAD_TIMEOUT))
             ctx["send_errors"].append(None)
+            _delete_camera_photos(group)
         except StepError as exc:
             ctx["sent_all"].append(None)
             ctx["send_errors"].append(str(exc))
@@ -287,9 +289,10 @@ class ProductPhoto(api.PhotoOcrJob):
     icon = "ADD_A_PHOTO_OUTLINED"
     tags = ("product", "photo", "catalog", "gallery", "groceries", "receipts", "immich")
     fields = (Field.files("photos", "Product photos", required=True, extensions=api.PHOTO_EXTENSIONS, preview=True,
-                          grouped="product",
-                          help="Add… several photos, then 1 product (front and label of one product) or N products "
-                               "(each photo its own product). Products are separated by a blank line."),)
+                          grouped="product", camera="page",
+                          help="Take photos with TaskDeck's camera (they never reach the gallery or Google Photos; "
+                               "each time is one product, main photo first), or Add… photos you took, then 1 product "
+                               "(front, label, tag of one product) or N products (each photo its own product)."),)
     uses_immich = True
     run_label = "Send products"
 

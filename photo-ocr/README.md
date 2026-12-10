@@ -189,6 +189,8 @@ and the latest ones with links; JSON at `/api/errors`. The log is `reading_revie
 - **Add a photo** on a product page: its tag, its label, its back; the product is read again with every photo.
   The product prompt reads packaging, labels and tags, and says the product's kind: packaged goods need a size
   with an amount and unit, clothing takes the size on the tag (L, 34W 32L), anything else may have none.
+- **Main photo**: *Make main photo* on a product page picks the one the gallery and TaskDeck's *Find product*
+  show; the tag and label photos stay with it (every *Read again* reads them all).
 - **UPC / EAN**: decoded from the barcode in a photo (zbar, in the Docker image), else the digits the model read
   under it, and kept only when the check digit is right. A second product with the same barcode goes to review
   as probably the same product (merge it on its page). Later: matching receipt lines that print UPCs.

@@ -439,7 +439,7 @@ let t;
 async function load() {
   const r = await api('/api/products?q=' + encodeURIComponent($('#q').value));
   $('#grid').innerHTML = r.products.map(p => `<a href="/products/${p.id}" style="color:inherit;text-decoration:none">
-    ${p.image_url ? `<img src="${p.image_url}?w=400" alt="" loading="lazy" decoding="async">` : '<img alt="">'}
+    ${p.image_url ? `<img src="${p.image_url}?w=400&t=${p.image_turn || 0}" alt="" loading="lazy" decoding="async">` : '<img alt="">'}
     <b>${esc(p.name || (p.status === 'pending' ? 'Reading…' : 'Unnamed'))}</b>${p.status === 'review' ? ' <span class="tag review">check</span>' : ''}<br><span class="muted">${esc([p.brand, p.size].filter(Boolean).join(' · '))}
     ${p.purchases ? `<br>${p.purchases}× · ${money(p.last_price)} at ${esc(p.last_store || '?')}` : ''}</span></a>`).join('') || '<p class="muted">No products yet.</p>';
 }
@@ -481,8 +481,13 @@ async function load() {
       `<option value="${k}" ${(p.kind || 'packaged') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
   $('#checks').innerHTML = (p.checks || []).map(c => `<li class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')
     || '<li class="muted">Named by hand, not read from a photo.</li>';
-  $('#photos').innerHTML = p.images.map(i => turnablePhoto(i)).join('');
+  $('#photos').innerHTML = p.images.map((i, n) => turnablePhoto(i) + (n
+    ? `<div class="row" style="margin:-6px 0 12px"><button class="main" data-img="${i.id}" title="Show the product by this photo in the gallery and on the phone">Make main photo</button></div>`
+    : (p.images.length > 1 ? '<p class="muted" style="margin:-6px 0 12px">Main photo: shown in the gallery and on the phone</p>' : ''))).join('');
   bindTurns(load);
+  document.querySelectorAll('.main[data-img]').forEach(b => b.onclick = async () => {
+    try { await api(`/api/products/${id}/main`, {json: {image_id: Number(b.dataset.img)}}); await load(); say('Main photo set.'); }
+    catch (e) { say(e.message, true); } });
   $('#aliases').innerHTML = p.aliases.map(a => `<li>${esc(a)}</li>`).join('') || '<li class="muted">none yet</li>';
   $('#hist').innerHTML = p.history.map(h => `<tr><td><a href="/review/${h.receipt_id}">${esc(h.date)}</a></td><td>${esc(h.merchant || '')}${h.location ? ' · ' + esc(h.location) : ''}</td>
     <td class="num">${money(h.line_total)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No purchases yet.</td></tr>';

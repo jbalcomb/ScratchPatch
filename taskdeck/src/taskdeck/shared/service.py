@@ -73,6 +73,22 @@ class Service:
             raise StepError(f"{self.base_url(settings)} didn't answer like the {self.name}. Check the service URL.")
         return data
 
+    def fetch(self, settings: dict[str, Any], path: str, *, params: dict[str, Any] | None = None,
+              timeout: float = 30) -> bytes:
+        """A file the service serves (a photo, a page): its bytes. An error status or a network failure becomes a
+        StepError, worded as for ``call``."""
+        url = self.base_url(settings) + path
+        if params:
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        try:
+            resp = http.send("GET", url, timeout=timeout)
+        except http.HttpError as exc:
+            raise StepError(self._error(exc, url)) from None
+        if resp.status >= 400:
+            exc = http.HttpError(f"HTTP {resp.status}", resp.status, resp.body.decode("utf-8", errors="replace"))
+            raise StepError(self._error(exc, url))
+        return resp.body
+
     def url_problems(self, settings: dict[str, Any], phone_itself: bool = True) -> list[Problem]:
         """The address as entered: missing, without http(s)://, or (``phone_itself``) pointing at the phone."""
         url = self.base_url(settings)

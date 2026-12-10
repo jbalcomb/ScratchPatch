@@ -1122,3 +1122,25 @@ def test_a_real_barcode_decodes(tmp_path):
     from pathlib import Path
     assert upc.decode([Path(path)]) == "036000291452"
     assert upc.decode([tmp_path / "missing.jpg"]) is None
+
+
+def test_the_main_photo_shows_the_product(api, model):
+    svc = api.svc
+    pid = svc.create_product([("label.jpg", jpeg_photo(shade=60)), ("front.jpg", jpeg_photo(shade=120)),
+                              ("tag.jpg", jpeg_photo(shade=180))])
+    first, front, tag = [i["id"] for i in svc.product(pid)["images"]]
+    assert svc.products()[0]["image_id"] == first
+    p = api("POST", f"/api/products/{pid}/main", {"image_id": front})[1]
+    assert [i["id"] for i in p["images"]] == [front, first, tag]  # the others keep their order, and stay
+    assert svc.products()[0]["image_id"] == front and svc.products()[0]["image_url"] == f"/api/images/{front}"
+    assert api("POST", f"/api/products/{pid}/main", {"image_id": 999})[0] == 400
+
+
+def test_search_the_catalog_by_barcode_number(api, model):
+    svc = api.svc
+    model.product = {"kind": "packaged", "name": "Cola", "brand": "Coke", "size": "12 fl oz", "upc": "049000006346"}
+    cola = svc.create_product([("c.jpg", jpeg_photo(shade=70))])
+    svc.parse_pending_products()
+    assert [p["id"] for p in api("GET", "/api/products?q=0049000006346")[1]["products"]] == [cola]  # EAN-13 form
+    assert [p["id"] for p in api("GET", "/api/products?q=coke%20cola")[1]["products"]] == [cola]
+    assert api("GET", "/api/products?q=036000291452")[1]["products"] == []

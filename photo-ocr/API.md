@@ -223,6 +223,10 @@ uploaded anywhere (400 "x.jpg is already stored (receipt #12)").
 180, 270). Pages and the next reading use it; the photo and its checksum never change. Receipts and products
 list `turn` with each image.
 
+`POST /api/products/{id}/main` `{"image_id"}`: the photo that shows the product (first; the others keep their
+order). Product summaries carry it as `image_url` / `image_id` / `image_turn`. `GET /api/products?q=` takes words
+of the name and brand, or a barcode number (matched as a UPC / EAN).
+
 `POST /api/products/{id}/photos`: multipart, `photo` repeated. Adds photos (a tag, a label, the back) after the
 others and reads the product again with all of them.
 

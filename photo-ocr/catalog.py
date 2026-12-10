@@ -166,11 +166,12 @@ def shopping_list(store, today=None):
 
 def product_summary(store, p):
     h = history(store, p["id"])
-    img = store.one("SELECT id FROM images WHERE product_id = ? ORDER BY id LIMIT 1", p["id"])
+    img = store.one("SELECT id, turn FROM images WHERE product_id = ? ORDER BY position, id LIMIT 1", p["id"])  # main photo
     conf = json.loads(p["confidence"]) if p.get("confidence") else {}
     return {"id": p["id"], "name": p["name"], "brand": p["brand"], "size": p["size"], "status": p["status"],
             "bucket": p.get("bucket"), "suspect": [f for f in ("name", "brand", "size") if conf.get(f, 1) < 0.9]
             if p["status"] == "review" else [],
-            "image_url": f"/api/images/{img['id']}" if img else None, "purchases": len(h),
+            "image_url": f"/api/images/{img['id']}" if img else None, "image_id": img["id"] if img else None,
+            "image_turn": img["turn"] if img else 0, "purchases": len(h),
             "last_bought": h[0]["date"] if h else None, "last_price": h[0]["line_total"] if h else None,
             "last_store": h[0]["merchant"] if h else None, "url": f"/products/{p['id']}"}

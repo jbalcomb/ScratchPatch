@@ -117,6 +117,8 @@ class App:
             ("POST", r"/api/products/(\d+)/merge", self.merge_product),
             ("POST", r"/api/products/(\d+)/reparse", self.reparse_product),
             ("POST", r"/api/products/(\d+)/photos", self.post_product_photos),
+            ("POST", r"/api/products/(\d+)/main", lambda m, q, b, h: (200, self.s.set_main_photo(
+                int(m[1]), self.json(b).get("image_id")))),
             ("POST", r"/api/images/(\d+)", lambda m, q, b, h: (200, self.s.turn_image(int(m[1]), self.json(b).get("turn")))),
             ("POST", r"/api/photos/known", lambda m, q, b, h: (200, {"known": self.s.known_photos(self.json(b).get("hashes"))})),
             ("GET", r"/api/shopping-list", lambda m, q, b, h: (200, catalog.shopping_list(self.s.store))),
