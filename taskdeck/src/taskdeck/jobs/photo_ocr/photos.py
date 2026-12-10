@@ -181,21 +181,23 @@ def read_product_photos(ctx):
     ctx["parts_by_group"] = [api.read_files(g, api.PHOTO_EXTENSIONS) for g in groups]
 
 
-@step(Stage.EXECUTE, name="send product photos")
-def send_products(ctx):
-    """One product per group. A product the service refuses, or already has, is reported; the others still go.
-    Photos from TaskDeck's camera are deleted once their product is sent."""
+def send_groups(ctx, path: str, fields: list[tuple[str, str]] = ()) -> None:
+    """One upload to ``path`` per group of photos (``ctx["groups"]``, read into ``ctx["parts_by_group"]``): a
+    product, a note, a board. The service is asked first which photos it already has, and a group with one is not
+    uploaded again; one the service refuses is reported; the others still go. Photos from TaskDeck's camera are
+    deleted once their group is sent. Leaves ``ctx["sent_all"]`` / ``ctx["send_errors"]``, one per group."""
     ctx["sent_all"], ctx["send_errors"] = [], []
     dupes = api.already_sent(ctx.settings, [p for parts in ctx["parts_by_group"] for p in parts])
     for group, parts in zip(ctx["groups"], ctx["parts_by_group"]):
         ctx.check_cancelled()
         mine = {name: dupes[name] for _, name, _ in parts if name in dupes}
-        if mine:  # asked first: nothing of a product already sent is uploaded again
+        if mine:
             ctx["sent_all"].append(None)
             ctx["send_errors"].append(api.sent_before(mine))
             continue
         try:
-            ctx["sent_all"].append(api.call(ctx.settings, "POST", "/api/products", files=parts, timeout=UPLOAD_TIMEOUT))
+            ctx["sent_all"].append(api.call(ctx.settings, "POST", path, fields=list(fields), files=parts,
+                                            timeout=UPLOAD_TIMEOUT))
             ctx["send_errors"].append(None)
             _delete_camera_photos(group)
         except StepError as exc:
@@ -203,6 +205,12 @@ def send_products(ctx):
             ctx["send_errors"].append(str(exc))
     if not any(ctx["sent_all"]):
         raise StepError(ctx["send_errors"][0])
+
+
+@step(Stage.EXECUTE, name="send product photos")
+def send_products(ctx):
+    """One product per group."""
+    send_groups(ctx, "/api/products")
 
 
 def _product_label(reading: dict) -> str:

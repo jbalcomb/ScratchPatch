@@ -10,7 +10,7 @@ from datetime import date
 from taskdeck.core import Field, Pipeline, Result, Stage, StepError, step
 
 from . import api
-from .photos import UPLOAD_TIMEOUT, _delete_camera_photos, wait_for_reading
+from .photos import send_groups, wait_for_reading
 
 UNSURE = re.compile(r"\[([^\[\]\n]+?)\?\]")  # a word the model wasn't sure of: [DEV?]
 
@@ -37,28 +37,9 @@ def read_note_photos(ctx):
 
 
 def _send(ctx, kind: str, extra: list[tuple[str, str]]):
-    """One note per group of photos. One the service refuses is reported; the others still go. Photos from
-    TaskDeck's camera are deleted once their note is sent (the service keeps the originals)."""
-    fields = [("kind", kind)] + extra + ([("written_on", ctx["written"])] if ctx["written"] else [])
-    ctx["sent_all"], ctx["send_errors"] = [], []
-    dupes = api.already_sent(ctx.settings, [p for parts in ctx["parts_by_group"] for p in parts])
-    for group, parts in zip(ctx["groups"], ctx["parts_by_group"]):
-        ctx.check_cancelled()
-        mine = {name: dupes[name] for _, name, _ in parts if name in dupes}
-        if mine:  # asked first: nothing of a note already sent is uploaded again
-            ctx["sent_all"].append(None)
-            ctx["send_errors"].append(api.sent_before(mine))
-            continue
-        try:
-            ctx["sent_all"].append(api.call(ctx.settings, "POST", "/api/notes", fields=fields, files=parts,
-                                            timeout=UPLOAD_TIMEOUT))
-            ctx["send_errors"].append(None)
-            _delete_camera_photos(group)
-        except StepError as exc:
-            ctx["sent_all"].append(None)
-            ctx["send_errors"].append(str(exc))
-    if not any(ctx["sent_all"]):
-        raise StepError(ctx["send_errors"][0])
+    """One note per group of photos (the service keeps the originals)."""
+    send_groups(ctx, "/api/notes", [("kind", kind)] + extra
+                + ([("written_on", ctx["written"])] if ctx["written"] else []))
 
 
 @step(Stage.EXECUTE, name="send notes")
