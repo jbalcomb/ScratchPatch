@@ -393,7 +393,7 @@ def test_take_photos_opens_the_camera_and_adds_its_photos(tmp_path, monkeypatch)
     opened["on_done"]([tmp_path / "1.jpg", tmp_path / "2.jpg"])
     assert fc.value.splitlines() == [str(tmp_path / "1.jpg"), str(tmp_path / "2.jpg")]
     product = JobScreen(app, photos.PRODUCT).fields["photos"]
-    assert [b.content for b in product.control.controls[1].controls] == ["Add…"]
+    assert [b.content for b in product.control.controls[1].controls] == ["Take photos", "Add…"]  # products too
 
 
 def test_web_addresses_in_results_are_links(tmp_path):
