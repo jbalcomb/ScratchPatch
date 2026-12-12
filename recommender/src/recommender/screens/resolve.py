@@ -20,7 +20,8 @@ def score(title, artists, track):
     """0..1: title similarity (prefix match for titles cut short) weighted 0.6, artist 0.4."""
     want_title = normal(re.sub(r"(\.\.\.|…)$", "", title))
     got_title = normal(track.get("name", ""))
-    if title.rstrip().endswith(("...", "…")) and got_title.startswith(want_title) and want_title:
+    # Spotify cuts long titles to the screen width, with or without a visible "…".
+    if len(want_title) >= 8 and got_title.startswith(want_title):
         title_score = 1.0
     else:
         title_score = max(SequenceMatcher(None, want_title, got_title).ratio(),

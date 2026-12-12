@@ -7,7 +7,9 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from collections import Counter
 from pathlib import Path
+from statistics import median
 
 from . import frames as frames_mod
 from . import layout, ocr, parsers, store
@@ -23,8 +25,14 @@ VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".3gp", ".m4v"}
 CROPS = {"spotify": (0.10, 0.80), "youtube": (0.12, 0.86), "generic": (0.08, 0.88)}
 
 
-def read_video(path, service, *, fps=3.0, crop=None, frame_source=None, read_lines=None):
+def read_video(path, service, *, fps=3.0, dense_fps=12.0, crop=None, frame_source=None, read_lines=None):
     """Returns (rows, stats). rows: [(Item, stitch.Row)] in list order.
+
+    Frames are decoded `dense_fps` times a second but read (OCR) only `fps` times a second while the
+    scroll is calm. When a frame reads badly (motion blur: far fewer rows than usual, or low confidence)
+    or doesn't overlap the list so far (a fast swipe), the frames decoded since the last one read are
+    read too, so a fling costs a few extra OCR runs instead of missing rows. Badly read frames add
+    nothing.
 
     frame_source and read_lines are for tests: stand-ins for frames.sample and ocr.read_lines.
     """
@@ -33,21 +41,60 @@ def read_video(path, service, *, fps=3.0, crop=None, frame_source=None, read_lin
     frame_source = frame_source or frames_mod.sample
     read_lines = read_lines or ocr.read_lines
     stitcher = Stitcher()
-    stats = {"frames_read": 0, "frames_sampled": 0, "stopped_at": None, "warnings": []}
-    for frame in frame_source(path, fps=fps, crop=crop or CROPS.get(service, CROPS["generic"])):
+    stats = {"frames_read": 0, "frames_sampled": 0, "frames_dropped": 0, "stopped_at": None, "warnings": []}
+    counts = []          # rows in recent good frames: what "usual" means
+    pending = []         # frames decoded but not read since the last frame read
+    last_read = None
+
+    def read(frame):
         stats["frames_read"] += 1
-        stats["frames_sampled"] = frame.index + 1
         lines = read_lines(frame)
         stop = next((line for line in lines if stop_text and stop_text.match(line.text.strip())), None)
         if stop:
             lines = [line for line in lines if line.bottom < stop.top]
         items = parse(layout.blocks(lines, frame.width, stop.top if stop else frame.height))
         log.debug("frame %d (%.1fs): %d rows", frame.index, frame.time, len(items))
-        stitcher.add_frame(items, frame.index)
+        return items, stop is not None
+
+    def good(items, stop):
+        if stop:
+            return True
+        if not items:
+            return False
+        usual = median(counts[-10:]) if counts else len(items)
+        return len(items) >= 0.5 * usual and sum(i.conf for i in items) / len(items) >= 80
+
+    def take(frame, items, stop):
+        if good(items, stop):
+            if not stop:
+                counts.append(len(items))
+            stitcher.add_frame(items, frame.index)
+        else:
+            stats["frames_dropped"] += 1
+
+    for frame in frame_source(path, fps=dense_fps, crop=crop or CROPS.get(service, CROPS["generic"])):
+        stats["frames_sampled"] = frame.index + 1
+        if last_read is not None and frame.time - last_read < 1 / fps - 1e-6:
+            pending.append(frame)
+            continue
+        last_read = frame.time
+        items, stop = read(frame)
+        if pending and not (good(items, stop) and stitcher.overlaps(items)):
+            for extra in pending:
+                extra_items, extra_stop = read(extra)
+                take(extra, extra_items, extra_stop)
+                if extra_stop:
+                    stop, items = True, []
+                    break
+        pending = []
+        if items:
+            take(frame, items, stop)
+        elif not stop:
+            stats["frames_dropped"] += 1
         if stop:
             stats["stopped_at"] = round(frame.time, 1)
             break
-    rows = stitcher.result()
+    rows = drop_swapped(stitcher.result())
     for frame in stitcher.gaps:
         stats["warnings"].append(f"no overlap with the previous frames at frame {frame}: "
                                  "rows may be missing there (scrolled too fast?)")
@@ -55,6 +102,15 @@ def read_video(path, service, *, fps=3.0, crop=None, frame_source=None, read_lin
     if once:
         stats["warnings"].append(f"{once} rows were read in only one frame: worth a look")
     return rows, stats
+
+
+def drop_swapped(rows):
+    """Drop rows read once whose title is another row's artist ("The Faint — eee"): a blurred frame
+    that paired one row's artist line with the next row's title."""
+    from .stitch import normal
+    subtitles = Counter(normal(item.subtitle) for item, _ in rows)
+    return [(item, row) for item, row in rows
+            if not (len(row.frames) == 1 and subtitles[normal(item.title)] >= 2)]
 
 
 def sha256(path):

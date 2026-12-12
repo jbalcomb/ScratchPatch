@@ -35,11 +35,13 @@ def _clean(text):
 
 # --- Spotify: playlist, Liked Songs, album ---------------------------------------------------------------
 
-SPOTIFY_STOP = re.compile(r"^(recommended( songs)?|based on what'?s in this playlist|you might also like)\b",
+SPOTIFY_STOP = re.compile(r"^(recommended( songs)?|based on (what'?s|the songs) in this playlist|you might also like)\b",
                           re.IGNORECASE)
 # The explicit badge reads as "E", "[E]", "(E)", "©" or "@" before the artist; the downloaded arrow as
 # assorted punctuation. Both come before the artist name.
 SPOTIFY_BADGES = re.compile(r"^(?:(?:\[?E\]?|\(E\)|[©@®¢€£©¥]|[^\w\s\"'(]{1,2})\s+)+")
+# Rows with a music video say "▶ Video • Artist"; the play icon reads as anything.
+SPOTIFY_VIDEO = re.compile(r"^.{0,6}?\bVideo\s*[«»•·.,:;*-]?\s+")
 SPOTIFY_UI = re.compile(r"^(shuffle|play|add|sort|search|edit|liked songs|your library|home|premium|"
                         r"add to (this )?playlist|\d+ songs?.*|\d+ (hr|min).*)$", re.IGNORECASE)
 
@@ -54,12 +56,14 @@ def spotify(blocks):
         texts = [_clean(line.text) for line in block]
         if len(block) < 2:
             continue
-        title, subtitle = texts[0], SPOTIFY_BADGES.sub("", texts[1]).strip()
-        explicit = subtitle != texts[1]
+        subtitle = SPOTIFY_VIDEO.sub("", texts[1])
+        video = subtitle != texts[1]
+        title, subtitle = texts[0], SPOTIFY_BADGES.sub("", subtitle).strip()
+        explicit = SPOTIFY_BADGES.match(texts[1]) is not None and not video
         if not title or not subtitle or SPOTIFY_UI.match(title):
             continue
         artists = [a.strip() for a in subtitle.split(",") if a.strip()]
-        items.append(Item(title, subtitle, {"artists": artists, "explicit_badge": explicit}, _conf(block[:2])))
+        items.append(Item(title, subtitle, {"artists": artists, "explicit_badge": explicit, "video": video}, _conf(block[:2])))
     return items
 
 

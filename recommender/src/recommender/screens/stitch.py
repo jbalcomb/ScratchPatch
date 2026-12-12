@@ -10,8 +10,8 @@ import unicodedata
 from collections import defaultdict
 from difflib import SequenceMatcher
 
-SAME = 0.8      # similarity for "this is the same row"
-VARIANT = 0.55  # similar enough to be a bad reading of the row expected at this position
+SAME = 0.8      # similarity for "this is the same row" (same artist: titles about 75% alike)
+VARIANT = 0.7   # similar enough to be a bad reading of the row expected at this position (titles ~60%)
 
 
 def normal(text):
@@ -23,10 +23,13 @@ DIGITS = re.compile(r"\d+")
 
 
 def similarity(a, b):
-    """0..1 between two rows' keys. Rows that differ only in a number ("Part 1", "Part 2") are
-    different rows, however close the rest is."""
-    ratio = SequenceMatcher(None, a.key, b.key, autojunk=False).ratio()
-    da, db = DIGITS.findall(a.key), DIGITS.findall(b.key)
+    """0..1 between two rows, mostly on the title: rows of one album share the artist, and that
+    shouldn't make two different songs look alike. Titles that differ only in a number ("Part 1",
+    "Part 2") are different rows, however close the rest is."""
+    title = SequenceMatcher(None, a.title, b.title, autojunk=False).ratio()
+    sub = SequenceMatcher(None, a.sub, b.sub, autojunk=False).ratio() if (a.sub or b.sub) else 1.0
+    ratio = 0.75 * title + 0.25 * sub
+    da, db = DIGITS.findall(a.title), DIGITS.findall(b.title)
     if da and db and da != db:  # one side only: more likely an OCR slip (l -> 1)
         ratio = min(ratio, VARIANT - 0.01)
     return ratio
@@ -37,11 +40,12 @@ class Row:
 
     def __init__(self, item, frame):
         self.readings = [(item, frame)]
-        self.key = _key(item)
+        self.title, self.sub = normal(item.title), normal(item.subtitle)
 
     def add(self, item, frame):
         self.readings.append((item, frame))
-        self.key = _key(self.best())
+        best = self.best()
+        self.title, self.sub = normal(best.title), normal(best.subtitle)
 
     def best(self):
         votes = defaultdict(float)
@@ -60,7 +64,7 @@ class Row:
 
 class _Probe:
     def __init__(self, item):
-        self.key = _key(item)
+        self.title, self.sub = normal(item.title), normal(item.subtitle)
 
 
 def _key(item):
@@ -72,15 +76,13 @@ class Stitcher:
         self.rows = []
         self.gaps = []      # frame indexes where no overlap was found: rows may be missing there
 
-    def add_frame(self, items, frame):
-        if not items:
-            return
+    def overlaps(self, items):
+        """Whether these items line up with the list so far (always True for the first frame)."""
+        return not self.rows or self._anchor([_Probe(item) for item in items]) is not None
+
+    def _anchor(self, probes):
         rows = self.rows
-        if not rows:
-            rows.extend(Row(item, frame) for item in items)
-            return
-        probes = [_Probe(item) for item in items]
-        window = max(0, len(rows) - 3 * len(items) - 5)
+        window = max(0, len(rows) - 3 * len(probes) - 5)
         best = None  # (run length, i, j)
         for j, probe in enumerate(probes):
             for i in range(window, len(rows)):
@@ -90,20 +92,45 @@ class Stitcher:
                 while (j + run < len(probes) and i + run < len(rows)
                        and similarity(probes[j + run], rows[i + run]) >= SAME):
                     run += 1
-                if best is None or (run, i) > (best[0], best[1]):
-                    best = (run, i, j)
+                # Prefer a run that reaches the end of the list: scrolling down, a frame continues
+                # the list. Playlists repeat songs (an album, then a compilation with the same
+                # tracks), and the longest run can be an earlier copy.
+                score = (i + run == len(rows), run, i)
+                if best is None or score > best[0]:
+                    best = (score, i, j)
+        return best and (best[0][1], best[1], best[2])
+
+    def add_frame(self, items, frame):
+        if not items:
+            return
+        rows = self.rows
+        if not rows:
+            rows.extend(Row(item, frame) for item in items)
+            return
+        probes = [_Probe(item) for item in items]
+        best = self._anchor(probes)
         if best is None:
             self.gaps.append(frame)
             rows.extend(Row(item, frame) for item in items)
             return
         _, i, j = best
-        # Rows above the anchor: already in the list; add them as readings where they line up.
-        # (Look a couple of rows further up too, in case this frame missed one.)
-        for t in range(j):
-            p = i - (j - t)
-            near = [(similarity(probes[t], rows[q]), q) for q in range(max(0, p - 2), p + 1) if q >= 0]
-            if near and max(near)[0] >= VARIANT:
-                rows[max(near)[1]].add(items[t], frame)
+        # Rows above the anchor: walk back up the list, matching as below; a row the list doesn't
+        # have yet (earlier frames missed it) goes in where it belongs, the very top included.
+        p = i
+        for t in range(j - 1, -1, -1):
+            prv = p - 1
+            if prv >= 0 and similarity(probes[t], rows[prv]) >= SAME:
+                rows[prv].add(items[t], frame)
+                p = prv
+            elif prv >= 1 and similarity(probes[t], rows[prv - 1]) >= SAME:
+                rows[prv - 1].add(items[t], frame)
+                p = prv - 1
+            elif prv >= 0 and similarity(probes[t], rows[prv]) >= VARIANT:
+                rows[prv].add(items[t], frame)
+                p = prv
+            else:
+                rows.insert(p, Row(items[t], frame))
+                i += 1
         rows[i].add(items[j], frame)
         p = i
         for t in range(j + 1, len(items)):

@@ -60,11 +60,16 @@ def test_blocks_keep_explicit_badge_lines_in_the_column():
 def test_spotify_parser_strips_badges_and_splits_artists():
     blocks = [[line("Lantern River", 0), line("E Harbor Signal, Paper Trio", 65)],
               [line("Shuffle", 200), line("Add", 265)],
-              [line("lvory Cobalt", 400), line("Granite Falcons", 465)]]
+              [line("lvory Cobalt", 400), line("Granite Falcons", 465)],
+              [line("Take a Walk", 600), line("DB) Video « Passion Pit", 665)],
+              [line("Little Secrets", 800), line("Video « Passion Pit", 865)]]
     items = parsers.spotify(blocks)
     assert [(i.title, i.subtitle) for i in items] == [("Lantern River", "Harbor Signal, Paper Trio"),
-                                                      ("Ivory Cobalt", "Granite Falcons")]
-    assert items[0].fields == {"artists": ["Harbor Signal", "Paper Trio"], "explicit_badge": True}
+                                                      ("Ivory Cobalt", "Granite Falcons"),
+                                                      ("Take a Walk", "Passion Pit"),
+                                                      ("Little Secrets", "Passion Pit")]
+    assert items[0].fields == {"artists": ["Harbor Signal", "Paper Trio"], "explicit_badge": True, "video": False}
+    assert items[2].fields["video"] and not items[2].fields["explicit_badge"]
 
 
 def test_youtube_parser_takes_two_line_titles_and_channel():
@@ -191,3 +196,26 @@ def test_row_gap_ignores_touching_lines():
         lines += [line(f"T{n}", top), line(f"A{n}", top + 34 + inner)]
     split = layout.row_gap(lines, 34)
     assert 30 < split < 100
+
+
+def test_stitcher_keeps_songs_a_playlist_repeats():
+    s = Stitcher()
+    s.add_frame(items("d1", "a1", "b2", "c3"), 0)
+    s.add_frame(items("b2", "c3", "e5", "f6"), 1)
+    s.add_frame(items("e5", "f6", "a1", "b2"), 2)
+    s.add_frame(items("a1", "b2", "c3", "g7"), 3)   # the repeat: longest run is the first copy
+    assert [i.title for i, _ in s.result()] == ["d1", "a1", "b2", "c3", "e5", "f6", "a1", "b2", "c3", "g7"]
+
+
+def test_stitcher_inserts_a_row_earlier_frames_missed_above_the_anchor():
+    s = Stitcher()
+    s.add_frame(items("a1 Amber", "b2 Beta", "d4 Delta"), 0)          # c3 missed
+    s.add_frame(items("b2 Beta", "c3 Charlie", "d4 Delta", "e5 Echo"), 1)
+    assert [i.title for i, _ in s.result()] == ["a1 Amber", "b2 Beta", "c3 Charlie", "d4 Delta", "e5 Echo"]
+
+
+def test_drop_swapped_rows():
+    s = Stitcher()
+    s.add_frame([Item("Song A", "The Band"), Item("Song B", "The Band"), Item("The Band", "eee")], 0)
+    s.add_frame([Item("Song A", "The Band"), Item("Song B", "The Band")], 1)
+    assert [i.title for i, _ in pipeline.drop_swapped(s.result())] == ["Song A", "Song B"]
