@@ -40,9 +40,10 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
   | 8446 | 8796 | |
   | 8447 | 8101 | recommender screens (TaskDeck Playlist recording) |
   | 8448 | 8100 | recommender context and boosts |
+  | 8449 | 8102 | taskdeck-keys |
 
   Local ports already taken: 8090 develai-status-api, 8092 budget, 8093 photo-ocr, 8095 voice-rec, 8096
-  pdf-parser, 8097 llama-embed, 8098 h3-proxy, 8099 h3 (sd-server), 8100-8101 recommender, 11435 llama.cpp;
+  pdf-parser, 8097 llama-embed, 8098 h3-proxy, 8099 h3 (sd-server), 8100-8101 recommender, 8102 taskdeck-keys, 11435 llama.cpp;
   Serve also forwards TCP 8081, 8090, 8091, 8787 and 11435. The full list of services, with where each one's
   key lives, is in the platform's shared registry doc (not in the repo).
   Take the next free one and add it here.

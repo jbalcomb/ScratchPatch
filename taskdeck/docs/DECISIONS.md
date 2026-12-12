@@ -310,7 +310,7 @@ print sheet, with the printer's slug line in the text.
 
 ## 2026-12-08: Keys service on the workstation (credentials stage 2)
 
-* **Its own small service** (`taskdeck-keys/`, stdlib only, `localhost:8098`, Tailscale Service `keys`), not
+* **Its own small service** (`taskdeck-keys/`, stdlib only, `localhost:8102`, Tailscale Serve `:8449`), not
   a part of home-runner or budget: it holds every key, so it stays small and has nothing else to break.
 * **A token per device, from a one-time code** run on the workstation, rather than relying on Tailscale
   identity: the code proves you're at the workstation, and a lost phone is revoked on its own. Only a hash

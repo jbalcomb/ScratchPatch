@@ -104,8 +104,8 @@ Manager. Setting a key up twice, and again whenever one device loses it, is the 
 **Stage 1 (done, phone; desktop to follow):** named, shared credentials and the guardrails above.
 
 **Stage 2: a keys service on the workstation (service and phone done 2026-12-08; desktop to follow).**
-* [taskdeck-keys/](../../taskdeck-keys/) on the workstation: `localhost:8098`, reached as the Tailscale
-  Service `keys` (`https://keys.tailc54221.ts.net`). It holds every credential by name, plus room for each
+* [taskdeck-keys/](../../taskdeck-keys/) on the workstation: `localhost:8102`, reached through Tailscale
+  Serve on the workstation's name (`https://imustai.tailc54221.ts.net:8449`). It holds every credential by name, plus room for each
   job's plain settings (the phone doesn't sync those yet). Stored as they are in a `0600` SQLite file in a
   `0700` folder, like `~/.config/secrets.env`: not encrypted at rest (a key on the same disk wouldn't add
   much). The encrypted copy is stage 3's backup.

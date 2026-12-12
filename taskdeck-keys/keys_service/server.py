@@ -32,7 +32,7 @@ def _decode(kind, item):
     return item
 
 
-def make_server(store, host="127.0.0.1", port=8098):
+def make_server(store, host="127.0.0.1", port=8102):
     class Handler(BaseHTTPRequestHandler):
         server_version = "taskdeck-keys/0.1"
 
