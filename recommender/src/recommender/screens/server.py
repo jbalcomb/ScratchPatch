@@ -2,9 +2,8 @@
 
 A recording too big to send anywhere else goes from the phone (TaskDeck's "Playlist recording" job) to the
 workstation over Tailscale; it's read here with the same pipeline as `screens import`, and only the list
-(a few KB) goes back. Listens on 127.0.0.1:8099 only; Tailscale Service `recommender-screens` is the way in
-(https://recommender-screens.tailc54221.ts.net), or the workstation's own name on port 8099
-(https://imustai.tailc54221.ts.net:8099) when it isn't a tagged node (README).
+(a few KB) goes back. Listens on 127.0.0.1:8099 only; Tailscale Serve on the workstation's
+name is the way in (https://imustai.tailc54221.ts.net:8447).
 
 When RECOMMENDER_TOKEN is set, every endpoint but /api/health needs it as `Authorization: Bearer <token>`
 (or ?token=). Jobs are kept in memory: a restart forgets them, not the lists (those are in recommender.db)

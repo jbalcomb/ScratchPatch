@@ -11,7 +11,7 @@
                         without ID, every Spotify list with unmatched rows
   serve                 the screens service: recordings in over HTTP from the phone (TaskDeck's
                         Playlist recording job), lists out (screens/server.py)
-       --port 8099      listens on 127.0.0.1 only; Tailscale Service recommender-screens is the way in
+       --port 8099      listens on 127.0.0.1 only; Tailscale Serve (port 8447) is the way in
 """
 
 import logging

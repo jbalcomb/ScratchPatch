@@ -11,7 +11,7 @@ from pathlib import Path
 from taskdeck.core import WIFI_ONLY, Field, JobPlugin, Pipeline, Problem, Result, Stage, StepError, default_data_dir, step
 from taskdeck.shared import files, service, steps
 
-DEFAULT_URL = "https://recommender-screens.tailc54221.ts.net"  # the Tailscale Service on the AI Workstation
+DEFAULT_URL = "https://imustai.tailc54221.ts.net:8447"  # Tailscale Serve on the AI Workstation, port 8447
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".3gp", ".m4v")  # what the service reads
 APPS = ("spotify", "youtube", "generic")
 MAX_MB = 2048            # only for a service that doesn't report its own limit
@@ -160,8 +160,7 @@ class PlaylistRecording(JobPlugin):
     )
     settings = (
         Field.text("service_url", "Screens service URL", required=True, default=DEFAULT_URL,
-                   help="The workstation's address for the screens service, e.g. "
-                        "https://imustai.tailc54221.ts.net:8099 (recommender/README.md)."),
+                   help="The workstation's address for the screens service (recommender/README.md)."),
         Field.text("token", "Token", secret=True, credential="recommender_token",
                    help="RECOMMENDER_TOKEN from ~/.config/secrets.env on the workstation."),
         WIFI_ONLY,

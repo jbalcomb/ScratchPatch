@@ -114,17 +114,12 @@ as a small CSV beside the video). Setup, once:
    setup below). Without it anyone on the tailnet could send videos.
 2. `docker compose up -d --build` starts `recommender-screens` with the rest. Check:
    `curl -s http://127.0.0.1:8099/api/health` (it says whether ffmpeg and tesseract are there).
-3. Give it an address the phone can reach. A Tailscale Service (`tailscale serve --service=...`) only works
-   when the workstation is a tagged node; iMustAi isn't (it answers "service hosts must be tagged nodes").
-   Either of these works:
-   * **Quick:** serve it on the workstation's own name, on its own port:
-     `sudo tailscale serve --bg --https=8099 http://127.0.0.1:8099`. The address is
-     `https://imustai.tailc54221.ts.net:8099`; put it in the job's **Screens service URL** setting.
-   * **Like pdf-parser:** a Tailscale sidecar container `ts-recommender-screens` in `~/develai/docker-compose.yml`
-     forwarding to `localhost:8099`, which gives it its own name, `https://recommender-screens.tailc54221.ts.net`
-     (the job's default, so only the token needs pasting).
-
-   Check from the phone's browser: `<address>/api/health`.
+3. Serve it on the workstation's Tailscale name, port 8447 (the next one after 8443-8446; the workstation
+   isn't a tagged node, so Tailscale Services don't work there):
+   ```bash
+   sudo tailscale serve --bg --https=8447 http://127.0.0.1:8099
+   ```
+   Check from the phone's browser: `https://imustai.tailc54221.ts.net:8447/api/health`. That's the job's default address.
 4. In TaskDeck, open **Playlist recording**, tap the tune icon and paste the token.
 
 Videos sent this way are kept in `~/recommender/screens/uploads/`; the lists go into `recommender.db` like any
@@ -199,7 +194,7 @@ token or database (`.gitignore` covers `data/`, `*.db`, the token file).
 ## Context and boosts (step 2)
 
 The same container also runs a small **context service** on the workstation's `127.0.0.1:8097`, reached from
-the phone and the other machines as the Tailscale Service **https://recommender.tailc54221.ts.net**. It
+the phone and the other machines at **https://imustai.tailc54221.ts.net:8448** (Tailscale Serve). It
 records, as timestamped events in the same `recommender.db`:
 
 * **Boosts.** Tap a button while a song plays and it gets +1 for that play, with how far into the track
@@ -239,13 +234,11 @@ can change and be re-run over old data:
    what each is for: `lab`, `couch` or `laptop`. Edits apply at once, no restart. The file stays out of git.
 3. **Restart** with the new code: `git pull && docker compose up -d --build`. `docker logs recommender` shows
    `context service on http://127.0.0.1:8097`.
-4. **Give it its Tailscale name.** In the Tailscale admin console, Services, **Define a Service**: name
-   `recommender`, endpoint `tcp:443`. Then on the workstation:
+4. **Serve it on the workstation's Tailscale name**, port 8448:
    ```bash
-   sudo tailscale serve --service=svc:recommender --https=443 127.0.0.1:8097
+   sudo tailscale serve --bg --https=8448 http://127.0.0.1:8097
    ```
-   and approve the workstation as its host on the Services page (unless an auto-approver covers it), the same
-   as `budget`. Check with `curl https://recommender.tailc54221.ts.net/health` from another machine: it says `ok`.
+   Check with `curl https://imustai.tailc54221.ts.net:8448/health` from another machine: it says `ok`.
 
 ### The boost button (phone)
 
@@ -255,13 +248,13 @@ The phone needs Tailscale on, as it already does for budget.
 F-Droid) puts a request on a home-screen button, no browser:
 
 1. New shortcut, **Regular shortcut**. Name `Boost`, pick an icon.
-2. Method **POST**, URL `https://recommender.tailc54221.ts.net/api/boost`.
+2. Method **POST**, URL `https://imustai.tailc54221.ts.net:8448/api/boost`.
 3. Request headers: `Authorization` = `Bearer <your token>`.
 4. Request body: custom text, type `application/json`, content `{"amount": 1, "source": "shortcut"}`.
 5. Response handling: show as a **toast** (it shows the song and the count, or "Nothing is playing").
 6. Long-press the shortcut, **Place on home screen**.
 
-**Or the page:** open `https://recommender.tailc54221.ts.net/?token=<your token>` once in Chrome (the
+**Or the page:** open `https://imustai.tailc54221.ts.net:8448/?token=<your token>` once in Chrome (the
 token is saved in the page and removed from the address), then Chrome menu, **Add to Home screen**. It's a
 big +1 button that shows what it boosted. Adding `?go=1` to the home-screen link boosts as soon as it opens.
 
@@ -272,7 +265,7 @@ Spotify can't be reached it uses what the capture loop saw in the last two minut
 
 Install **OwnTracks** (Play Store), then in its settings:
 
-1. **Connection**, mode **HTTP**. Host `https://recommender.tailc54221.ts.net/owntracks`.
+1. **Connection**, mode **HTTP**. Host `https://imustai.tailc54221.ts.net:8448/owntracks`.
 2. **Identification**: username anything (e.g. `james`), password = the token, device ID `phone`, tracker
    ID two letters.
 3. **Monitoring mode**: **Significant** is the battery-friendly default and is enough for home and gym. For
@@ -302,7 +295,7 @@ handy for telling coding from gaming on a laptop.
 On each machine, make `~/.config/recommender/agent.json` (on Windows, `C:\Users\<you>\.config\recommender\agent.json`):
 
 ```json
-{"url": "https://recommender.tailc54221.ts.net", "token": "<your token>", "machine": "htpc"}
+{"url": "https://imustai.tailc54221.ts.net:8448", "token": "<your token>", "machine": "htpc"}
 ```
 
 Use the machine names from `context.json`: `coding-ws`, `ai-ws`, `htpc`, `laptop-1`, `laptop-2`, `laptop-3`
@@ -338,5 +331,5 @@ docker compose run --rm -T recommender python -m recommender context timeline --
 ended and its boosts: the table the model (step 3) learns from.
 
 Your location history lives only in `~/recommender/recommender.db` on the workstation, behind Tailscale.
-The service has no login page beyond the token, so don't expose port 8097 or the Tailscale Service publicly
+The service has no login page beyond the token, so don't expose port 8097 or 8448 publicly
 (no Funnel).

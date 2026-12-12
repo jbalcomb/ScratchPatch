@@ -1,7 +1,7 @@
 """The context service: boost button, phone location, Wi-Fi and machine activity in.
 
-Listens on 127.0.0.1:8097 only; Tailscale Service `recommender` is the way in from the
-phone and the other machines (https://recommender.tailc54221.ts.net). Every endpoint but
+Listens on 127.0.0.1:8097 only; Tailscale Serve on the workstation's name is the way in from the
+phone and the other machines (https://imustai.tailc54221.ts.net:8448). Every endpoint but
 /health and the page itself needs the token (RECOMMENDER_TOKEN), sent as any of:
 
   Authorization: Bearer <token>

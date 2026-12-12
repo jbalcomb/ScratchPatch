@@ -1,5 +1,5 @@
 # Recommendation engine: the Spotify capture loop, plus the context service (boost button, phone
-# location, machine activity) on 127.0.0.1:8097, reached through Tailscale Service `recommender`.
+# location, machine activity) on 127.0.0.1:8097, reached as https://imustai.tailc54221.ts.net:8448 (Tailscale Serve).
 # From this folder: docker compose up -d --build
 # Before the first start: mkdir -p ~/recommender ~/.config/recommender, then sign in (README, Setup step 4).
 services:

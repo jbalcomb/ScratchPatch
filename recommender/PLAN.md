@@ -31,7 +31,7 @@ The approved plan (2026-12-12):
 ## Next
 
 * James: request the exports, create the Spotify app, sign in, start the container (README, Setup).
-* James: step 2 setup (README, Context and boosts): token, `context.json`, Tailscale Service `recommender`,
+* James: step 2 setup (README, Context and boosts): token, `context.json`, Tailscale Serve on port 8448,
   HTTP Shortcuts boost button, OwnTracks, the agent on six machines.
 * After a week or two of context: check `context timeline` against what you remember (driving days,
   gym, lab), tune the thresholds in `context.json` / `classify.py`, and decide whether OwnTracks

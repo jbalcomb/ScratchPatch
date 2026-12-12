@@ -13,7 +13,7 @@ Nothing else leaves the machine.
 
 Settings: command line, or ~/.config/recommender/agent.json:
 
-    {"url": "https://recommender.tailc54221.ts.net", "token": "...", "machine": "htpc"}
+    {"url": "https://imustai.tailc54221.ts.net:8448", "token": "...", "machine": "htpc"}
 
     python activity_agent.py                 run (Ctrl+C to stop)
     python activity_agent.py --once -v       one report, printed: a quick test
