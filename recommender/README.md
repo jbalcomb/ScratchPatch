@@ -393,15 +393,17 @@ docker compose run --rm recommender python -m recommender taste build
 
 1. **lists**: Liked Songs and your own playlists from the API (exact tracks; needs a `spotify library`
    sync), every Spotify list read from a screen recording (Spotify-made and gifted playlists, which the API
-   won't give), and any list TSVs named on the command line (the list takes the file's name). A list found
+   won't give), every TSV in `~/recommender/taste/lists/` and any named on the command line (the list takes
+   the file's name). A list found
    in more than one place comes from the API first, then TSV, then the recording. Rows read off a screen
    join an existing song when title and artist are close enough (OCR slips, titles cut with "…").
 2. **resolve**: each song's Spotify track and ISRC, by search (skipped when not signed in). Two rows that
    turn out to be one track are merged.
 3. **link**: each song on Deezer (by ISRC, else by search: BPM, loudness, popularity, and the 30-second
    preview the audio analysis will use) and MusicBrainz (recording, artist, tags and genres). MusicBrainz
-   allows one request a second, so the first run takes 30-40 minutes for 700 songs; later runs only look
-   up new songs.
+   allows one request a second and answers 503 when busy (waited out, so a few warnings are normal), so
+   the first run takes about 45 minutes for 700 songs. A song whose lookup fails stays for the next run;
+   later runs only look up new songs.
 4. **export**: `~/recommender/taste/catalog.tsv`, and a copy in Google Drive under `Recommender/taste`
    if `drive login` was done.
 

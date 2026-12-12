@@ -4,7 +4,8 @@
                     Writes $RECOMMENDER_HOME/taste/catalog.tsv and, if `drive login` was done, a copy
                     to Google Drive under Recommender/taste.
   lists [TSV ...]   load every list into the catalog: Liked Songs and your own playlists from the API,
-                    lists read from screen recordings, and these TSV files (named by file name)
+                    lists read from screen recordings, every TSV in $RECOMMENDER_HOME/taste/lists/, and
+                    these TSV files (each list is named by its file name)
   resolve           find each song's Spotify track and ISRC (search; needs the Spotify sign-in)
   link              find each song on Deezer (BPM, loudness, preview) and MusicBrainz (tags, genres)
   status            how many songs, how many identified and linked, and how the lists overlap
@@ -36,6 +37,8 @@ def run(args, spotify_store, make_client):
     catalog.ensure(db)
     command = args.command
     if command in ("build", "lists"):
+        folder = spotify_store.path.parent / "taste" / "lists"
+        args.files = sorted(set(map(str, folder.glob("*.tsv")))) + list(args.files) if folder.is_dir() else list(args.files)
         missing = [f for f in args.files if not Path(f).is_file()]
         if missing:
             print(f"not found: {', '.join(missing)}", file=sys.stderr)
@@ -48,13 +51,14 @@ def run(args, spotify_store, make_client):
         except SignInError as error:  # not signed in: build carries on without Spotify
             if command == "resolve":
                 raise
-            print(f"Spotify: skipped ({error})")
+            print(f"Spotify: skipped, songs are matched on Deezer by title and artist instead ({error})")
         else:
             matched, unmatched = catalog.resolve(db, client, spotify_store, again=args.again)
             print(f"Spotify: {matched} songs identified, {unmatched} not found")
     if command in ("build", "link"):
-        on_deezer, on_mb, looked = links.link(db, web.deezer(), web.musicbrainz(), again=args.again)
-        print(f"Linked {looked} songs: {on_deezer} on Deezer, {on_mb} on MusicBrainz")
+        on_deezer, on_mb, looked, failed = links.link(db, web.deezer(), web.musicbrainz(), again=args.again)
+        print(f"Looked up {looked} songs: {on_deezer} on Deezer, {on_mb} on MusicBrainz"
+              + (f"; {failed} failed (run link again later)" if failed else ""))
     if command == "export" and not args.tsv:
         sys.stdout.write(catalog.to_tsv(db))
         return 0

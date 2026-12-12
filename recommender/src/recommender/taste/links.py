@@ -12,21 +12,33 @@ request a second, so about 700 songs take 30-40 minutes; Deezer is quicker. A so
 """
 
 import json
+import logging
 
 from ..screens import resolve as screen_resolve
 from ..spotify.store import utc
 from .catalog import artists_of, ensure
+from .web import WebError
+
+log = logging.getLogger(__name__)
 
 
 def link(db, deezer, musicbrainz, *, again=False, say=print):
-    """-> (on Deezer, on MusicBrainz, looked at)"""
+    """-> (on Deezer, on MusicBrainz, looked at, failed). A song whose lookup failed (a site down or
+    refusing) stays unlinked, so the next run tries it again."""
     ensure(db)
     where = "1" if again else "linked_at IS NULL"
     songs = db.execute(f"SELECT * FROM songs WHERE {where} ORDER BY id").fetchall()
-    on_deezer = on_mb = 0
+    on_deezer = on_mb = failed = 0
     artists = {}  # MusicBrainz artist id -> answer, asked once per run
     for n, song in enumerate(songs, 1):
-        dz = _deezer(deezer, song)
+        try:
+            dz = _deezer(deezer, song)
+            isrc = song["isrc"] or (dz or {}).get("isrc")
+            mb = _musicbrainz(musicbrainz, isrc, artists) if isrc else None
+        except WebError as error:
+            log.warning("%s - %s: %s (left for the next run)", song["title"], song["artist"], error)
+            failed += 1
+            continue
         if dz:
             on_deezer += 1
             _keep(db, song["id"], "deezer", dz)
@@ -34,8 +46,6 @@ def link(db, deezer, musicbrainz, *, again=False, say=print):
                        "isrc = COALESCE(isrc, ?), release_date = COALESCE(release_date, ?) WHERE id = ?",
                        (dz.get("id"), dz.get("bpm") or None, dz.get("gain"), dz.get("rank"), dz.get("isrc"),
                         dz.get("release_date"), song["id"]))
-        isrc = song["isrc"] or (dz or {}).get("isrc")
-        mb = _musicbrainz(musicbrainz, isrc, artists) if isrc else None
         if mb:
             on_mb += 1
             _keep(db, song["id"], "musicbrainz", mb)
@@ -46,7 +56,7 @@ def link(db, deezer, musicbrainz, *, again=False, say=print):
             db.commit()
             say(f"  {n}/{len(songs)} linked")
     db.commit()
-    return on_deezer, on_mb, len(songs)
+    return on_deezer, on_mb, len(songs), failed
 
 
 def _keep(db, song_id, source, raw):

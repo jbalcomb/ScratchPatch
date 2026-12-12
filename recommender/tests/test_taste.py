@@ -105,12 +105,12 @@ def test_link_reads_deezer_and_musicbrainz(tmp_path):
         "/artist/art-1": {"genres": [{"name": "house", "count": 3}, {"name": "nu-disco", "count": 1}]},
         "/isrc/XXA112600012": {"recordings": []},
     })
-    assert links.link(s.db, deezer, mb, say=lambda *_: None) == (2, 1, 2)
+    assert links.link(s.db, deezer, mb, say=lambda *_: None) == (2, 1, 2, 0)
     a, b = s.db.execute("SELECT * FROM songs ORDER BY id").fetchall()
     assert (a["deezer_id"], a["bpm"], a["mb_recording"]) == (11, 122.4, "rec-7")
     assert json.loads(a["tags"]) == ["nu-disco", "dance", "house"]
     assert (b["deezer_id"], b["bpm"], b["isrc"]) == (12, None, "XXA112600012")  # Deezer's 0 = unknown
-    assert links.link(s.db, deezer, mb, say=lambda *_: None) == (0, 0, 0)  # linked once
+    assert links.link(s.db, deezer, mb, say=lambda *_: None) == (0, 0, 0, 0)  # linked once
 
 
 def test_deezer_not_found_is_an_error_object():
@@ -138,3 +138,33 @@ def test_cli_lists_export_and_status(tmp_path, capsys, monkeypatch):
     assert main(["taste", "export", "--tsv", str(tmp_path / "c.tsv"), "--db", db]) == 0
     lines = (tmp_path / "c.tsv").read_text().splitlines()
     assert lines[0].startswith("song_id\ttitle") and "Gym; Liked Songs" in lines[1]
+
+
+def test_web_waits_retry_after_on_503():
+    answers = [(503, b"", 7.0), (200, b"[]", None)]
+    sleeps = []
+    web = Web("https://example.test", transport=lambda url, headers: answers.pop(0), sleep=sleeps.append,
+              clock=lambda: 0.0, min_interval=0)
+    assert web.get("/x") == []
+    assert sleeps == [7.0]
+
+
+def test_a_failed_lookup_leaves_the_song_for_next_time(tmp_path):
+    s = store(tmp_path)
+    s.db.execute("INSERT INTO songs (title, artist, isrc) VALUES ('Copper Tide', 'Juniper Echo', 'XXA112600007')")
+
+    class Down:
+        def get(self, path, **params):
+            raise links.WebError("gave up")
+
+    deezer = FakeWeb({"/track/isrc:XXA112600007": {"id": 11, "bpm": 120}})
+    assert links.link(s.db, deezer, Down(), say=lambda *_: None) == (0, 0, 1, 1)
+    assert s.db.execute("SELECT linked_at FROM songs").fetchone()[0] is None
+
+
+def test_lists_folder_is_read_by_build(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("RECOMMENDER_NO_DRIVE", "1")
+    (tmp_path / "taste" / "lists").mkdir(parents=True)
+    write_tsv(tmp_path / "taste" / "lists" / "KMT - Beast Mode.tsv", [("Copper Tide", "Juniper Echo", "")])
+    assert main(["taste", "lists", "--db", str(tmp_path / "recommender.db")]) == 0
+    assert "KMT - Beast Mode (tsv): 1 rows" in capsys.readouterr().out
