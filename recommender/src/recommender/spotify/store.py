@@ -27,6 +27,7 @@ Tables, by what they're for:
 
 import json
 import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 
 SCHEMA = """
@@ -178,6 +179,7 @@ def to_ms(iso):
 
 class Store:
     def __init__(self, path):
+        self.path = Path(path)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")

@@ -9,9 +9,13 @@
   show ID [--csv FILE]  one list, row by row
   resolve [ID]          Spotify lists: look each row up and store its track URI (needs sign-in);
                         without ID, every Spotify list with unmatched rows
+  serve                 the screens service: recordings in over HTTP from the phone (TaskDeck's
+                        Playlist recording job), lists out (screens/server.py)
+       --port 8099      listens on 127.0.0.1 only; Tailscale Service recommender-screens is the way in
 """
 
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -22,19 +26,33 @@ from .ocr import OcrError
 
 def add_parser(sub):
     screens = sub.add_parser("screens", help="lists read from phone screen recordings")
-    screens.add_argument("command", choices=["import", "list", "show", "resolve"])
+    screens.add_argument("command", choices=["import", "list", "show", "resolve", "serve"])
     screens.add_argument("target", nargs="?", help="import: video file or folder; show/resolve: list id")
     screens.add_argument("--app", default="spotify", choices=sorted(pipeline.parsers.PARSERS))
     screens.add_argument("--name", help="import: the list's name (default: the file name)")
     screens.add_argument("--again", action="store_true", help="import: read files read before; resolve: redo matches")
     screens.add_argument("--fps", type=float, default=3.0, help="import: frames read per second of video")
     screens.add_argument("--csv", help="import/show: also write the list to this CSV file")
+    screens.add_argument("--port", type=int, default=8099, help="serve: the port on 127.0.0.1")
     return screens
 
 
 def run(args, spotify_store, make_client):
     db = spotify_store.db
     store.ensure(db)
+    if args.command == "serve":
+        from . import server
+        home = spotify_store.path.parent
+        screens = server.Screens(spotify_store.path, home / "screens" / "uploads",
+                                 os.environ.get("RECOMMENDER_TOKEN", "")).start()
+        if not screens.token:
+            logging.getLogger(__name__).warning("RECOMMENDER_TOKEN isn't set: anyone on the tailnet can upload")
+        httpd = server.serve(screens, port=args.port)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        return 0
     if args.command == "import":
         if not args.target:
             print("import needs a video file or folder", file=sys.stderr)

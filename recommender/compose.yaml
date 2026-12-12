@@ -15,3 +15,17 @@ services:
       - ${HOME}/recommender:/data                  # recommender.db, exports to import
       - ${HOME}/.config/recommender:/secrets       # spotify-token.json (mode 600, refreshed by the app)
       - /etc/localtime:/etc/localtime:ro           # log times in your time zone (stored times are UTC)
+
+  # Recordings sent from the phone (TaskDeck: Playlist recording) are read here; only the list goes back.
+  # 127.0.0.1:8099, reached as the Tailscale Service recommender-screens (README: Lists from screen recordings).
+  recommender-screens:
+    build: .
+    container_name: recommender-screens
+    restart: unless-stopped
+    network_mode: host
+    user: "${UID:-1000}:${GID:-1000}"
+    env_file: ${HOME}/.config/secrets.env  # RECOMMENDER_TOKEN
+    command: ["python", "-m", "recommender", "screens", "serve"]
+    volumes:
+      - ${HOME}/recommender:/data                  # recommender.db; videos kept in screens/uploads/
+      - /etc/localtime:/etc/localtime:ro

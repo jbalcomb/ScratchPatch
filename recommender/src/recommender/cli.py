@@ -47,7 +47,7 @@ def main(argv=None):
     screens.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO if args.verbose or args.command == "run" else logging.WARNING,
+    logging.basicConfig(level=logging.INFO if args.verbose or args.command in ("run", "serve") else logging.WARNING,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     home = Path(os.environ.get("RECOMMENDER_HOME", Path.home() / "recommender"))
