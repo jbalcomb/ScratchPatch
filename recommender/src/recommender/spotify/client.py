@@ -16,6 +16,7 @@ polling is a few thousand requests at most.
 import json
 import logging
 import random
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -77,6 +78,8 @@ class Client:
         self.clock = clock
         self._last = None
         self.requests = 0
+        # The capture loop and the boost button share one client (and one token refresh).
+        self._lock = threading.RLock()
 
     def get(self, path, **params):
         """GET a path like '/me/top/tracks'. Returns parsed JSON, or None for 204 (nothing playing)."""
@@ -101,6 +104,10 @@ class Client:
             page = self.get(page["next"])
 
     def _request(self, method, url, path):
+        with self._lock:
+            return self._request_locked(method, url, path)
+
+    def _request_locked(self, method, url, path):
         refreshed = False
         attempts = 0
         throttled = 0

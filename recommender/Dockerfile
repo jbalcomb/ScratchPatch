@@ -5,4 +5,4 @@ ENV PYTHONUNBUFFERED=1 \
     SPOTIFY_TOKEN_FILE=/secrets/spotify-token.json
 WORKDIR /app
 COPY src/ src/
-CMD ["python", "-m", "recommender", "spotify", "run"]
+CMD ["python", "-m", "recommender", "run"]

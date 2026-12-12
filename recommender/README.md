@@ -4,10 +4,13 @@ A personal recommendation engine: learn what James listens to and watches, and r
 Spotify first (recommendation playlists), then YouTube (a "Recommended" playlist) and Netflix / Prime Video
 (a page on the AI Workstation with links to titles).
 
-**Step 1, this folder so far: capture Spotify data.** A small service on the AI Workstation signs in to
+**Step 1: capture Spotify data.** A small service on the AI Workstation signs in to
 Spotify once, then keeps a SQLite store of every play (with the device and whether the track was cut short),
 your top tracks and artists, Liked Songs, followed artists and playlists. The privacy data export, once
-Spotify sends it, adds the full history with skip flags. No model yet: that's step 2 ([PLAN.md](PLAN.md)).
+Spotify sends it, adds the full history with skip flags.
+
+**Step 2: context and boosts** ([below](#context-and-boosts-step-2)): where you are, which machine is in use,
+and a boost button for a song you're really feeling. No model yet: that's step 3 ([PLAN.md](PLAN.md)).
 
 Python 3.10+, standard library only. Runs in its own Docker container.
 
@@ -103,9 +106,154 @@ gym). Giving each device a clear name in Spotify helps.
 cd recommender && PYTHONPATH=src python -m recommender spotify <command>
 ```
 
-`login`, `status`, `run` (the loop), `poll`, `recent`, `library` (one job each, for testing), `import-history PATH`.
+`login`, `status`, `run` (the loop; Docker runs `python -m recommender run`, which is this loop plus the context service), `poll`, `recent`, `library` (one job each, for testing), `import-history PATH`.
 Settings: `SPOTIFY_CLIENT_ID`, `SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:8899/callback`),
 `SPOTIFY_TOKEN_FILE` (default `~/.config/recommender/spotify-token.json`), `RECOMMENDER_HOME` (default `~/recommender`).
 
 Tests: `cd recommender && python -m pytest -q`. They use made-up data only: never commit a real export,
 token or database (`.gitignore` covers `data/`, `*.db`, the token file).
+
+## Context and boosts (step 2)
+
+The same container also runs a small **context service** on the workstation's `127.0.0.1:8097`, reached from
+the phone and the other machines as the Tailscale Service **https://recommender.tailc54221.ts.net**. It
+records, as timestamped events in the same `recommender.db`:
+
+* **Boosts.** Tap a button while a song plays and it gets +1 for that play, with how far into the track
+  you were, the device and the context. Tap three times and it's +3. That's a graded "how much I liked it"
+  signal on top of Like, finishing a track and skipping.
+* **Where the phone is.** [OwnTracks](https://owntracks.org) posts its location: home, gym, driving, out.
+* **Home Wi-Fi.** From OwnTracks' reports (on Wi-Fi or mobile data, and the network name when the phone
+  sends it), or from any automation app that can post on connect and disconnect.
+* **Which machines are in use.** A one-file agent on each PC reports active or idle once a minute.
+
+Nothing is decided at capture time. `python -m recommender context now` and `... context timeline` work out
+the context from the raw events with simple rules (`src/recommender/context/classify.py`), so the rules
+can change and be re-run over old data:
+
+| Label | When |
+|---|---|
+| `driving` | moving at 15 km/h or more, not on home Wi-Fi |
+| `gym` | inside the gym's circle |
+| `lab` | at home (home Wi-Fi, or inside the home circle) and the coding or AI workstation is in use |
+| `couch` | at home and the home theater PC is in use |
+| `home` | at home otherwise |
+| `out` | somewhere else, not driving: stores on an Instacart day, for one |
+| `laptop` | location unknown, a laptop in use |
+| `unknown` | no recent location and nothing in use |
+
+### Setup on the workstation
+
+1. **Make a token** the phone and the agents will send, and add it to the secrets file:
+   ```bash
+   cd ScratchPatch/recommender && docker compose build
+   echo "RECOMMENDER_TOKEN=$(docker compose run --rm -T recommender python -m recommender context token)" >> ~/.config/secrets.env
+   ```
+2. **Name your places, Wi-Fi and machines.** Copy [context.example.json](context.example.json) to
+   `~/recommender/context.json` and fill it in. For the home and gym coordinates, long-press the spot in
+   Google Maps and copy the numbers it shows. `home_ssids` is your Wi-Fi's name (all of them, if the
+   bands have different names). Under `machines`, use the names you'll give the agents (step 4 below) and say
+   what each is for: `lab`, `couch` or `laptop`. Edits apply at once, no restart. The file stays out of git.
+3. **Restart** with the new code: `git pull && docker compose up -d --build`. `docker logs recommender` shows
+   `context service on http://127.0.0.1:8097`.
+4. **Give it its Tailscale name.** In the Tailscale admin console, Services, **Define a Service**: name
+   `recommender`, endpoint `tcp:443`. Then on the workstation:
+   ```bash
+   sudo tailscale serve --service=svc:recommender --https=443 127.0.0.1:8097
+   ```
+   and approve the workstation as its host on the Services page (unless an auto-approver covers it), the same
+   as `budget`. Check with `curl https://recommender.tailc54221.ts.net/health` from another machine: it says `ok`.
+
+### The boost button (phone)
+
+The phone needs Tailscale on, as it already does for budget.
+
+**One tap from the home screen (recommended):** the free Android app **HTTP Shortcuts** (Play Store or
+F-Droid) puts a request on a home-screen button, no browser:
+
+1. New shortcut, **Regular shortcut**. Name `Boost`, pick an icon.
+2. Method **POST**, URL `https://recommender.tailc54221.ts.net/api/boost`.
+3. Request headers: `Authorization` = `Bearer <your token>`.
+4. Request body: custom text, type `application/json`, content `{"amount": 1, "source": "shortcut"}`.
+5. Response handling: show as a **toast** (it shows the song and the count, or "Nothing is playing").
+6. Long-press the shortcut, **Place on home screen**.
+
+**Or the page:** open `https://recommender.tailc54221.ts.net/?token=<your token>` once in Chrome (the
+token is saved in the page and removed from the address), then Chrome menu, **Add to Home screen**. It's a
+big +1 button that shows what it boosted. Adding `?go=1` to the home-screen link boosts as soon as it opens.
+
+A boost reads what's playing straight from Spotify, so it works for any device, the car included. If
+Spotify can't be reached it uses what the capture loop saw in the last two minutes.
+
+### Phone location and Wi-Fi (OwnTracks)
+
+Install **OwnTracks** (Play Store), then in its settings:
+
+1. **Connection**, mode **HTTP**. Host `https://recommender.tailc54221.ts.net/owntracks`.
+2. **Identification**: username anything (e.g. `james`), password = the token, device ID `phone`, tracker
+   ID two letters.
+3. **Monitoring mode**: **Significant** is the battery-friendly default and is enough for home and gym. For
+   driving, **Move** mode reports every few seconds while moving; use it if driving days look patchy in
+   `context timeline`. Advanced: "Locator interval" 60 s is a good middle ground.
+4. Give OwnTracks location permission **Allow all the time** and exempt it from battery optimization, or
+   Android stops it in the background.
+5. Optional: in **Regions**, add `Home` and `Gym` circles; the enter/leave events are stored too.
+
+The tap on the paper-plane icon sends a report now; `.../api/status?token=<token>` shows the last one.
+
+**Wi-Fi:** OwnTracks says whether the phone is on Wi-Fi or mobile data in every report, and the network
+name when Android lets it (often not, especially with a VPN like Tailscale on). On Wi-Fi inside the home
+circle counts as home Wi-Fi, which covers it. If you want the instant connect/disconnect moments too, have
+an automation app (Tasker or MacroDroid) POST on Wi-Fi change to
+`/api/wifi` with the same `Authorization` header and `{"connected": true, "ssid": "YourWifiName"}` (or
+`{"connected": false}`).
+
+### Activity agent (each PC)
+
+[agent/activity_agent.py](agent/activity_agent.py) is one Python file, standard library only. It sends
+`{"machine": "htpc", "active": true, "idle_s": 12}` once a minute: active means keyboard or mouse input in
+the last 5 minutes (on Linux, typing in an SSH session counts too). Nothing else leaves the machine unless
+you add `"report_app": true`, which also sends the name of the program in front (`Code.exe`, `kodi.exe`),
+handy for telling coding from gaming on a laptop.
+
+On each machine, make `~/.config/recommender/agent.json` (on Windows, `C:\Users\<you>\.config\recommender\agent.json`):
+
+```json
+{"url": "https://recommender.tailc54221.ts.net", "token": "<your token>", "machine": "htpc"}
+```
+
+Use the machine names from `context.json`: `coding-ws`, `ai-ws`, `htpc`, `laptop-1`, `laptop-2`, `laptop-3`
+(or your own). Test with `python activity_agent.py --once`: it prints what it sent.
+
+* **Windows** (needs Python 3 from python.org with "Add to PATH"): from the `agent` folder,
+  `powershell -ExecutionPolicy Bypass -File install-windows.ps1`. It copies the agent next to
+  `agent.json` and starts it hidden at every login.
+* **Linux**: the steps are at the top of [agent/recommender-activity.service](agent/recommender-activity.service)
+  (a systemd user service). Idle time comes from GNOME, `xprintidle` on X11, or `loginctl`; on a machine
+  you mostly use over SSH (the AI workstation), terminal typing is what counts.
+* **macOS**: `python3 activity_agent.py` from a login item or a launchd agent; idle time comes from `ioreg`.
+
+A laptop away from home with Tailscale off just misses its reports; that's fine.
+
+### New tables and commands
+
+| Table / view | What |
+|---|---|
+| `boosts` | One row per tap: `boosted_at`, `amount`, track, `progress_ms`, device, `segment_id` (the play in `segments`), `context` (JSON, the label and signals then) |
+| `segment_boosts`, `track_boosts` | Boost totals per play and per track |
+| `locations` | OwnTracks reports: `lat`, `lon`, `acc_m`, `vel_kmh`, `conn` (w/m/o), `ssid`, `inregions` |
+| `region_events` | OwnTracks region enter/leave |
+| `wifi_events` | Wi-Fi connect/disconnect posted by an automation app |
+| `machine_sessions` | Agent heartbeats folded into stretches: `machine`, `state` active/idle, `started_at`, `last_seen` |
+
+```bash
+docker compose run --rm recommender python -m recommender context now                 # context right now
+docker compose run --rm -T recommender python -m recommender context timeline --since 2026-12-01 > ~/recommender/timeline.csv
+```
+
+`timeline` writes every captured play with its context at the start, how much of it was heard, how it
+ended and its boosts: the table the model (step 3) learns from.
+
+Your location history lives only in `~/recommender/recommender.db` on the workstation, behind Tailscale.
+The service has no login page beyond the token, so don't expose port 8097 or the Tailscale Service publicly
+(no Funnel).

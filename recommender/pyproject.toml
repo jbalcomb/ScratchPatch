@@ -1,7 +1,7 @@
 [project]
 name = "recommender"
 version = "0.1.0"
-description = "Personal recommendation engine. Step 1: capture Spotify listening data into SQLite."
+description = "Personal recommendation engine: Spotify listening data, listening context and boosts, in SQLite."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

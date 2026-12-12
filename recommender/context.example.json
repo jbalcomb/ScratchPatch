@@ -1,0 +1,17 @@
+{
+  "_comment": "Copy to ~/recommender/context.json and fill in. Never commit the real one (it has your home's location).",
+  "places": {
+    "home": {"lat": 0.0, "lon": 0.0, "radius_m": 150},
+    "gym": {"lat": 0.0, "lon": 0.0, "radius_m": 120}
+  },
+  "home_ssids": ["YourWifiName", "YourWifiName-5G"],
+  "machines": {
+    "coding-ws": "lab",
+    "ai-ws": "lab",
+    "htpc": "couch",
+    "laptop-1": "laptop",
+    "laptop-2": "laptop",
+    "laptop-3": "laptop"
+  },
+  "driving_kmh": 15
+}
