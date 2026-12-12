@@ -29,6 +29,9 @@ class FakeService:
         self.statuses = [{**QUEUED, "status": "running", "step": "reading second 11 of 55", "page": 11, "pages": 55},
                          DONE]
         self.upload_answer = (202, QUEUED)
+        self.resumable = True    # False: a service from before /api/uploads (404)
+        self.drop_after = None   # bytes of a piece to take before hanging up, once
+        self.start_meta, self.data, self.finished = None, b"", 0
         fake = self
 
         class Handler(http_server.BaseHTTPRequestHandler):
@@ -38,14 +41,43 @@ class FakeService:
             def do_POST(self):
                 self._handle("POST")
 
+            def do_PUT(self):
+                self._handle("PUT")
+
             def _handle(self, method):
                 url = urllib.parse.urlsplit(self.path)
-                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                query = urllib.parse.parse_qs(url.query)
+                length = int(self.headers.get("Content-Length") or 0)
                 fake.requests.append((method, url.path))
                 fake.auth.append(self.headers.get("Authorization"))
+                if method == "PUT" and fake.drop_after is not None:
+                    fake.data += self.rfile.read(fake.drop_after)  # what got there before the drop is kept
+                    fake.drop_after = None
+                    self.close_connection = True
+                    self.connection.shutdown(2)
+                    return
+                body = self.rfile.read(length)
                 content_type = "application/json"
-                if method == "POST" and url.path == "/api/jobs":
-                    fake.uploads.append((urllib.parse.parse_qs(url.query), self.headers["Content-Type"], body))
+                if url.path.startswith("/api/uploads") and not fake.resumable:
+                    status, answer = 404, {"ok": False, "error": "not found"}
+                elif method == "POST" and url.path == "/api/uploads":
+                    fake.start_meta, fake.data = {k: v[0] for k, v in query.items()}, b""
+                    status, answer = 201, {"id": "a" * 32, "received": 0, "size": int(query["size"][0])}
+                elif method == "PUT" and url.path == "/api/uploads/" + "a" * 32:
+                    if int(query["offset"][0]) != len(fake.data):
+                        status, answer = 409, {"ok": False, "error": "wrong offset", "received": len(fake.data)}
+                    else:
+                        fake.data += body
+                        status, answer = 200, {"received": len(fake.data)}
+                elif method == "GET" and url.path == "/api/uploads/" + "a" * 32:
+                    status, answer = 200, {"received": len(fake.data), "size": int(fake.start_meta["size"])}
+                elif method == "POST" and url.path == "/api/uploads/" + "a" * 32 + "/finish":
+                    fake.finished += 1
+                    fake.uploads.append(({k: [v] for k, v in fake.start_meta.items() if k != "size"},
+                                         "video/mp4", fake.data))
+                    status, answer = fake.upload_answer
+                elif method == "POST" and url.path == "/api/jobs":
+                    fake.uploads.append((query, self.headers["Content-Type"], body))
                     status, answer = fake.upload_answer
                 elif url.path == "/api/health":
                     status, answer = 200, fake.health
@@ -73,6 +105,7 @@ class FakeService:
 @pytest.fixture
 def service(monkeypatch):
     monkeypatch.setattr(job, "POLL_SECONDS", 0.01)
+    monkeypatch.setattr(job, "PIECE_BYTES", 256 * 1024)
     fake = FakeService()
     yield fake
     fake.server.shutdown()
@@ -99,12 +132,13 @@ def test_sends_the_video_waits_and_saves_the_list(service, video):
     ctx = Context({}, on_status=lambda text, fraction: said.append((text, fraction)))
     report = run(service, ctx, video=str(video), name="Beast Mode", app="spotify")
     assert report.ok, report.error
-    assert service.requests == [("GET", "/api/health"), ("POST", "/api/jobs"), ("GET", "/api/jobs/7"),
-                                ("GET", "/api/jobs/7"), ("GET", "/api/jobs/7/tsv")]
+    up = "/api/uploads/" + "a" * 32
+    assert service.requests == [("GET", "/api/health"), ("POST", "/api/uploads")] + [("PUT", up)] * 4 + [
+        ("POST", up + "/finish"), ("GET", "/api/jobs/7"), ("GET", "/api/jobs/7"), ("GET", "/api/jobs/7/tsv")]
     assert set(service.auth) == {"Bearer s3cret"}
     params, content_type, body = service.uploads[0]
     assert params == {"file": [video.name], "app": ["spotify"], "name": ["Beast Mode"]}
-    assert content_type == "video/mp4" and body == video.read_bytes()
+    assert body == video.read_bytes()
     assert ("Workstation: reading second 11 of 55", 0.2) in said
     assert any(text.startswith("Sent ") for text, _ in said)
 
@@ -167,3 +201,25 @@ def test_ready_checks(service):
 def test_tsv_name():
     assert job.tsv_name('Road Trip: "Best"') == "Road Trip_ _Best_.tsv"
     assert job.tsv_name("...") == "list.tsv"
+
+
+def test_a_dropped_connection_carries_on_where_the_workstation_got_to(service, video, monkeypatch):
+    monkeypatch.setattr(job, "RETRIES", 3)
+    service.drop_after = 100_000  # the first piece is cut off part way
+    said = []
+    ctx = Context({}, on_status=lambda text, fraction: said.append(text))
+    ctx.sleep = lambda seconds: None
+    report = run(service, ctx, video=str(video), name="Beast Mode")
+    assert report.ok, report.error
+    assert service.uploads[0][2] == video.read_bytes() and service.finished == 1
+    up = "/api/uploads/" + "a" * 32
+    assert service.requests[2:5] == [("PUT", up), ("GET", up), ("PUT", up)]
+    assert any(text.startswith("Connection dropped; trying again") for text in said)
+
+
+def test_an_older_service_gets_the_whole_video_at_once(service, video):
+    service.resumable = False
+    report = run(service, video=str(video), name="Beast Mode")
+    assert report.ok, report.error
+    params, content_type, body = service.uploads[0]
+    assert ("POST", "/api/jobs") in service.requests and content_type == "video/mp4" and body == video.read_bytes()
