@@ -61,3 +61,19 @@ def test_from_env_is_off_until_signed_in(tmp_path, monkeypatch):
     assert gdrive.from_env() is None
     (tmp_path / "t.json").write_text(json.dumps({"refresh_token": "rt"}))
     assert isinstance(gdrive.from_env(), gdrive.Drive)
+
+
+def test_settings_drop_quotes_and_spaces(monkeypatch):
+    monkeypatch.setenv("GOOGLE_DRIVE_CLIENT_ID", ' "abc.apps.googleusercontent.com"\r')
+    monkeypatch.setenv("GOOGLE_DRIVE_CLIENT_SECRET", "'s3'")
+    s = gdrive.settings()
+    assert (s["client_id"], s["client_secret"]) == ("abc.apps.googleusercontent.com", "s3")
+
+
+def test_invalid_client_names_the_id_used(tmp_path, monkeypatch):
+    monkeypatch.setattr(gdrive, "_call", lambda *a, **k: (401, {"error": "invalid_client",
+                                                               "error_description": "The OAuth client was not found."}))
+    tokens = gdrive.Tokens("paste-client-id", "x", tmp_path / "t.json")
+    import pytest
+    with pytest.raises(gdrive.DriveError, match="'paste-client-id' here"):
+        tokens.login(say=lambda *_: None)
