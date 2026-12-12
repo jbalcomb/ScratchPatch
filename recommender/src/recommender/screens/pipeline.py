@@ -94,7 +94,7 @@ def read_video(path, service, *, fps=3.0, dense_fps=12.0, crop=None, frame_sourc
         if stop:
             stats["stopped_at"] = round(frame.time, 1)
             break
-    rows = drop_swapped(stitcher.result())
+    rows = drop_echoes(drop_swapped(stitcher.result()))
     for frame in stitcher.gaps:
         stats["warnings"].append(f"no overlap with the previous frames at frame {frame}: "
                                  "rows may be missing there (scrolled too fast?)")
@@ -111,6 +111,23 @@ def drop_swapped(rows):
     subtitles = Counter(normal(item.subtitle) for item, _ in rows)
     return [(item, row) for item, row in rows
             if not (len(row.frames) == 1 and subtitles[normal(item.title)] >= 2)]
+
+
+def drop_echoes(rows, reach=12):
+    """Drop rows read in only one frame that repeat a nearby row read in several: same artist, a
+    title that's the same or a garbled copy of it. A frame that couldn't be lined up (a fast swipe)
+    is appended whole, so its rows show up twice, once from it and once from the frames after."""
+    from difflib import SequenceMatcher
+    from .stitch import normal
+    keys = [(normal(item.title), normal(item.subtitle), len(row.frames)) for item, row in rows]
+    keep = []
+    for k, (title, sub, frames) in enumerate(keys):
+        echo = frames == 1 and any(
+            keys[q][2] > 1 and keys[q][1] == sub and SequenceMatcher(None, title, keys[q][0]).ratio() >= 0.4
+            for q in range(max(0, k - reach), min(len(keys), k + reach + 1)) if q != k)
+        if not echo:
+            keep.append(rows[k])
+    return keep
 
 
 def sha256(path):

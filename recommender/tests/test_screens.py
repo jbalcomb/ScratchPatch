@@ -219,3 +219,14 @@ def test_drop_swapped_rows():
     s.add_frame([Item("Song A", "The Band"), Item("Song B", "The Band"), Item("The Band", "eee")], 0)
     s.add_frame([Item("Song A", "The Band"), Item("Song B", "The Band")], 1)
     assert [i.title for i, _ in pipeline.drop_swapped(s.result())] == ["Song A", "Song B"]
+
+
+def test_drop_echoes_of_a_frame_that_did_not_line_up():
+    s = Stitcher()
+    s.add_frame([Item("Song A", "X"), Item("Song B", "Y")], 0)
+    s.add_frame([Item("Song C", "Z"), Item("Song D", "W")], 1)           # no overlap: appended
+    s.add_frame([Item("Song B", "Y"), Item("Song C", "Z"), Item("Song D", "W"), Item("Song E", "V")], 2)
+    s.add_frame([Item("Song C", "Z"), Item("Sorg D", "W"), Item("Song E", "V")], 3)
+    rows = pipeline.drop_echoes(s.result())
+    titles = [i.title for i, _ in rows]
+    assert titles.count("Song C") == 1 and "Song E" in titles
