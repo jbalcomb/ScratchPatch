@@ -35,10 +35,15 @@ class DriveError(Exception):
     pass
 
 
+def _env(name):
+    """A setting, without the spaces or quotes a pasted line can carry."""
+    return os.environ.get(name, "").strip().strip("'\"").strip()
+
+
 def settings():
     home = Path.home()
-    return {"client_id": os.environ.get("GOOGLE_DRIVE_CLIENT_ID", "").strip(),
-            "client_secret": os.environ.get("GOOGLE_DRIVE_CLIENT_SECRET", "").strip(),
+    return {"client_id": _env("GOOGLE_DRIVE_CLIENT_ID"),
+            "client_secret": _env("GOOGLE_DRIVE_CLIENT_SECRET"),
             "token_file": Path(os.environ.get("GOOGLE_DRIVE_TOKEN_FILE",
                                               home / ".config" / "recommender" / "google-drive-token.json")),
             "folder": os.environ.get("RECOMMENDER_DRIVE_FOLDER", "Recommender/playlists").strip("/ ")}
@@ -90,7 +95,9 @@ class Tokens:
             raise DriveError("GOOGLE_DRIVE_CLIENT_ID and GOOGLE_DRIVE_CLIENT_SECRET aren't set (README).")
         status, code = _call("POST", DEVICE_CODE_URL, form={"client_id": self.client_id, "scope": SCOPE})
         if status != 200:
-            raise DriveError(f"Google refused the sign-in: {_message(code)}")
+            hint = (f" GOOGLE_DRIVE_CLIENT_ID is {self.client_id!r} here: it should be the TaskDeck Phone client's "
+                    "ID, ending in .apps.googleusercontent.com." if code.get("error") == "invalid_client" else "")
+            raise DriveError(f"Google refused the sign-in: {_message(code)}.{hint}")
         url = code.get("verification_url") or code.get("verification_uri") or "https://www.google.com/device"
         say(f"On any device, open {url} and enter the code {code['user_code']}")
         interval, deadline = int(code.get("interval", 5)), time.monotonic() + int(code.get("expires_in", 1800))
@@ -210,6 +217,8 @@ def cli(command, files=()):
         print(f"Signed in. Lists go to {s['folder']}: {drive.folder_link()}")
         return 0
     if command == "status":
+        print(f"Client ID: {s['client_id'] or '(not set)'}; client secret: "
+              f"{'set, ' + str(len(s['client_secret'])) + ' characters' if s['client_secret'] else '(not set)'}")
         if not (s["client_id"] and s["client_secret"]):
             print("Not set up: GOOGLE_DRIVE_CLIENT_ID / GOOGLE_DRIVE_CLIENT_SECRET aren't set.")
         elif not tokens.signed_in():
