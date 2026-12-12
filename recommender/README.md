@@ -165,6 +165,34 @@ what it returns, not to the list itself.
 gives first line / other lines for anything else. Netflix and Prime Video show titles as artwork, not
 text, so OCR can't read them; their viewing-history exports (step 4) are the way in there.
 
+### How small can the videos get?
+
+A phone records the screen in colour at full resolution and 30-60 frames a second, with sound; reading uses
+none of the colour or sound and a fraction of the frames. `screens compress-test` finds out how far a
+recording can shrink and still give the same list: it reads the original, then makes smaller copies (codec,
+compression level, frame rate, width; always gray and silent), reads each one the same way and compares the
+lists row by row. It also measures keeping only the frames the reader can use, as PNG. Nothing goes into the
+database.
+
+Put 10-15 recordings in a folder, picked to be hard: dark and light screens, slow scrolls and fast flings,
+long lists, one from YouTube. Then:
+
+```bash
+mkdir -p ~/recommender/screens/test   # copy the recordings in (from screens/uploads/ or the phone)
+docker compose run --rm recommender-screens python -m recommender screens compress-test \
+    /data/screens/test --jobs 4 --csv /data/screens/test/results.csv
+```
+
+For each recording it lists every copy with its size, its share of the original, the OCR confidence and
+`same`, or how many rows were read differently, missing or extra (with examples). At the end, across all of
+them: each copy's size per minute of video, how many recordings it read the same, the smallest one that read
+every recording the same, and one step bigger for a margin.
+
+It reads every copy, so it takes about as long as importing each recording 16 times; `--jobs` reads several
+at once (tesseract gets one core each). `--variant h265:32:12:1080` (codec:crf:fps:width, repeatable) tests
+only the ones you name, for a second, finer round. `--keep DIR` keeps the copies and frames to look at.
+
+
 ## The store
 
 `~/recommender/recommender.db` (SQLite). Every API object is also kept whole in a `raw` column.

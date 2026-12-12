@@ -9,6 +9,14 @@
   show ID [--tsv FILE]  one list, row by row
   resolve [ID]          Spotify lists: look each row up and store its track URI (needs sign-in);
                         without ID, every Spotify list with unmatched rows
+  compress-test VIDEO|FOLDER
+                        how small a recording can get and still read the same: smaller copies
+                        (codec, compression, frame rate, width) are read and compared with the
+                        original's list; nothing is saved (screens/compress.py)
+       --variant h265:28:12:1080       test only these (codec:crf:fps:width; repeat it)
+       --jobs 4                        read this many copies at once
+       --keep DIR                      keep the copies and frames there
+       --csv FILE                      every number, for a spreadsheet
   serve                 the screens service: recordings in over HTTP from the phone (TaskDeck's
                         Playlist recording job), lists out (screens/server.py)
        --port 8101      listens on 127.0.0.1 only; Tailscale Serve (port 8447) is the way in
@@ -26,7 +34,7 @@ from .ocr import OcrError
 
 def add_parser(sub):
     screens = sub.add_parser("screens", help="lists read from phone screen recordings")
-    screens.add_argument("command", choices=["import", "list", "show", "resolve", "serve"])
+    screens.add_argument("command", choices=["import", "list", "show", "resolve", "compress-test", "serve"])
     screens.add_argument("target", nargs="?", help="import: video file or folder; show/resolve: list id")
     screens.add_argument("--app", default="spotify", choices=sorted(pipeline.parsers.PARSERS))
     screens.add_argument("--name", help="import: the list's name (default: the file name)")
@@ -34,6 +42,10 @@ def add_parser(sub):
     screens.add_argument("--fps", type=float, default=3.0, help="import: frames read per second of video")
     screens.add_argument("--tsv", help="import/show: also write the list to this TSV file")
     screens.add_argument("--port", type=int, default=8101, help="serve: the port on 127.0.0.1")
+    screens.add_argument("--variant", action="append", help="compress-test: codec:crf:fps:width (repeatable)")
+    screens.add_argument("--jobs", type=int, default=1, help="compress-test: copies read at once")
+    screens.add_argument("--keep", help="compress-test: keep the copies and frames in this folder")
+    screens.add_argument("--csv", help="compress-test: write every number to this CSV file")
     return screens
 
 
@@ -56,6 +68,21 @@ def run(args, spotify_store, make_client):
         except KeyboardInterrupt:
             pass
         return 0
+    if args.command == "compress-test":
+        from . import compress
+        if not args.target:
+            print("compress-test needs a video file or folder", file=sys.stderr)
+            return 2
+        try:
+            variants = [compress.Variant.parse(v) for v in args.variant] if args.variant else None
+            return compress.run(args.target, args.app, variants=variants, keep=args.keep, jobs=args.jobs,
+                                csv_path=args.csv, fps=args.fps)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
+        except (FrameError, OcrError) as error:
+            print(error, file=sys.stderr)
+            return 1
     if args.command == "import":
         if not args.target:
             print("import needs a video file or folder", file=sys.stderr)
