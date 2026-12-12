@@ -8,10 +8,6 @@ Every job setting marked `secret=True` (API keys, the Google service-account key
 * **Planned:** one copy of every key on the AI Workstation, which the phone and TaskDeck Desktop fetch and
   keep a copy of, with an encrypted backup file as the way back in (below, "Plan").
 
-The keys in use now are temporary. Once the keys service takes over, they come out of the shared notes and every
-one is replaced with a new key (the workstation's `secrets.env` included), so never copy a key into code, docs or
-tests, or rely on its value: reach it through its named credential.
-
 ## Named credentials (2026-12-08)
 
 A plug-in names the credential on its secret setting:
