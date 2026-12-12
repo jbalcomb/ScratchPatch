@@ -298,6 +298,11 @@ def send(method: str, url: str, body: Any = None, headers: dict[str, str] | None
             err = _network_error(exc, url, timeout)
             _record(method, url, started, sent=sent, error=str(err), **timing)
             raise err from None
+        except BaseException:
+            # E.g. Cancel raised from a body's progress callback mid-upload: the connection is half-way
+            # through a request, so it can't be used again.
+            _drop(parts)
+            raise
         if resp.will_close:
             _drop(parts)
         out = Response(resp.status, {k.lower(): v for k, v in resp.getheaders()}, data)

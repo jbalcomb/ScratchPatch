@@ -103,6 +103,28 @@ Spotify row up and stores its track URI (and album, duration) like any other tra
 7. Rename the video after the list (`Road Trip Mix.mp4`) or pass `--name`. Android names recordings
    `Screen_recording_2026…`.
 
+### Sending recordings from the phone (TaskDeck)
+
+A long recording is too big to attach anywhere (a 55-second one passes 30 MB). TaskDeck's **Playlist
+recording** job sends it straight from the phone to the workstation over Tailscale; the `recommender-screens`
+container reads it with the same import as above, and only the list comes back (shown on the phone, and saved
+as a small CSV beside the video). Setup, once:
+
+1. It uses the context service's `RECOMMENDER_TOKEN` from `~/.config/secrets.env` (made in the context
+   setup below). Without it anyone on the tailnet could send videos.
+2. `docker compose up -d --build` starts `recommender-screens` with the rest. Check:
+   `curl -s http://127.0.0.1:8099/api/health` (it says whether ffmpeg and tesseract are there).
+3. Publish it as the Tailscale Service `recommender-screens`: define it (port 443) in the Tailscale admin
+   console (Services), then `sudo tailscale serve --service=svc:recommender-screens --https=443 http://127.0.0.1:8099`,
+   and approve the workstation as its host if asked. Check from the phone's browser:
+   `https://recommender-screens.tailc54221.ts.net/api/health`.
+4. In TaskDeck, open **Playlist recording**, tap the tune icon and paste the token.
+
+Videos sent this way are kept in `~/recommender/screens/uploads/`; the lists go into `recommender.db` like any
+other import (`screens list`, `show`, `resolve` work on them). A video sent twice is read once. The service
+reads one video at a time; a 1-minute recording takes about a minute. Endpoints are listed at the top of
+`src/recommender/screens/server.py`.
+
 ### Importing
 
 Copy the videos into `~/recommender/screens/` on the workstation (Syncthing, USB, anything), then:
@@ -159,7 +181,7 @@ cd recommender && PYTHONPATH=src python -m recommender spotify <command>
 ```
 
 `login`, `status`, `run` (the loop; Docker runs `python -m recommender run`, which is this loop plus the context service), `poll`, `recent`, `library` (one job each, for testing), `import-history PATH`.
-And `python -m recommender screens import|list|show|resolve` (above; needs `ffmpeg` and `tesseract`
+And `python -m recommender screens import|list|show|resolve|serve` (above; needs `ffmpeg` and `tesseract`
 installed outside Docker).
 Settings: `SPOTIFY_CLIENT_ID`, `SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:8899/callback`),
 `SPOTIFY_TOKEN_FILE` (default `~/.config/recommender/spotify-token.json`), `RECOMMENDER_HOME` (default `~/recommender`).

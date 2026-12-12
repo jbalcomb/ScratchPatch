@@ -7,7 +7,7 @@ BUILTIN = {"budget_reconcile", "budget_upload", "case_convert", "courier_send", 
            "discord_capture", "dll_parse", "exe_parse", "extract_archive", "hash_text", "home_jobs",
            "json_format", "pdf_parser", "pdf_parser_jobs", "photo_ocr_capture", "photo_ocr_cork_board", "photo_ocr_find_product",
            "photo_ocr_handwritten_note", "photo_ocr_product_photo", "photo_ocr_reconcile",
-           "photo_ocr_review", "photo_ocr_shopping", "photo_ocr_unmatched", "save_page", "text_stats",
+           "photo_ocr_review", "photo_ocr_shopping", "photo_ocr_unmatched", "playlist_recording", "save_page", "text_stats",
            "tip_split", "unit_convert", "voice_rec"}
 
 

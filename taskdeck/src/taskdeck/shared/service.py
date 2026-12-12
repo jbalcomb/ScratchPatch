@@ -1,6 +1,6 @@
 """A JSON service on the AI Workstation, reached over Tailscale at the address in a job setting.
 
-Shared by the jobs that talk to such services (Photo OCR, PDF Parser): the request, with the service's
+Shared by the jobs that talk to such services (Photo OCR, PDF Parser, Playlist recording): the request, with the service's
 ``{"error": ...}`` or a network failure turned into a StepError that says why (e.g. the phone isn't on
 Tailscale); the checks of the address as entered; and GET /api/health.
 """
@@ -8,6 +8,7 @@ Tailscale); the checks of the address as entered; and GET /api/health.
 from __future__ import annotations
 
 import json
+import os
 import urllib.parse
 from typing import Any
 
@@ -28,10 +29,15 @@ def _cut_off(exc: http.HttpError) -> bool:
 
 
 class Service:
-    def __init__(self, name: str, example_url: str, setting: str = "service_url"):
+    def __init__(self, name: str, example_url: str, setting: str = "service_url", token_setting: str = ""):
         self.name = name                # as the user knows it: "photo OCR service"
         self.example_url = example_url  # shown when the address is malformed
         self.setting = setting          # the job setting that holds the address
+        self.token_setting = token_setting  # the job setting that holds its token (sent as a Bearer token), if any
+
+    def headers(self, settings: dict[str, Any]) -> dict[str, str]:
+        token = str(settings.get(self.token_setting) or "").strip() if self.token_setting else ""
+        return {"Authorization": f"Bearer {token}"} if token else {}
 
     def base_url(self, settings: dict[str, Any]) -> str:
         return str(settings.get(self.setting) or "").strip().rstrip("/")
@@ -53,8 +59,9 @@ class Service:
         if params:
             url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         if files:
-            return url, http.post_multipart(url, list(fields), list(files), timeout=timeout)
-        return url, http.request(method, url, json_body=json_body, timeout=timeout)
+            return url, http.post_multipart(url, list(fields), list(files), headers=self.headers(settings),
+                                            timeout=timeout)
+        return url, http.request(method, url, json_body=json_body, headers=self.headers(settings), timeout=timeout)
 
     def call(self, settings: dict[str, Any], method: str, path: str, *, params: dict[str, Any] | None = None,
              json_body: Any = None, fields: list[tuple[str, str]] = (), files: list[tuple[str, str, bytes]] = (),
@@ -73,6 +80,30 @@ class Service:
             raise StepError(f"{self.base_url(settings)} didn't answer like the {self.name}. Check the service URL.")
         return data
 
+    def send_file(self, settings: dict[str, Any], path: str, body: Any, *, params: dict[str, Any] | None = None,
+                  content_type: str = "application/octet-stream", timeout: float = 300) -> dict[str, Any]:
+        """POST one file as the raw request body, streamed: ``body`` is a sized file-like (see ``FileBody``), so a
+        large video is never all in memory. -> the JSON object the service answered."""
+        url = self.base_url(settings) + path
+        if params:
+            url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        headers = {**self.headers(settings), "Content-Type": content_type, "Content-Length": str(len(body)),
+                   "Accept": "application/json"}
+        try:
+            resp = http.send("POST", url, body=body, headers=headers, timeout=timeout)
+        except http.HttpError as exc:
+            if _cut_off(exc):
+                raise StepError(f"The {self.name} closed the connection while the file was being sent: it most "
+                                f"likely refused the upload (too big for it?), or restarted. ({exc})") from None
+            raise StepError(self._error(exc, url)) from None
+        if resp.status >= 400:
+            body_text = resp.body.decode("utf-8", errors="replace")
+            raise StepError(self._error(http.HttpError(f"HTTP {resp.status}", resp.status, body_text), url))
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise StepError(f"{self.base_url(settings)} didn't answer like the {self.name}. Check the service URL.")
+        return data
+
     def fetch(self, settings: dict[str, Any], path: str, *, params: dict[str, Any] | None = None,
               timeout: float = 30) -> bytes:
         """A file the service serves (a photo, a page): its bytes. An error status or a network failure becomes a
@@ -81,7 +112,7 @@ class Service:
         if params:
             url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
         try:
-            resp = http.send("GET", url, timeout=timeout)
+            resp = http.send("GET", url, headers=self.headers(settings), timeout=timeout)
         except http.HttpError as exc:
             raise StepError(self._error(exc, url)) from None
         if resp.status >= 400:
@@ -126,3 +157,40 @@ class Service:
         if answer.get("ok") is not True:
             return None, [Problem(f"the {self.name} isn't ready (its health check failed).", fix="recheck")]
         return answer, []
+
+
+class FileBody:
+    """A file read as it is sent (for :meth:`Service.send_file`): its size for Content-Length, and
+    ``on_sent(bytes_sent)`` every ``report_every`` bytes for a progress bar."""
+
+    def __init__(self, path: str, on_sent: Any = None, report_every: int = 512 * 1024):
+        self.path = path
+        self.size = os.path.getsize(path)
+        self.on_sent = on_sent
+        self.report_every = report_every
+        self._file = open(path, "rb")  # noqa: SIM115: closed by close(), after the request
+        self._reported = 0
+
+    def __len__(self) -> int:
+        return self.size
+
+    def read(self, n: int = -1) -> bytes:
+        out = self._file.read(n)
+        sent = self._file.tell()
+        if self.on_sent and out and (sent - self._reported >= self.report_every or sent == self.size):
+            self._reported = sent
+            self.on_sent(sent)
+        return out
+
+    def seek(self, offset: int, whence: int = 0) -> int:  # http.send rewinds it to retry on a stale connection
+        self._reported = 0
+        return self._file.seek(offset, whence)
+
+    def close(self) -> None:
+        self._file.close()
+
+    def __enter__(self) -> "FileBody":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
