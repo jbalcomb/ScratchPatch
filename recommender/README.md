@@ -114,10 +114,17 @@ as a small CSV beside the video). Setup, once:
    setup below). Without it anyone on the tailnet could send videos.
 2. `docker compose up -d --build` starts `recommender-screens` with the rest. Check:
    `curl -s http://127.0.0.1:8099/api/health` (it says whether ffmpeg and tesseract are there).
-3. Publish it as the Tailscale Service `recommender-screens`: define it (port 443) in the Tailscale admin
-   console (Services), then `sudo tailscale serve --service=svc:recommender-screens --https=443 http://127.0.0.1:8099`,
-   and approve the workstation as its host if asked. Check from the phone's browser:
-   `https://recommender-screens.tailc54221.ts.net/api/health`.
+3. Give it an address the phone can reach. A Tailscale Service (`tailscale serve --service=...`) only works
+   when the workstation is a tagged node; iMustAi isn't (it answers "service hosts must be tagged nodes").
+   Either of these works:
+   * **Quick:** serve it on the workstation's own name, on its own port:
+     `sudo tailscale serve --bg --https=8099 http://127.0.0.1:8099`. The address is
+     `https://imustai.tailc54221.ts.net:8099`; put it in the job's **Screens service URL** setting.
+   * **Like pdf-parser:** a Tailscale sidecar container `ts-recommender-screens` in `~/develai/docker-compose.yml`
+     forwarding to `localhost:8099`, which gives it its own name, `https://recommender-screens.tailc54221.ts.net`
+     (the job's default, so only the token needs pasting).
+
+   Check from the phone's browser: `<address>/api/health`.
 4. In TaskDeck, open **Playlist recording**, tap the tune icon and paste the token.
 
 Videos sent this way are kept in `~/recommender/screens/uploads/`; the lists go into `recommender.db` like any

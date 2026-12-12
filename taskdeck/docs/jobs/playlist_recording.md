@@ -14,7 +14,8 @@ else: a 55-second recording is past 30 MB, a 3-minute one a few hundred.
 2. On the phone, connect Tailscale.
 3. Open the job, tap the **tune** icon and paste the **Token** (`RECOMMENDER_TOKEN` from
    `~/.config/secrets.env` on the workstation; kept in the vault as the `recommender_token` credential). The
-   **Screens service URL** defaults to `https://recommender-screens.tailc54221.ts.net`.
+   **Screens service URL** defaults to `https://recommender-screens.tailc54221.ts.net`; if the workstation
+   serves it on its own name instead, set it to that address (e.g. `https://imustai.tailc54221.ts.net:8099`).
 
 When the job opens it checks `GET /api/health`: it says when the service is down, when the phone isn't on
 Tailscale, when ffmpeg or tesseract is missing there, and when the token is needed but not set.

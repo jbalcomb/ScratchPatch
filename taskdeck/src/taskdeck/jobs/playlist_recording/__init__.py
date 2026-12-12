@@ -160,7 +160,8 @@ class PlaylistRecording(JobPlugin):
     )
     settings = (
         Field.text("service_url", "Screens service URL", required=True, default=DEFAULT_URL,
-                   help="The workstation's Tailscale Service address (recommender/README.md)."),
+                   help="The workstation's address for the screens service, e.g. "
+                        "https://imustai.tailc54221.ts.net:8099 (recommender/README.md)."),
         Field.text("token", "Token", secret=True, credential="recommender_token",
                    help="RECOMMENDER_TOKEN from ~/.config/secrets.env on the workstation."),
         WIFI_ONLY,

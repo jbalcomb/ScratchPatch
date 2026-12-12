@@ -20,7 +20,7 @@ services:
       - /etc/localtime:/etc/localtime:ro           # log times in your time zone (stored times are UTC)
 
   # Recordings sent from the phone (TaskDeck: Playlist recording) are read here; only the list goes back.
-  # 127.0.0.1:8099, reached as the Tailscale Service recommender-screens (README: Lists from screen recordings).
+  # 127.0.0.1:8099; how the phone reaches it: README, Sending recordings from the phone.
   recommender-screens:
     build: .
     container_name: recommender-screens
