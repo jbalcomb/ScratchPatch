@@ -113,11 +113,11 @@ as a small CSV beside the video). Setup, once:
 1. It uses the context service's `RECOMMENDER_TOKEN` from `~/.config/secrets.env` (made in the context
    setup below). Without it anyone on the tailnet could send videos.
 2. `docker compose up -d --build` starts `recommender-screens` with the rest. Check:
-   `curl -s http://127.0.0.1:8099/api/health` (it says whether ffmpeg and tesseract are there).
+   `curl -s http://127.0.0.1:8101/api/health` (it says whether ffmpeg and tesseract are there).
 3. Serve it on the workstation's Tailscale name, port 8447 (the next one after 8443-8446; the workstation
    isn't a tagged node, so Tailscale Services don't work there):
    ```bash
-   sudo tailscale serve --bg --https=8447 http://127.0.0.1:8099
+   sudo tailscale serve --bg --https=8447 http://127.0.0.1:8101
    ```
    Check from the phone's browser: `https://imustai.tailc54221.ts.net:8447/api/health`. That's the job's default address.
 4. In TaskDeck, open **Playlist recording**, tap the tune icon and paste the token.
@@ -193,7 +193,7 @@ token or database (`.gitignore` covers `data/`, `*.db`, the token file).
 
 ## Context and boosts (step 2)
 
-The same container also runs a small **context service** on the workstation's `127.0.0.1:8097`, reached from
+The same container also runs a small **context service** on the workstation's `127.0.0.1:8100`, reached from
 the phone and the other machines at **https://imustai.tailc54221.ts.net:8448** (Tailscale Serve). It
 records, as timestamped events in the same `recommender.db`:
 
@@ -233,10 +233,10 @@ can change and be re-run over old data:
    bands have different names). Under `machines`, use the names you'll give the agents (step 4 below) and say
    what each is for: `lab`, `couch` or `laptop`. Edits apply at once, no restart. The file stays out of git.
 3. **Restart** with the new code: `git pull && docker compose up -d --build`. `docker logs recommender` shows
-   `context service on http://127.0.0.1:8097`.
+   `context service on http://127.0.0.1:8100`.
 4. **Serve it on the workstation's Tailscale name**, port 8448:
    ```bash
-   sudo tailscale serve --bg --https=8448 http://127.0.0.1:8097
+   sudo tailscale serve --bg --https=8448 http://127.0.0.1:8100
    ```
    Check with `curl https://imustai.tailc54221.ts.net:8448/health` from another machine: it says `ok`.
 
@@ -331,5 +331,5 @@ docker compose run --rm -T recommender python -m recommender context timeline --
 ended and its boosts: the table the model (step 3) learns from.
 
 Your location history lives only in `~/recommender/recommender.db` on the workstation, behind Tailscale.
-The service has no login page beyond the token, so don't expose port 8097 or 8448 publicly
+The service has no login page beyond the token, so don't expose port 8100 or 8448 publicly
 (no Funnel).

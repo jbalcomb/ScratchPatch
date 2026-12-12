@@ -1,6 +1,6 @@
 """The context service: boost button, phone location, Wi-Fi and machine activity in.
 
-Listens on 127.0.0.1:8097 only; Tailscale Serve on the workstation's name is the way in from the
+Listens on 127.0.0.1:8100 only; Tailscale Serve on the workstation's name is the way in from the
 phone and the other machines (https://imustai.tailc54221.ts.net:8448). Every endpoint but
 /health and the page itself needs the token (RECOMMENDER_TOKEN), sent as any of:
 
@@ -31,7 +31,7 @@ from . import boost, classify, store
 
 log = logging.getLogger(__name__)
 
-DEFAULT_PORT = 8097
+DEFAULT_PORT = 8100
 MAX_BODY = 256 * 1024
 
 

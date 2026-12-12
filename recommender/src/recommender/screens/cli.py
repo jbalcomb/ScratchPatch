@@ -11,7 +11,7 @@
                         without ID, every Spotify list with unmatched rows
   serve                 the screens service: recordings in over HTTP from the phone (TaskDeck's
                         Playlist recording job), lists out (screens/server.py)
-       --port 8099      listens on 127.0.0.1 only; Tailscale Serve (port 8447) is the way in
+       --port 8101      listens on 127.0.0.1 only; Tailscale Serve (port 8447) is the way in
 """
 
 import logging
@@ -33,7 +33,7 @@ def add_parser(sub):
     screens.add_argument("--again", action="store_true", help="import: read files read before; resolve: redo matches")
     screens.add_argument("--fps", type=float, default=3.0, help="import: frames read per second of video")
     screens.add_argument("--csv", help="import/show: also write the list to this CSV file")
-    screens.add_argument("--port", type=int, default=8099, help="serve: the port on 127.0.0.1")
+    screens.add_argument("--port", type=int, default=8101, help="serve: the port on 127.0.0.1")
     return screens
 
 

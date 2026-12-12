@@ -2,7 +2,7 @@
 
 A recording too big to send anywhere else goes from the phone (TaskDeck's "Playlist recording" job) to the
 workstation over Tailscale; it's read here with the same pipeline as `screens import`, and only the list
-(a few KB) goes back. Listens on 127.0.0.1:8099 only; Tailscale Serve on the workstation's
+(a few KB) goes back. Listens on 127.0.0.1:8101 only; Tailscale Serve on the workstation's
 name is the way in (https://imustai.tailc54221.ts.net:8447).
 
 When RECOMMENDER_TOKEN is set, every endpoint but /api/health needs it as `Authorization: Bearer <token>`
@@ -39,7 +39,7 @@ from .ocr import OcrError
 
 log = logging.getLogger(__name__)
 
-DEFAULT_PORT = 8099
+DEFAULT_PORT = 8101
 MAX_UPLOAD_MB = 2048   # a 5-minute 1080p recording is about 300 MB
 KEEP_JOBS = 50
 CHUNK = 1 << 20

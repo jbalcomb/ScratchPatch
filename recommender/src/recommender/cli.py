@@ -29,7 +29,7 @@ context commands (boost button, phone location, Wi-Fi, machine activity; see con
   timeline         every captured play with its context and boosts, as CSV (--since DATE)
 
   RECOMMENDER_TOKEN   the token the phone and the activity agents send
-  CONTEXT_PORT        default 8097 (listens on 127.0.0.1 only; Tailscale is the way in)
+  CONTEXT_PORT        default 8100 (listens on 127.0.0.1 only; Tailscale is the way in)
   CONTEXT_SETTINGS    default $RECOMMENDER_HOME/context.json (places, home Wi-Fi, machines)
 """
 
