@@ -114,7 +114,11 @@ A row is replaced when a more official one is in the same account for the same a
 later (a purchase posts a day or two after it's made). The rows the job wrote last time match their own bank
 transactions, so they're replaced too; whatever is left over is yours and stays. A Cash row on TimeLine with the
 same date and description as a Cash tab entry but another amount is that entry from before its amount was
-changed, so it's dropped too. A typed row's balance carries on
+changed, so it's dropped too.
+
+**Write to sheet checks TimeLine first.** It reads TimeLine again and writes nothing if TimeLine has changed since
+the preview was made (run Update budget again), and the run itself stops if a row typed there that nothing
+replaced would be missing from what it writes. A typed row's balance carries on
 top of the bank's running balance, so the balances match the bank's screen rather than the export. A typed row
 counts like any other transaction: against its SnapShot line (its Category, or a Description that is a line's
 name) and in the weekly targets. Dated after the bank data ends, it also stands in for what would be expected that

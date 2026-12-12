@@ -83,14 +83,20 @@ def _restated(typed: list[Txn], cash_tab: list[Txn]) -> tuple[list[Txn], list[Tx
     """TimeLine's Cash rows that are a Cash tab entry written there before, whose amount has since been changed on
     the Cash tab (same date and description): left out, so the old amount doesn't stay on as a row of its own.
     Returns the TimeLine rows left, and the Cash tab entries not used for that."""
+    def key(t: Txn):
+        return t.date, t.description.strip().lower()
+
+    # An entry still on TimeLine at its own amount too keeps covering that row.
+    exact = {(key(t), t.amount) for t in typed if t.account == CASH}
+    entered = {(key(c), c.amount) for c in cash_tab}
     free = list(cash_tab)
     left = []
     for t in typed:
-        same = next((c for c in free if t.account == CASH and c.date == t.date and c.amount != t.amount
-                     and c.description.strip().lower() == t.description.strip().lower()), None)
+        same = next((c for c in cash_tab if t.account == CASH and key(c) == key(t) and c.amount != t.amount
+                     and (key(t), t.amount) not in entered), None)
         if same is None:
             left.append(t)
-        else:
+        elif (key(same), same.amount) not in exact and same in free:
             free.remove(same)
     return left, free
 
@@ -102,3 +108,18 @@ def merge(bank: list[Txn], cash_tab: list[Txn], typed: list[Txn], start: date) -
     cash = _unmatched(cash_tab, official)
     typed, free = _restated([t for t in typed if t.date >= start], cash_tab)
     return cash + _unmatched(typed, official + free)
+
+
+def keys(txns: list[Txn]) -> list[str]:
+    """Each transaction as "date|account|cents": what TimeLine's rows are checked by before a write."""
+    return sorted(f"{t.date.isoformat()}|{t.account}|{t.amount}" for t in txns)
+
+
+def row_keys(rows: list[list]) -> list[str]:
+    """The same for rows laid out for the TimeLine tab (header first)."""
+    out = []
+    for r in rows[1:]:
+        day, account = sheet_date(str(r[0])), NICKNAMES.get(str(r[1]).lower())
+        if day and account:
+            out.append(f"{day.isoformat()}|{account}|{round(float(r[4]) * 100)}")
+    return sorted(out)

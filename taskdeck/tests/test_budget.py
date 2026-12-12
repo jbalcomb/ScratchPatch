@@ -382,6 +382,13 @@ def test_one_run_updates_every_tab(monkeypatch, items):
         ("TimeLine", False), ("Projected", False), ("ThisWeek", True), ("Reconcile (auto)", True), ("Savings", True)]
     assert written[-1][1] == "A:J"  # the typed columns are left alone
 
+    # TimeLine changed after the preview (a row typed there since): nothing is written.
+    written.clear()
+    monkeypatch.setattr(budget.sheets, "read_timeline",
+                        lambda settings, names: [typed("2026-10-20", "checking", "GAS", -2000)])
+    ok, message = budget.PLUGIN.try_commit(report.result.payload, budget.PLUGIN.resolve_settings({}))[:2]
+    assert not ok and "TimeLine has changed" in message and written == []
+
 
 def test_candidates_turn_what_was_typed_into_the_serve_address(monkeypatch):
     monkeypatch.setattr(data.tailscale, "full_name",
@@ -799,3 +806,15 @@ def test_pending_money_in_comes_first_within_a_day(items):
     day = [r for r in tl.rows if r.date == date(2026, 12, 9) and r.kind == timeline.ACTUAL]
     assert day[0].description == "ACH CREDIT STRIPE Instacart"
     assert min(r.balances["checking"] for r in day) >= 0
+
+
+def test_a_cash_row_still_at_its_own_amount_is_not_taken_for_a_changed_one():
+    cash = [cash_entry("2026-12-09", "Found money", 4700)]
+    previous = [typed("2026-12-09", "cash", "Found money", 4700), typed("2026-12-09", "cash", "Found money", 6800)]
+    assert ledger.merge([], cash, previous, date(2026, 9, 1)) == cash  # one $47, no old $68
+
+
+def test_pending_rows_typed_on_timeline_are_written_back():
+    rows = [["Date", "Account", "Description", "Category", "Amount"],
+            ["12/9/2026", "Daily", "ACH CREDIT STRIPE Instacart (pending)", "Instacart", 853.95]]
+    assert ledger.row_keys(rows) == ledger.keys([typed("2026-12-09", "checking", "x", 85395)])
