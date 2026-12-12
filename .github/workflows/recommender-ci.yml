@@ -1,0 +1,26 @@
+name: Recommender CI
+
+on:
+  push:
+    paths:
+      - "recommender/**"
+      - ".github/workflows/recommender-ci.yml"
+  pull_request:
+    paths:
+      - "recommender/**"
+      - ".github/workflows/recommender-ci.yml"
+
+defaults:
+  run:
+    working-directory: recommender
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - run: pytest -q

@@ -15,6 +15,7 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
 | [CrossMess/](CrossMess/) | Courier: a cross-device message bus. So far, the signed envelope, the fixed screening stage every message passes before any device acts on it, and the gateway and private ntfy broker with install scripts. |
 | [photo-ocr/](photo-ocr/) | Photo OCR: phone photos of receipts and products read by local models on the AI Workstation, checked and reviewed, then used for a shopping list and for matching receipts to the bank transactions in budget. Immich holds the photos; one Docker service behind Tailscale; TaskDeck jobs on the phone. |
 | [pdf-parser/](pdf-parser/) | PDF Parser: a PDF from the phone becomes a folder of text (with fonts and positions), tables, images and OCR, plus a manifest for rebuilding the document later. Images get heuristic checks, then the local vision model, with retries. Docker service on the AI Workstation; a TaskDeck job on the phone. |
+| [recommender/](recommender/) | Recommender: a personal recommendation engine for Spotify, then YouTube, Netflix and Prime Video. So far, a Docker service on the AI Workstation that captures Spotify listening (plays with device and skips, top items, Liked Songs, playlists) into SQLite, plus an importer for Spotify's privacy export. |
 
 ## Conventions
 

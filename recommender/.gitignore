@@ -1,0 +1,6 @@
+# Personal data and tokens stay local
+data/
+*.db
+*.sqlite3
+.env
+spotify-token.json
