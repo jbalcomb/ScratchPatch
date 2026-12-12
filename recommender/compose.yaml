@@ -1,4 +1,6 @@
-# Recommendation engine: the Spotify capture loop. From this folder: docker compose up -d --build
+# Recommendation engine: the Spotify capture loop, plus the context service (boost button, phone
+# location, machine activity) on 127.0.0.1:8097, reached through Tailscale Service `recommender`.
+# From this folder: docker compose up -d --build
 # Before the first start: mkdir -p ~/recommender ~/.config/recommender, then sign in (README, Setup step 4).
 services:
   recommender:
@@ -6,12 +8,13 @@ services:
     container_name: recommender
     restart: unless-stopped
     # Host networking, like budget: `login` can catch Spotify's redirect on the workstation's
-    # 127.0.0.1:8899 if you sign in from a browser on the workstation. Nothing listens otherwise.
+    # 127.0.0.1:8899 if you sign in from a browser on the workstation, and the context service
+    # listens on 127.0.0.1:8097 only (Tailscale Serve forwards to it).
     network_mode: host
     # Files it writes belong to you, not root (1000 = the first user on Ubuntu).
     user: "${UID:-1000}:${GID:-1000}"
-    env_file: ${HOME}/.config/secrets.env  # SPOTIFY_CLIENT_ID
+    env_file: ${HOME}/.config/secrets.env  # SPOTIFY_CLIENT_ID, RECOMMENDER_TOKEN
     volumes:
-      - ${HOME}/recommender:/data                  # recommender.db, exports to import
+      - ${HOME}/recommender:/data                  # recommender.db, context.json, exports to import
       - ${HOME}/.config/recommender:/secrets       # spotify-token.json (mode 600, refreshed by the app)
       - /etc/localtime:/etc/localtime:ro           # log times in your time zone (stored times are UTC)

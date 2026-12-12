@@ -1,5 +1,6 @@
 """Text lines from a frame, through the tesseract command line (TSV output)."""
 
+import os
 import subprocess
 from dataclasses import dataclass, field
 
@@ -19,6 +20,12 @@ class Line:
         return self.bottom - self.top
 
 
+# Tesseract's OpenMP threads spin against each other when more than one tesseract runs (two imports,
+# or an import beside the tests): a frame that takes half a second alone took minutes. One thread
+# each is about as fast for these small frames.
+_ENV = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+
+
 class OcrError(RuntimeError):
     pass
 
@@ -31,7 +38,7 @@ def read_lines(frame, *, lang="eng", psm=11, tesseract="tesseract"):
     """
     try:
         result = subprocess.run([tesseract, "stdin", "stdout", "-l", lang, "--psm", str(psm), "tsv"],
-                                input=frame.pgm(), capture_output=True, check=True)
+                                input=frame.pgm(), capture_output=True, check=True, env=_ENV)
     except FileNotFoundError as error:
         raise OcrError("tesseract not found: install tesseract-ocr") from error
     except subprocess.CalledProcessError as error:

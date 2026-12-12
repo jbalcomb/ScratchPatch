@@ -8,4 +8,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesserac
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY src/ src/
-CMD ["python", "-m", "recommender", "spotify", "run"]
+CMD ["python", "-m", "recommender", "run"]
