@@ -6,16 +6,20 @@ video. The video never has to fit an upload limit anywhere else. See docs/jobs/p
 from __future__ import annotations
 
 import re
+import urllib.parse
 from pathlib import Path
 
 from taskdeck.core import WIFI_ONLY, Field, JobPlugin, Pipeline, Problem, Result, Stage, StepError, default_data_dir, step
-from taskdeck.shared import files, service, steps
+from taskdeck.shared import files, gdrive, http, service, steps
 
 DEFAULT_URL = "https://imustai.tailc54221.ts.net:8447"  # Tailscale Serve on the AI Workstation, port 8447
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".3gp", ".m4v")  # what the service reads
 APPS = ("spotify", "youtube", "generic")
 MAX_MB = 2048            # only for a service that doesn't report its own limit
 UPLOAD_TIMEOUT = 600     # per read/write on the socket, not for the whole upload
+PIECE_BYTES = 4 * 2**20  # a dropped connection costs at most this much
+PIECE_TIMEOUT = 120
+RETRIES = 8              # drops in a row (with backoff up to 30 s) before giving up
 POLL_SECONDS = 2
 WAIT_SECONDS = 30 * 60   # then the result says it's still reading
 SHOWN = 500              # rows listed in the result; the TSV has them all
@@ -50,6 +54,65 @@ def check_video(ctx):
 
 @step(Stage.EXECUTE, name="send video")
 def send_video(ctx):
+    """The video goes in pieces (POST /api/uploads, then PUT each piece at the offset the workstation has):
+    when the phone's connection drops, which a long upload over mobile data or a Wi-Fi handover does, only the
+    piece in flight is lost. The job asks the workstation where it got to and carries on from there."""
+    path, size = ctx["path"], ctx["size"]
+    total = files.human_size(size)
+    params = {"file": path.name, "app": ctx.get("app") or "spotify",
+              "name": str(ctx.get("name") or "").strip() or None}
+    resp = _send(ctx, "POST", "/api/uploads", params={**params, "size": size})
+    if resp.status == 404:  # a service from before resumable uploads: the whole video in one request
+        return _send_whole(ctx, params)
+    upload = _answer(ctx, resp, "/api/uploads")
+    base = f"/api/uploads/{upload['id']}"
+    received: int | None = int(upload.get("received") or 0)
+    failures = 0
+    with open(path, "rb") as video:
+        while received is None or received < size:
+            ctx.check_cancelled()
+            try:
+                if received is None:  # after a drop: where did the workstation get to?
+                    received = int(_answer(ctx, _send(ctx, "GET", base, timeout=PIECE_TIMEOUT), base)["received"])
+                    continue
+                start = received
+                video.seek(start)
+                def on_sent(sent, start=start):
+                    ctx.check_cancelled()
+                    ctx.status(f"Sent {files.human_size(start + sent)} of {total}", start + sent, size)
+
+                piece = gdrive.Piece(video.read(PIECE_BYTES), on_sent)
+                resp = _send(ctx, "PUT", base, params={"offset": start}, body=piece, timeout=PIECE_TIMEOUT)
+            except http.HttpError as exc:
+                failures += 1
+                if failures > RETRIES:
+                    raise StepError(f"The connection kept dropping ({failures} times in a row); "
+                                    f"{files.human_size(received or 0)} of {total} got there. Read list again to "
+                                    f"start over. ({SERVICE._error(exc, SERVICE.base_url(ctx.settings) + base)})"
+                                    ) from None
+                wait = min(2 ** failures, 30)
+                ctx.status(f"Connection dropped; trying again in {wait} s ({failures} of {RETRIES})", received or 0, size)
+                ctx.sleep(wait)
+                received = None
+                continue
+            answer = resp.json() if isinstance(resp.json(), dict) else {}
+            if resp.status == 409 and "received" in answer:  # it has more (or less) than we thought
+                received = int(answer["received"])
+                continue
+            received = int(_answer(ctx, resp, base)["received"])
+            failures = 0
+    for attempt in range(RETRIES + 1):
+        try:
+            resp = _send(ctx, "POST", base + "/finish", timeout=60)
+            break
+        except http.HttpError as exc:  # finishing twice is fine: the workstation answers with the same job
+            if attempt == RETRIES:
+                raise StepError(SERVICE._error(exc, SERVICE.base_url(ctx.settings) + base)) from None
+            ctx.sleep(min(2 ** (attempt + 1), 30))
+    ctx["job"] = _answer(ctx, resp, base + "/finish")
+
+
+def _send_whole(ctx, params):
     path, size = ctx["path"], ctx["size"]
     total = files.human_size(size)
 
@@ -57,11 +120,33 @@ def send_video(ctx):
         ctx.check_cancelled()
         ctx.status(f"Sent {files.human_size(sent)} of {total}", sent, size)
 
-    params = {"file": path.name, "app": ctx.get("app") or "spotify",
-              "name": str(ctx.get("name") or "").strip() or None}
     with service.FileBody(str(path), on_sent) as body:
         ctx["job"] = SERVICE.send_file(ctx.settings, "/api/jobs", body, params=params,
                                        content_type=_mime(path), timeout=UPLOAD_TIMEOUT)
+
+
+def _send(ctx, method, path, *, params=None, body=None, timeout=30):
+    """One request to the service -> http.Response (any status). A network failure raises http.HttpError."""
+    url = SERVICE.base_url(ctx.settings) + path
+    if params:
+        url += "?" + urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+    headers = {**SERVICE.headers(ctx.settings), "Accept": "application/json"}
+    if body is not None:
+        headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(len(body))})
+    elif method in ("POST", "PUT"):
+        headers["Content-Length"] = "0"
+    return http.send(method, url, body=body, headers=headers, timeout=timeout)
+
+
+def _answer(ctx, resp, path):
+    """The service's JSON object, or a StepError in its words."""
+    data = resp.json()
+    if resp.status >= 400:
+        exc = http.HttpError(f"HTTP {resp.status}", resp.status, resp.body.decode("utf-8", errors="replace"))
+        raise StepError(SERVICE._error(exc, SERVICE.base_url(ctx.settings) + path))
+    if not isinstance(data, dict):
+        raise StepError(f"{SERVICE.base_url(ctx.settings)} didn't answer like the {SERVICE.name}. Check the service URL.")
+    return data
 
 
 @step(Stage.EXECUTE, name="wait for reading")

@@ -139,8 +139,10 @@ things stand; `drive upload FILE.tsv` sends any list by hand.
 
 Videos sent this way are kept in `~/recommender/screens/uploads/`; the lists go into `recommender.db` like any
 other import (`screens list`, `show`, `resolve` work on them). A video sent twice is read once. The service
-reads one video at a time; a 1-minute recording takes about a minute. Endpoints are listed at the top of
-`src/recommender/screens/server.py`.
+reads one video at a time; a 1-minute recording takes about a minute. The phone sends the video in 4 MB
+pieces (`/api/uploads`), so a dropped connection only costs the piece in flight: the job asks how much
+arrived and carries on. A half-sent video waits in `uploads/` as `<id>.part`. Endpoints are listed at the top
+of `src/recommender/screens/server.py`.
 
 ### Importing
 

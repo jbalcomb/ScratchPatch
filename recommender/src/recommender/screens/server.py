@@ -12,6 +12,12 @@ or the videos (kept in $RECOMMENDER_HOME/screens/uploads/).
   GET  /api/health          {"ok", "ffmpeg", "tesseract", "max_upload_mb", "apps", "drive"}, no token
   POST /api/jobs?app=spotify&name=Road%20Trip&file=Screen_recording.mp4
                             the video as the raw body (Content-Length required) -> the job
+  Resumable upload (what TaskDeck uses: a phone connection that drops only costs the piece in flight):
+  POST /api/uploads?app=spotify&name=Road%20Trip&file=Screen_recording.mp4&size=<bytes>  -> {"id", "received": 0}
+  PUT  /api/uploads/<id>?offset=<received>   the next piece as the raw body -> {"received"}; a wrong offset
+                            is 409 with the right one in "received"
+  GET  /api/uploads/<id>    {"received", "size"}: where to carry on after a dropped connection
+  POST /api/uploads/<id>/finish   all of it there -> the job, as POST /api/jobs answers
   GET  /api/jobs            the latest jobs
   GET  /api/jobs/<id>       the job: status queued|running|done|failed, step, page/pages (seconds of video
                             read / its length), and when done: capture_id, list_name, rows, warnings, items,
@@ -28,6 +34,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +51,14 @@ DEFAULT_PORT = 8101
 MAX_UPLOAD_MB = 2048   # a 5-minute 1080p recording is about 300 MB
 KEEP_JOBS = 50
 CHUNK = 1 << 20
+READ_TIMEOUT = 60      # seconds a body may stall before the piece counts as dropped
+_upload_locks = {}     # upload id -> lock: a retried piece waits for the dropped one's handler to let go
+_upload_locks_guard = threading.Lock()
+
+
+def _upload_lock(upload_id):
+    with _upload_locks_guard:
+        return _upload_locks.setdefault(upload_id, threading.Lock())
 
 
 def _now():
@@ -201,6 +216,7 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
     class Handler(BaseHTTPRequestHandler):
         server_version = "recommender-screens"
         protocol_version = "HTTP/1.1"  # keep-alive: the phone reuses its connection for every poll
+        timeout = READ_TIMEOUT  # a dead phone connection frees its handler (and its upload's lock)
 
         def log_message(self, fmt, *args):
             log.debug("%s " + fmt, self.address_string(), *args)
@@ -214,8 +230,11 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
             self.send_header("Cache-Control", "no-store")
             for key, value in (headers or {}).items():
                 self.send_header(key, value)
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):  # the phone hung up first: nobody left to tell
+                self.close_connection = True
 
         def _error(self, status, message):
             if status != 404 or self.command == "POST":
@@ -243,6 +262,17 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
                 return self._error(401, "wrong or missing token (RECOMMENDER_TOKEN on the workstation)")
             if method == "POST" and path == "/api/jobs":
                 return self.upload(query)
+            if method == "POST" and path == "/api/uploads":
+                return self.start_upload(query)
+            match = re.fullmatch(r"/api/uploads/([0-9a-f]{32})(/finish)?", path)
+            if match:
+                upload_id, finish = match.groups()
+                if method == "GET" and not finish:
+                    return self.upload_state(upload_id)
+                if method == "PUT" and not finish:
+                    return self.put_piece(upload_id, query)
+                if method == "POST" and finish:
+                    return self.finish_upload(upload_id)
             if method == "GET" and path == "/api/jobs":
                 return self._send(200, {"jobs": screens.latest()})
             match = re.fullmatch(r"/api/jobs/(\d+)(/tsv)?", path)
@@ -320,6 +350,136 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
             job = screens.add(target, app, list_name)
             log.info("job %s: %s (%.1f MB, %s)", job["id"], name, length / CHUNK, app)
             return self._send(202, job)
+
+        # --- resumable uploads: <uploads>/<id>.part and <id>.json, so they survive a restart ---
+
+        def _check_upload(self, query, size):
+            app = (query.get("app") or ["spotify"])[0]
+            if app not in parsers.PARSERS:
+                return None, f"app must be one of {', '.join(sorted(parsers.PARSERS))}, not {app!r}"
+            name = safe_name((query.get("file") or [""])[0])
+            if Path(name).suffix.lower() not in pipeline.VIDEO_SUFFIXES:
+                return None, f"{name} isn't a video ({', '.join(sorted(pipeline.VIDEO_SUFFIXES))})"
+            if not 0 < size <= max_upload_mb * CHUNK:
+                return None, f"the video is {size / CHUNK:.0f} MB; the service takes 1 byte to {max_upload_mb} MB"
+            list_name = ((query.get("name") or [""])[0] or "").strip()[:200] or pipeline.list_name_from(name)
+            return {"app": app, "file": name, "list_name": list_name, "size": size}, None
+
+        def _upload_paths(self, upload_id):
+            return screens.upload_dir / f"{upload_id}.json", screens.upload_dir / f"{upload_id}.part"
+
+        def _load_upload(self, upload_id):
+            meta_path, part = self._upload_paths(upload_id)
+            if not meta_path.exists():
+                return None, part
+            return json.loads(meta_path.read_text()), part
+
+        def start_upload(self, query):
+            self._drain()
+            try:
+                size = int((query.get("size") or [""])[0])
+            except ValueError:
+                return self._error(400, "send the video's size (size=<bytes>)")
+            meta, problem = self._check_upload(query, size)
+            if problem:
+                return self._error(400, problem)
+            upload_id = uuid.uuid4().hex
+            meta_path, part = self._upload_paths(upload_id)
+            try:
+                screens.upload_dir.mkdir(parents=True, exist_ok=True)
+                part.write_bytes(b"")
+                meta_path.write_text(json.dumps({**meta, "created": _now()}))
+            except OSError as error:
+                return self._error(500, f"the workstation can't save the video in {screens.upload_dir} "
+                                        f"({error.strerror or error}); on the workstation: "
+                                        "sudo chown -R $(id -u):$(id -g) ~/recommender")
+            log.info("upload %s: %s (%.1f MB, %s)", upload_id, meta["file"], size / CHUNK, meta["app"])
+            return self._send(201, {"id": upload_id, "received": 0, "size": size})
+
+        def upload_state(self, upload_id):
+            lock = _upload_lock(upload_id)
+            if not lock.acquire(timeout=READ_TIMEOUT + 30):
+                return self._error(503, "the last piece is still arriving; ask again")
+            try:
+                meta, part = self._load_upload(upload_id)
+                received = (meta["size"] if "job" in meta else part.stat().st_size) if meta else 0
+            finally:
+                lock.release()
+            if meta is None:
+                return self._error(404, "no such upload (start again)")
+            return self._send(200, {"id": upload_id, "received": received, "size": meta["size"]})
+
+        def put_piece(self, upload_id, query):
+            lock = _upload_lock(upload_id)
+            if not lock.acquire(timeout=READ_TIMEOUT + 30):
+                self.close_connection = True
+                return self._error(503, "the last piece is still arriving; ask where to carry on")
+            try:
+                return self._put_piece(upload_id, query)
+            finally:
+                lock.release()
+
+        def _put_piece(self, upload_id, query):
+            meta, part = self._load_upload(upload_id)
+            if meta is None or "job" in meta:
+                self._drain()
+                return self._error(404, "no such upload (start again)")
+            received = part.stat().st_size
+            try:
+                offset = int((query.get("offset") or [""])[0])
+                length = int(self.headers.get("Content-Length") or "")
+            except ValueError:
+                self.close_connection = True
+                return self._error(400, "send offset=<bytes received so far> and Content-Length")
+            if offset != received or received + length > meta["size"]:
+                self._drain()
+                self._send(409, {"ok": False, "error": f"the workstation has {received} bytes, not {offset}",
+                                 "received": received, "size": meta["size"]})
+                return None
+            left = length
+            with open(part, "ab") as out:  # what arrives before a dropped connection is kept
+                while left > 0:
+                    try:
+                        chunk = self.rfile.read(min(CHUNK, left))
+                    except OSError:  # timed out or reset
+                        break
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    left -= len(chunk)
+            if left:
+                self.close_connection = True
+                log.info("upload %s: piece cut at %d of %d bytes", upload_id, received + length - left, meta["size"])
+                return None  # the phone is gone; it asks GET /api/uploads/<id> where to carry on
+            return self._send(200, {"id": upload_id, "received": received + length, "size": meta["size"]})
+
+        def finish_upload(self, upload_id):
+            self._drain()
+            with _upload_lock(upload_id):
+                return self._finish_upload(upload_id)
+
+        def _finish_upload(self, upload_id):
+            meta, part = self._load_upload(upload_id)
+            if meta is None:
+                return self._error(404, "no such upload (start again)")
+            if "job" in meta:  # finished already; the phone missed the answer
+                job = screens.view(meta["job"])
+                return self._send(202, job) if job else self._error(404, "the job is gone (the service restarted?)")
+            received = part.stat().st_size
+            if received != meta["size"]:
+                self._send(409, {"ok": False, "error": f"only {received} of {meta['size']} bytes arrived",
+                                 "received": received, "size": meta["size"]})
+                return None
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            target = screens.upload_dir / f"{stamp} {meta['file']}"
+            part.replace(target)
+            job = screens.add(target, meta["app"], meta["list_name"])
+            self._upload_paths(upload_id)[0].write_text(json.dumps({**meta, "job": job["id"]}))
+            log.info("job %s: %s (%.1f MB, %s)", job["id"], meta["file"], received / CHUNK, meta["app"])
+            return self._send(202, job)
+
+        def do_PUT(self):
+            self._route("PUT")
 
         def do_GET(self):
             self._route("GET")
