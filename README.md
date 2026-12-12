@@ -23,7 +23,22 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
 * GitHub Actions workflows must live in `.github/workflows/` at the root, so each is named after its
   project (`taskdeck-ci.yml`, ...), runs with `working-directory` set to the project folder, and only
   triggers on changes under that folder.
-* Services on the AI Workstation are reached from other devices as a **Tailscale Service** with its own name,
-  `https://<service>.tailc54221.ts.net` (like `budget`), forwarding to the service's `localhost` port. Don't
-  give them a port on the workstation's own Tailscale Serve name (`imustai...:8445`): a name needs no port and
-  doesn't clash. Each service listens on `localhost` only, on a port no other service uses.
+* Services on the AI Workstation (`imustai`) listen on `localhost` only, on a port no other service uses, and are
+  reached from other devices through **Tailscale Serve on the workstation's own name**, one HTTPS port each:
+  `sudo tailscale serve --bg --https=<port> http://127.0.0.1:<local port>` gives
+  `https://imustai.tailc54221.ts.net:<port>`. Tailscale Services (`tailscale serve --service=svc:...`, their own
+  `<service>.tailc54221.ts.net` name) don't work there: the workstation isn't a tagged node ("service hosts must be
+  tagged nodes"). A service that needs its own name can get one from a Tailscale sidecar container, as pdf-parser
+  does (`ts-pdf-parser` in `~/develai/docker-compose.yml`). HTTPS ports in use (`tailscale serve status`, 2026-12-12):
+
+  | Port | localhost | What |
+  |---|---|---|
+  | 443 | 8092 | budget |
+  | 8443 | 8180 | |
+  | 8444 | 8093 | photo-ocr |
+  | 8445 | 8095 | voice-rec |
+  | 8446 | 8796 | |
+  | 8447 | 8099 | recommender screens (TaskDeck Playlist recording) |
+  | 8448 | 8097 | recommender context and boosts |
+
+  Take the next free one and add it here.
