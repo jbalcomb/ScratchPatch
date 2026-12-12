@@ -168,3 +168,50 @@ def test_lists_folder_is_read_by_build(tmp_path, capsys, monkeypatch):
     write_tsv(tmp_path / "taste" / "lists" / "KMT - Beast Mode.tsv", [("Copper Tide", "Juniper Echo", "")])
     assert main(["taste", "lists", "--db", str(tmp_path / "recommender.db")]) == 0
     assert "KMT - Beast Mode (tsv): 1 rows" in capsys.readouterr().out
+
+
+class FakeAnalyser:
+    def __init__(self):
+        self.paths = []
+
+    def analyse(self, path):
+        import array
+        self.paths.append(path)
+        genres = array.array("f", [0.1, 0.7, 0.2])
+        return {"seconds": 30.0, "bpm": 121.0, "bpm_confidence": 3.2, "musical_key": "A", "mode": "minor",
+                "key_strength": 0.7, "loudness": -7.5, "moods": {"danceable": 0.91, "happy": 0.4},
+                "genres": genres.tobytes(), "embedding": array.array("f", [0.0] * 4).tobytes()}
+
+
+def test_features_analyse_previews_once_and_show_in_the_catalog(tmp_path):
+    from recommender.taste import audio
+    s = store(tmp_path)
+    audio.ensure(s.db)
+    s.db.execute("INSERT INTO songs (title, artist, deezer_id) VALUES ('Copper Tide', 'Juniper Echo', 11)")
+    s.db.execute("INSERT INTO songs (title, artist, deezer_id) VALUES ('Paper Moon', 'Orchid', 12)")
+    s.db.execute("INSERT INTO songs (title, artist) VALUES ('Not On Deezer', 'Nobody')")
+    deezer = FakeWeb({"/track/11": {"id": 11, "preview": "https://cdn.example/11.mp3"}, "/track/12": {"id": 12, "preview": ""}})
+
+    def fetch(url, folder):
+        path = tmp_path / "p.mp3"
+        path.write_bytes(b"mp3")
+        return path
+
+    analyser = FakeAnalyser()
+    assert audio.analyse_songs(s.db, deezer, analyser, fetch=fetch, say=lambda *_: None) == (1, 1, 0)
+    assert not (tmp_path / "p.mp3").exists()  # previews aren't kept
+    assert audio.analyse_songs(s.db, deezer, analyser, fetch=fetch, say=lambda *_: None) == (0, 0, 0)
+    rows = catalog.to_tsv(s.db, ["Rock---Indie", "Electronic---Nu-Disco", "Funk / Soul---Disco"]).splitlines()
+    header, first = rows[0].split("\t"), rows[1].split("\t")
+    row = dict(zip(header, first))
+    assert (row["tempo"], row["key"], row["danceable"]) == ("121", "A minor", "0.91")
+    assert row["top_genres"].startswith("Electronic---Nu-Disco 0.7, Funk / Soul---Disco 0.2")
+
+
+def test_model_names_come_from_the_json():
+    from recommender.taste.audio import _schema_names
+    meta = {"schema": {"inputs": [{"name": "serving_default_model_Placeholder"}],
+                       "outputs": [{"name": "PartitionedCall:0", "output_purpose": "predictions"},
+                                   {"name": "PartitionedCall:1", "output_purpose": "embeddings"}]}}
+    assert _schema_names(meta, "embeddings") == ("serving_default_model_Placeholder", "PartitionedCall:1")
+    assert _schema_names(meta, "predictions")[1] == "PartitionedCall:0"

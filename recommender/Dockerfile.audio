@@ -1,0 +1,13 @@
+# What songs sound like (taste features): Essentia with TensorFlow, ~1.5 GB, so it's its own image.
+# Essentia's last Linux wheels for Python 3.12 are 2.1b6.dev1389 (July 2025).
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src \
+    RECOMMENDER_HOME=/data \
+    SPOTIFY_TOKEN_FILE=/secrets/spotify-token.json \
+    GOOGLE_DRIVE_TOKEN_FILE=/secrets/google-drive-token.json \
+    TF_CPP_MIN_LOG_LEVEL=2
+RUN pip install --no-cache-dir "essentia-tensorflow==2.1b6.dev1389"
+WORKDIR /app
+COPY src/ src/
+CMD ["python", "-m", "recommender", "taste", "features"]

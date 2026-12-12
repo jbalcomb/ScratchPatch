@@ -418,3 +418,21 @@ Deezer and MusicBrainz, so no Spotify content trains the model (PLAN.md, open qu
 | `songs` | One row per song: `title`, `artist`, `track_uri`, `isrc`, `release_date`, `duration_ms`, `match_score`, `deezer_id`, `bpm`, `gain`, `deezer_rank`, `mb_recording`, `mb_artist`, `tags` (JSON, genres first) |
 | `song_lists` | Which lists each song is in: `list_name`, `song_id`, `position`, `source` (api, tsv, screens) |
 | `song_links` | Raw Deezer and MusicBrainz answers per song |
+
+### What songs sound like (taste features)
+
+```bash
+docker compose build recommender-audio
+docker compose run --rm recommender-audio python -m recommender taste features --limit 5
+docker compose run --rm recommender-audio python -m recommender taste features
+```
+
+For each catalog song on Deezer: download its 30-second preview (not kept), then measure tempo, key,
+loudness, and run Essentia's Discogs-EffNet models for an embedding (what it sounds like, for similarity),
+moods (danceable, happy, sad, aggressive, relaxed, party, acoustic, electronic, voice; 0..1) and 400 Discogs
+styles. The models download once to `~/recommender/models` (CC BY-NC-SA, fine for personal use). About a
+second or two per song. Results go to `song_audio` and into `catalog.tsv` (tempo, key, loudness, the moods,
+the 3 strongest styles). `--limit 5` first is a quick check that the models load.
+
+The image is separate (`Dockerfile.audio`, about 1.5 GB: Essentia with TensorFlow) and has the `tools`
+profile, so `docker compose up` doesn't start it.

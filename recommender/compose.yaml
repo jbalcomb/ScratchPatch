@@ -33,3 +33,19 @@ services:
       - ${HOME}/recommender:/data                  # recommender.db; videos kept in screens/uploads/
       - ${HOME}/.config/recommender:/secrets       # google-drive-token.json (drive login)
       - /etc/localtime:/etc/localtime:ro
+
+  # What songs sound like, from their Deezer previews (taste features). Not a service: run it when needed,
+  # e.g. docker compose run --rm recommender-audio python -m recommender taste features
+  # Models are downloaded once to ~/recommender/models.
+  recommender-audio:
+    build:
+      context: .
+      dockerfile: Dockerfile.audio
+    profiles: ["tools"]
+    network_mode: host
+    user: "${UID:-1000}:${GID:-1000}"
+    env_file: ${HOME}/.config/secrets.env
+    volumes:
+      - ${HOME}/recommender:/data
+      - ${HOME}/.config/recommender:/secrets
+      - /etc/localtime:/etc/localtime:ro

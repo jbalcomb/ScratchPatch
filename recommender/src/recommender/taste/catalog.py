@@ -297,20 +297,32 @@ def merge(db, from_id, into_id):
 
 COLUMNS = ["song_id", "title", "artist", "lists", "track_uri", "isrc", "release_date", "duration_s", "bpm",
            "gain_db", "deezer_id", "deezer_rank", "mb_recording", "tags", "match_score"]
+MOODS = ["danceable", "happy", "sad", "aggressive", "relaxed", "party", "acoustic", "electronic", "voice"]
+AUDIO_COLUMNS = ["tempo", "key", "loudness_lufs"] + MOODS + ["top_genres"]
 
 
-def to_tsv(db):
+def to_tsv(db, genre_labels=()):
+    """The catalog, one row per song. Once `taste features` has run, the audio columns are filled too
+    (tempo measured from the preview, key, loudness, moods 0..1, the 3 strongest Discogs styles)."""
+    from .audio import ensure as ensure_audio, top_genres
+    ensure_audio(db)
     out = io.StringIO()
     writer = csv.writer(out, delimiter="\t", lineterminator="\n")
-    writer.writerow(COLUMNS)
+    writer.writerow(COLUMNS + AUDIO_COLUMNS)
     for s in db.execute("""SELECT s.*, (SELECT GROUP_CONCAT(list_name, '; ') FROM
-                               (SELECT list_name FROM song_lists l WHERE l.song_id = s.id ORDER BY list_name)) AS lists
-                           FROM songs s ORDER BY s.id"""):
+                               (SELECT list_name FROM song_lists l WHERE l.song_id = s.id ORDER BY list_name)) AS lists,
+                               a.bpm AS a_bpm, a.musical_key, a.mode, a.loudness, a.moods, a.genres
+                           FROM songs s LEFT JOIN song_audio a ON a.song_id = s.id ORDER BY s.id"""):
         tags = ", ".join(json.loads(s["tags"])) if s["tags"] else ""
+        moods = json.loads(s["moods"]) if s["moods"] else {}
+        genres = ", ".join(f"{name} {score:g}" for name, score in top_genres(s["genres"], list(genre_labels))) \
+            if s["genres"] else ""
         writer.writerow([s["id"], s["title"], s["artist"], s["lists"] or "", s["track_uri"] or "", s["isrc"] or "",
                          s["release_date"] or "", round(s["duration_ms"] / 1000) if s["duration_ms"] else "",
                          _num(s["bpm"]), _num(s["gain"]), s["deezer_id"] or "", s["deezer_rank"] or "",
-                         s["mb_recording"] or "", tags, _num(s["match_score"])])
+                         s["mb_recording"] or "", tags, _num(s["match_score"]),
+                         _num(s["a_bpm"]), f"{s['musical_key']} {s['mode']}" if s["musical_key"] else "",
+                         _num(s["loudness"])] + [_num(moods.get(m)) for m in MOODS] + [genres])
     return out.getvalue()
 
 
