@@ -119,3 +119,18 @@ def test_end_to_end_upload_read_and_tsv(service, tmp_path):
     assert again["capture_id"] == job["capture_id"] and again["rows"] == job["rows"]
     _, listed = call(url + "/api/jobs")
     assert [j["id"] for j in listed["jobs"]] == [again["id"], job["id"]]
+
+
+def test_an_unwritable_upload_folder_is_an_answer_not_a_cut_connection(service, tmp_path):
+    url, screens = service
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    screens.upload_dir = blocker / "uploads"  # can't be made: its parent is a file
+    status, answer = call(url + "/api/jobs?file=a.mp4", "POST", b"v" * (3 << 20))
+    assert status == 500 and "can't save the video" in answer["error"]
+
+
+def test_a_refused_upload_is_read_to_the_end_so_the_answer_arrives(service):
+    url, _ = service
+    status, answer = call(url + "/api/jobs?file=a.mp4", "POST", b"v" * (20 << 20), token="wrong")
+    assert status == 401 and "token" in answer["error"]
