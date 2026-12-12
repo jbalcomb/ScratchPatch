@@ -3,6 +3,9 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app/src \
     RECOMMENDER_HOME=/data \
     SPOTIFY_TOKEN_FILE=/secrets/spotify-token.json
+# ffmpeg and tesseract: reading lists from phone screen recordings (screens import)
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY src/ src/
 CMD ["python", "-m", "recommender", "spotify", "run"]

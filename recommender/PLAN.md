@@ -19,6 +19,8 @@ The approved plan (2026-12-12):
 * Capture loop in Docker: player poll (device, progress, how each track ended), recently played, daily top
   items / Liked Songs / followed artists / playlists.
 * Import of both privacy exports (extended streaming history and account data).
+* Lists from phone screen recordings (`screens`): any Spotify list, including ones the API won't return
+  (Discover Weekly, followed playlists), without waiting for the export; YouTube lists too.
 
 ## Next
 

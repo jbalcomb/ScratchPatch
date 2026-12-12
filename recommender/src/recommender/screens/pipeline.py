@@ -1,0 +1,107 @@
+"""One screen recording -> one list: frames, OCR, rows, stitching, store."""
+
+import csv
+import hashlib
+import io
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import frames as frames_mod
+from . import layout, ocr, parsers, store
+from .stitch import Stitcher
+
+log = logging.getLogger(__name__)
+
+VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".webm", ".3gp", ".m4v"}
+
+# Fractions of the screen height to read. Above: status bar and the app's top bar. Below: Spotify's
+# mini player, the app's tab bar and Android's navigation bar. Both are fixed while the list scrolls, so
+# reading them would add the same "row" to every frame.
+CROPS = {"spotify": (0.10, 0.80), "youtube": (0.12, 0.86), "generic": (0.08, 0.88)}
+
+
+def read_video(path, service, *, fps=3.0, crop=None, frame_source=None, read_lines=None):
+    """Returns (rows, stats). rows: [(Item, stitch.Row)] in list order.
+
+    frame_source and read_lines are for tests: stand-ins for frames.sample and ocr.read_lines.
+    """
+    parse = parsers.PARSERS[service]
+    stop_text = parsers.STOPS.get(service)
+    frame_source = frame_source or frames_mod.sample
+    read_lines = read_lines or ocr.read_lines
+    stitcher = Stitcher()
+    stats = {"frames_read": 0, "frames_sampled": 0, "stopped_at": None, "warnings": []}
+    for frame in frame_source(path, fps=fps, crop=crop or CROPS.get(service, CROPS["generic"])):
+        stats["frames_read"] += 1
+        stats["frames_sampled"] = frame.index + 1
+        lines = read_lines(frame)
+        stop = next((line for line in lines if stop_text and stop_text.match(line.text.strip())), None)
+        if stop:
+            lines = [line for line in lines if line.bottom < stop.top]
+        items = parse(layout.blocks(lines, frame.width, stop.top if stop else frame.height))
+        log.debug("frame %d (%.1fs): %d rows", frame.index, frame.time, len(items))
+        stitcher.add_frame(items, frame.index)
+        if stop:
+            stats["stopped_at"] = round(frame.time, 1)
+            break
+    rows = stitcher.result()
+    for frame in stitcher.gaps:
+        stats["warnings"].append(f"no overlap with the previous frames at frame {frame}: "
+                                 "rows may be missing there (scrolled too fast?)")
+    once = sum(1 for _, row in rows if len(row.frames) == 1)
+    if once:
+        stats["warnings"].append(f"{once} rows were read in only one frame: worth a look")
+    return rows, stats
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def videos(path):
+    path = Path(path)
+    if path.is_dir():
+        return sorted(p for p in path.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES)
+    return [path]
+
+
+def import_video(db, path, service, *, list_name=None, again=False, **options):
+    """Read a video into the store. Returns (capture_id, rows, stats), or None if it was read before."""
+    store.ensure(db)
+    path = Path(path)
+    digest = sha256(path)
+    previous = store.already_read(db, digest)
+    if previous and not again:
+        log.info("%s was read before (capture %s, %s); skipping", path.name, previous["id"], previous["list_name"])
+        return None
+    rows, stats = read_video(path, service, **options)
+    capture = {"service": service, "list_name": list_name or list_name_from(path), "video": path.name,
+               "sha256": digest, "frames_sampled": stats["frames_sampled"], "frames_read": stats["frames_read"],
+               "recorded_at": datetime.fromtimestamp(os.path.getmtime(path), timezone.utc).isoformat(),
+               "warnings": stats["warnings"]}
+    capture_id = store.save(db, capture, rows)
+    db.commit()
+    return capture_id, rows, stats
+
+
+def list_name_from(path):
+    """'Workout.mp4' -> 'Workout'. Android's recorder names files like 'Screen_Recording_20261212-…';
+    those keep the name, so pass --name for them."""
+    return Path(path).stem.replace("_", " ").strip()
+
+
+def to_csv(db, capture_id):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["position", "title", "subtitle", "track_uri", "frames", "confidence", "readings"])
+    for row in store.items(db, capture_id):
+        writer.writerow([row["position"], row["title"], row["subtitle"], row["track_uri"] or "", row["frames"],
+                         row["confidence"], " || ".join(json.loads(row["readings"] or "[]"))])
+    return out.getvalue()

@@ -70,6 +70,57 @@ The six-month sign-in: since July 2026 a refresh token expires six months after 
 it's used. The service logs a warning daily in the last 14 days; when it runs out, every job waits an hour
 between tries, so running `login` again is all it takes.
 
+## Lists from screen recordings
+
+The fastest way in, no waiting on Spotify: record your phone's screen while you scroll through a list, and
+`screens import` turns the video into the list. It also gets lists the API won't give: since February 2026
+the API returns the songs only for playlists you own, so Discover Weekly, Release Radar, daylists and
+playlists you follow come only this way.
+
+It samples the video 3 times a second, reads each frame with tesseract, pairs title and artist lines into
+rows, and joins the frames on the rows they share. A row is read in several frames and the reading with
+the most confidence behind it wins, so one blurry frame doesn't decide a title. Then `resolve` looks each
+Spotify row up and stores its track URI (and album, duration) like any other track the capture has seen.
+
+### Recording (Android)
+
+1. **Quick Settings → Screen record** (Samsung: Screen recorder; add the tile with the pencil icon if it
+   isn't there). Choose **no audio**, and leave **show touches** off. If it offers to record **a single
+   app**, pick Spotify: notifications stay out of the video.
+2. Turn on **Do Not Disturb** so a notification doesn't cover rows. Phone upright; don't change font size or
+   zoom mid-recording.
+3. Open the playlist (or Liked Songs, or an album) and scroll to the very top. **Start recording**, wait a
+   second.
+4. **Scroll with steady, short swipes**, about half a screen each, and let each one settle. Don't fling: a
+   swipe that travels more than one screen between the frames read leaves a gap (the import warns you
+   where). About a screen a second is safe; a 300-song playlist takes 2 to 3 minutes.
+5. Keep going until the **Recommended** songs under the playlist come up (reading stops there, so those
+   aren't counted as yours), or past the last row. Hold a second, stop the recording.
+6. **One list per video**, and don't tap rows (the mini player at the bottom is ignored).
+7. Rename the video after the list (`Road Trip Mix.mp4`) or pass `--name`. Android names recordings
+   `Screen_recording_2026…`.
+
+### Importing
+
+Copy the videos into `~/recommender/screens/` on the workstation (Syncthing, USB, anything), then:
+
+```bash
+docker compose run --rm recommender python -m recommender screens import /data/screens --app spotify
+docker compose run --rm recommender python -m recommender screens list
+docker compose run --rm recommender python -m recommender screens show 1 --csv /data/screens/list-1.csv
+docker compose run --rm recommender python -m recommender screens resolve      # needs the Spotify sign-in
+```
+
+A folder imports every video in it that hasn't been read before (by file hash; `--again` to reread).
+`show` marks with `?` rows read in only one frame: those are the ones worth a glance. `resolve` matches
+title and artist against search results (a title cut short with "…" matches on its start) and leaves rows
+it isn't sure of unmatched. Search is the Spotify API, so the policy question in PLAN.md applies to
+what it returns, not to the list itself.
+
+`--app youtube` reads YouTube's Watch later, playlists and history (title, channel). `--app generic`
+gives first line / other lines for anything else. Netflix and Prime Video show titles as artwork, not
+text, so OCR can't read them; their viewing-history exports (step 4) are the way in there.
+
 ## The store
 
 `~/recommender/recommender.db` (SQLite). Every API object is also kept whole in a `raw` column.
@@ -82,6 +133,7 @@ between tries, so running `login` again is all it takes.
 | `top_items` | Daily snapshot of top 100 tracks and artists for `short_term` (~4 weeks), `medium_term` (~6 months), `long_term` (years). |
 | `saved_tracks`, `followed_artists` | Liked Songs and followed artists, with `first_seen` / `removed_at`. |
 | `playlists`, `playlist_items` | Your playlists and, for ones you own or collaborate on, their tracks. |
+| `screen_captures`, `screen_items` | Lists read from screen recordings: one capture per video (app, list name, file hash, warnings), its rows in order with `title`, `subtitle`, how many `frames` each was read in, every distinct `readings`, and `track_uri` once resolved. View `screen_lists` has the latest capture of each list. |
 
 Device names are what tell listening contexts apart later (the phone in the car, the PC in the lab, the
 gym). Giving each device a clear name in Spotify helps.
@@ -104,6 +156,8 @@ cd recommender && PYTHONPATH=src python -m recommender spotify <command>
 ```
 
 `login`, `status`, `run` (the loop), `poll`, `recent`, `library` (one job each, for testing), `import-history PATH`.
+And `python -m recommender screens import|list|show|resolve` (above; needs `ffmpeg` and `tesseract`
+installed outside Docker).
 Settings: `SPOTIFY_CLIENT_ID`, `SPOTIFY_REDIRECT_URI` (default `http://127.0.0.1:8899/callback`),
 `SPOTIFY_TOKEN_FILE` (default `~/.config/recommender/spotify-token.json`), `RECOMMENDER_HOME` (default `~/recommender`).
 

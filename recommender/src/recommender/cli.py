@@ -1,4 +1,5 @@
-"""Command line: `python -m recommender spotify <command>`.
+"""Command line: `python -m recommender spotify <command>` and `python -m recommender screens <command>`
+(lists read from phone screen recordings; see screens/cli.py).
 
   login            sign in to Spotify (once; again every six months)
   status           sign-in state and what's in the store
@@ -24,6 +25,7 @@ import os
 import sys
 from pathlib import Path
 
+from .screens import cli as screens_cli
 from .spotify import auth, capture, daemon, history
 from .spotify.client import Client, SpotifyError
 from .spotify.store import Store, utc
@@ -40,6 +42,9 @@ def main(argv=None):
     spotify.add_argument("--no-listen", action="store_true",
                          help="login: don't start the callback server; paste the address instead")
     spotify.add_argument("-v", "--verbose", action="store_true")
+    screens = screens_cli.add_parser(sub)
+    screens.add_argument("--db", help="SQLite file (default: $RECOMMENDER_HOME/recommender.db)")
+    screens.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO if args.verbose or args.command == "run" else logging.WARNING,
@@ -54,6 +59,12 @@ def main(argv=None):
 
     store = Store(db_path)
     try:
+        if args.service == "screens":
+            def make_client():
+                if not client_id:
+                    raise auth.SignInError("SPOTIFY_CLIENT_ID is not set (see README: Setup).")
+                return Client(auth.TokenStore(token_file, client_id))
+            return screens_cli.run(args, store, make_client)
         if args.command == "import-history":
             if not args.path:
                 parser.error("import-history needs the export's path")

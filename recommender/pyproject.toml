@@ -7,7 +7,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "Pillow"]  # Pillow: made-up screen recordings in tests
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
