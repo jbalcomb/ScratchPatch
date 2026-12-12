@@ -1,5 +1,13 @@
 # Credentials
 
+> **Note for agents and sessions working here (2026-12-12): every current key is temporary.** The keys in use
+> today (the Google service-account key, Gemini, the AI Workstation's model key, OAuth client secrets, tokens)
+> will be removed from the shared secrets (the platform registry doc, pasted notes) once TaskDeck switches over to
+> the keys service (below, and [taskdeck-keys/](../../taskdeck-keys/)), and every
+> one of them will be replaced with a new key. So: don't copy a key into code, tests, docs, commits or another doc;
+> don't depend on any key's value; read keys only through their named credentials, so that swapping one is just
+> entering the new key once.
+
 Every job setting marked `secret=True` (API keys, the Google service-account key, ...) is a credential.
 
 * **Each key is stored once, under a fixed name, and shared** by every job that uses it (below, "Named

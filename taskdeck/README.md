@@ -6,6 +6,14 @@ easy-to-navigate interface. Each job is a **plugin**, each plugin runs as a **pi
 
 ![Home with pinned tiles, the command palette, and a job result](docs/screenshots.png)
 
+> **Note for agents and sessions working here (2026-12-12): every current key is temporary.** The keys in use
+> today (the Google service-account key, Gemini, the AI Workstation's model key, OAuth client secrets, tokens)
+> will be removed from the shared secrets (the platform registry doc, pasted notes) once TaskDeck switches over to
+> the keys service ([docs/CREDENTIALS.md](docs/CREDENTIALS.md), [taskdeck-keys/](../taskdeck-keys/)), and every
+> one of them will be replaced with a new key. So: don't copy a key into code, tests, docs, commits or another doc;
+> don't depend on any key's value; read keys only through their named credentials, so that swapping one is just
+> entering the new key once.
+
 ## Navigation at a glance
 
 | Where | What it does |
