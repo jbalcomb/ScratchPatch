@@ -29,15 +29,20 @@ steady swipes, Do Not Disturb, stop after the Recommended songs come up). Then:
 | List name | e.g. *Road Trip Mix*; blank uses the file name |
 | App | `spotify` (title, artist), `youtube` (title, channel) or `generic` |
 
-**Read list** sends the video (the bar shows MB sent), then waits while the workstation reads it (the bar
+**Read list** sends the video in 4 MB pieces (the bar shows MB sent). When the phone's connection drops
+part way (mobile data, a Wi-Fi handover, the screen going off), the job waits a few seconds, asks the
+workstation how much it has, and carries on from there; it gives up after 8 drops in a row. A service from
+before these resumable uploads gets the whole video in one request. Then it waits while the workstation reads it (the bar
 follows the seconds of video read; about a second of work per second of video). Cancel stops the wait; the
 workstation carries on and the list still goes into its store.
 
 The result: the list, one row per song with `?` on rows read in only one frame (worth a glance), the
-warnings (a fast swipe that may have skipped rows), and the CSV:
+warnings (a fast swipe that may have skipped rows), and the list as TSV (tab-separated):
 
-* saved **beside the video** as `<List name>.csv` (or `<List name> (2).csv`: an earlier one is never
+* saved **beside the video** as `<List name>.tsv` (or `<List name> (2).tsv`: an earlier one is never
   overwritten), small enough to share anywhere;
-* also at **CSV on the workstation**, a link to the service's copy.
+* in **Google Drive**, `Recommender/playlists/<List name>.tsv`, when the workstation is signed in to Drive
+  (recommender/README.md); the result links it;
+* also at **TSV on the workstation**, a link to the service's copy.
 
 A video sent twice is read once: the second run brings back the first list and says so.

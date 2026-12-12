@@ -143,8 +143,8 @@ def test_pipeline_reads_store_and_stops_at_recommended(tmp_path):
     # Same file again: skipped.
     assert pipeline.import_video(db, video, "spotify", frame_source=fake_video(screens),
                                  read_lines=lambda frame: frame.lines) is None
-    csv_text = pipeline.to_csv(db, capture_id)
-    assert csv_text.splitlines()[0].startswith("position,title,subtitle,track_uri")
+    tsv_text = pipeline.to_tsv(db, capture_id)
+    assert tsv_text.splitlines()[0].startswith("position\ttitle\tsubtitle\ttrack_uri")
 
 
 def test_resolve_matches_through_search(tmp_path):

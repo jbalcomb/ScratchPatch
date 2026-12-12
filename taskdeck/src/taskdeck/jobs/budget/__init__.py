@@ -3,6 +3,7 @@ the AI Workstation collects (see docs/jobs/budget.md)."""
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, timedelta
 
 from taskdeck.core import (
@@ -35,7 +36,10 @@ def load(ctx):
     feed = data.fetch(ctx.settings.get("budget_url"), since)
     if feed.through is None:
         raise StepError("The budget service has no transactions yet. Upload a bank export first.")
-    ctx["feed"] = data.with_cash(feed, ledger.merge(feed.txns, cash, typed, ledger.window_start(date.today())))
+    added = ledger.merge(feed.txns, cash, typed, ledger.window_start(date.today()))
+    ctx["feed"] = data.with_cash(feed, added)
+    ctx["timeline_read"] = ledger.keys(typed)
+    ctx["typed_kept"] = ledger.keys([t for t in added if t.source == data.TIMELINE])
 
 
 @step(Stage.EXECUTE, name="reconcile, project and lay out the week")
@@ -66,16 +70,21 @@ def show(ctx):
     if soon:
         warnings.append("Goes negative: " + ", ".join(f"{data.ACCOUNT_LABELS[a]} on {data.md(r.date)}"
                                                       for a, r in soon.items()) + ".")
+    rows = timeline.timeline_rows(tl)
+    lost = Counter(ctx["typed_kept"]) - Counter(ledger.row_keys(rows))
+    if lost:  # never write TimeLine without a row typed there that nothing replaced
+        raise StepError("Rows typed on TimeLine would be lost (" + ", ".join(sorted(lost)) + "). Nothing was "
+                        "written: tell Claude.")
     ctx.result = Result(
         title=f"Budget updated from bank data through {data.md(tl.through)}",
         text="\n\n".join([thisweek.as_text(tw), "SAVINGS\n" + savings.as_text(saved),
                            "BALANCES\n" + timeline.as_text(tl),
                            f"{latest.month:%B %Y} AGAINST SNAPSHOT\n" + reconcile.as_text(latest)]),
         warning=" ".join(warnings) or None,
-        payload={"tabs": {"timeline_tab": timeline.timeline_rows(tl), "projected_tab": timeline.projected_rows(tl),
+        payload={"tabs": {"timeline_tab": rows, "projected_tab": timeline.projected_rows(tl),
                           "thisweek_tab": thisweek.as_rows(tw), "reconcile_tab": reconcile.as_rows_by_month(reports),
                           "savings_tab": savings.as_rows(saved)},
-                 "through": tl.through.isoformat()},
+                 "through": tl.through.isoformat(), "timeline_read": ctx["timeline_read"]},
     )
 
 
@@ -155,6 +164,11 @@ class UpdateBudget(JobPlugin):
         TimeLine); the tabs the code owns alone get one."""
         if not isinstance(payload, dict) or "tabs" not in payload:
             raise StepError("Nothing to write. Run the job first.")
+        if "timeline_read" in payload:  # TimeLine as it was when this preview was made
+            now = ledger.keys(sheets.read_timeline(settings, set()))
+            if Counter(now) != Counter(payload["timeline_read"]):
+                raise StepError("TimeLine has changed since this preview was made, so writing it now could lose "
+                                "rows. Nothing was written: run Update budget again, then Write to sheet.")
         note = sheets.note(date.fromisoformat(payload["through"]))
         done = []
         for key, rows in payload["tabs"].items():
