@@ -123,8 +123,9 @@ the mmproj and stops asking after repeated failures.
   service on the AI Workstation.
 - The plug-in sends the input, waits (cancellably), and shows a summary with links to the full result on the
   service.
-- Each service listens on `localhost` only, on its own port. It's reached from devices as a Tailscale Service
-  with its own name (`https://<service>.<tailnet>.ts.net`; see the repo README).
+- Each service listens on `localhost` only, on its own port. It's reached from devices through Tailscale Serve
+  on the workstation's name, one HTTPS port per service (`https://imustai.<tailnet>.ts.net:<port>`; see the repo
+  README for the ports in use). Tailscale Services don't work there: the workstation isn't a tagged node.
 
 **Why:** the phone has neither the models nor the power, and results like a parsed PDF's bundle are bigger than
 a phone screen anyway.
@@ -309,7 +310,7 @@ print sheet, with the printer's slug line in the text.
 
 ## 2026-12-08: Keys service on the workstation (credentials stage 2)
 
-* **Its own small service** (`taskdeck-keys/`, stdlib only, `localhost:8098`, Tailscale Service `keys`), not
+* **Its own small service** (`taskdeck-keys/`, stdlib only, `localhost:8102`, Tailscale Serve `:8449`), not
   a part of home-runner or budget: it holds every key, so it stays small and has nothing else to break.
 * **A token per device, from a one-time code** run on the workstation, rather than relying on Tailscale
   identity: the code proves you're at the workstation, and a lost phone is revoked on its own. Only a hash

@@ -1,0 +1,35 @@
+# Recommendation engine: the Spotify capture loop, plus the context service (boost button, phone
+# location, machine activity) on 127.0.0.1:8100, reached as https://imustai.tailc54221.ts.net:8448 (Tailscale Serve).
+# From this folder: docker compose up -d --build
+# Before the first start: mkdir -p ~/recommender ~/.config/recommender, then sign in (README, Setup step 4).
+services:
+  recommender:
+    build: .
+    container_name: recommender
+    restart: unless-stopped
+    # Host networking, like budget: `login` can catch Spotify's redirect on the workstation's
+    # 127.0.0.1:8899 if you sign in from a browser on the workstation, and the context service
+    # listens on 127.0.0.1:8100 only (Tailscale Serve forwards to it).
+    network_mode: host
+    # Files it writes belong to you, not root (1000 = the first user on Ubuntu).
+    user: "${UID:-1000}:${GID:-1000}"
+    env_file: ${HOME}/.config/secrets.env  # SPOTIFY_CLIENT_ID, RECOMMENDER_TOKEN
+    volumes:
+      - ${HOME}/recommender:/data                  # recommender.db, context.json, exports to import
+      - ${HOME}/.config/recommender:/secrets       # spotify-token.json (mode 600, refreshed by the app)
+      - /etc/localtime:/etc/localtime:ro           # log times in your time zone (stored times are UTC)
+
+  # Recordings sent from the phone (TaskDeck: Playlist recording) are read here; only the list goes back.
+  # 127.0.0.1:8101; how the phone reaches it: README, Sending recordings from the phone.
+  recommender-screens:
+    build: .
+    container_name: recommender-screens
+    restart: unless-stopped
+    network_mode: host
+    user: "${UID:-1000}:${GID:-1000}"
+    env_file: ${HOME}/.config/secrets.env  # RECOMMENDER_TOKEN, GOOGLE_DRIVE_CLIENT_ID/SECRET
+    command: ["python", "-m", "recommender", "screens", "serve"]
+    volumes:
+      - ${HOME}/recommender:/data                  # recommender.db; videos kept in screens/uploads/
+      - ${HOME}/.config/recommender:/secrets       # google-drive-token.json (drive login)
+      - /etc/localtime:/etc/localtime:ro

@@ -1,6 +1,6 @@
 """python -m keys_service <command>
 
-  serve [--host 127.0.0.1] [--port 8098]   run the service (what the container does)
+  serve [--host 127.0.0.1] [--port 8102]   run the service (what the container does)
   pair                                     show a one-time code to connect a device (10 minutes)
   devices                                  list connected devices
   revoke <device id>                       disconnect a device (its token stops working at once)
@@ -29,7 +29,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     serve = sub.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8098)
+    serve.add_argument("--port", type=int, default=8102)
     sub.add_parser("pair")
     sub.add_parser("devices")
     sub.add_parser("revoke").add_argument("device")

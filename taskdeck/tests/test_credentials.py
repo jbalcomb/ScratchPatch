@@ -18,7 +18,7 @@ FIELDS = {
 # Every name ever shipped. Stored keys are found by these names on the user's devices: a name may only leave
 # CREDENTIALS by moving to RETIRED (with its replacement). Add new names here when you add them there.
 EVER_SHIPPED = {"google_service_account", "gemini_api_key", "ai_workstation_llm_key", "home_runner_key",
-                "chromers_token", "crossmess_sender"}
+                "chromers_token", "crossmess_sender", "recommender_token"}
 
 
 def run(coro):

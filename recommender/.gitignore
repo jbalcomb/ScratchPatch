@@ -1,0 +1,11 @@
+# Personal data and tokens stay local
+data/
+*.db
+*.sqlite3
+.env
+spotify-token.json
+context.json
+
+# Screen recordings (screens import)
+*.mp4
+*.mov

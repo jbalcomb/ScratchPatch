@@ -35,6 +35,7 @@ CREDENTIALS: dict[str, Credential] = {c.name: c for c in (
     Credential("home_runner_key", "Home Runner key"),
     Credential("chromers_token", "Storage machine's chromers token"),
     Credential("crossmess_sender", "CrossMess sender credentials"),
+    Credential("recommender_token", "Recommender token (RECOMMENDER_TOKEN)"),
 )}
 
 # Old name -> the name that replaced it. Never remove an entry: a device may not have started since.

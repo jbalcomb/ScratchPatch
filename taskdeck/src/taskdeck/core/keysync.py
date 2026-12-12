@@ -31,7 +31,7 @@ from .storage import JsonStore
 
 STATE = "keys:sync"  # {"url", "device", "seen": {name: rev}, "synced": {name: hash}, "removed": [names]}
 TOKEN = ("keys", "token")  # the device token: kept like the accounts' tokens (vault, or plain settings)
-DEFAULT_URL = "https://keys.tailc54221.ts.net"
+DEFAULT_URL = "https://imustai.tailc54221.ts.net:8449"
 
 # (method, url, body, headers) -> (status, decoded JSON or None); raises on a network failure.
 Transport = Callable[[str, str, Any, dict[str, str]], tuple[int, Any]]

@@ -8,8 +8,8 @@ workstation is off.
 
 Why and how it fits with the apps: [taskdeck/docs/CREDENTIALS.md](../taskdeck/docs/CREDENTIALS.md).
 
-Python standard library only (HTTP server and SQLite). Listens on `localhost:8098`; reached from your
-devices as the Tailscale Service **keys**, `https://keys.tailc54221.ts.net`.
+Python standard library only (HTTP server and SQLite). Listens on `localhost:8102`; reached from your
+devices through Tailscale Serve on the workstation's own name, **`https://imustai.tailc54221.ts.net:8449`**.
 
 ## Install on the workstation
 
@@ -19,18 +19,19 @@ devices as the Tailscale Service **keys**, `https://keys.tailc54221.ts.net`.
    cd ScratchPatch/taskdeck-keys
    mkdir -p ~/taskdeck-keys            # the data folder; made by you so it belongs to you
    docker compose up -d --build
-   curl -s http://127.0.0.1:8098/api/health
+   curl -s http://127.0.0.1:8102/api/health
    ```
 
-2. Publish it as the Tailscale Service `keys`, like `budget`: define the service `keys` (port 443) in the
-   Tailscale admin console (Services), then on the workstation
+2. Give it an HTTPS address on your tailnet, the same way as the other services on the workstation (see
+   the root README's Conventions):
 
    ```bash
-   sudo tailscale serve --service=svc:keys --https=443 http://127.0.0.1:8098
+   sudo tailscale serve status                                   # 8449 should still be free
+   sudo tailscale serve --bg --https=8449 http://127.0.0.1:8102
    ```
 
-   and approve the workstation as the service's host in the admin console if it asks.
-   Check from the phone's browser: `https://keys.tailc54221.ts.net/api/health`.
+   Check from the phone's browser: `https://imustai.tailc54221.ts.net:8449/api/health`. (A Tailscale Service, `--service=svc:keys`, doesn't
+   work here: the workstation isn't a tagged node.)
 
 **After pulling new code:** `git pull && docker compose up -d --build`.
 

@@ -1,0 +1,16 @@
+# Linux: run the activity agent whenever you're logged in (desktop or SSH).
+#   mkdir -p ~/.local/bin ~/.config/systemd/user
+#   cp activity_agent.py ~/.local/bin/ && cp recommender-activity.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now recommender-activity
+#   loginctl enable-linger $USER     # optional: keep it running with nobody logged in
+[Unit]
+Description=Recommender activity agent (is this machine in use?)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/bin/activity_agent.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target
