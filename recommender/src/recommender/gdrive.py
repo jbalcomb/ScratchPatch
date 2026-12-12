@@ -84,11 +84,16 @@ class Tokens:
         return bool(self.data.get("refresh_token"))
 
     def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, indent=2))
-        os.chmod(tmp, 0o600)
-        tmp.replace(self.path)
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(self.data, indent=2))
+            os.chmod(tmp, 0o600)
+            tmp.replace(self.path)
+        except PermissionError:
+            raise DriveError(f"can't write {self.path}: its folder isn't writable by user {os.getuid()} (in Docker "
+                             "it's ~/.config/recommender on the workstation; Docker makes it as root when it's "
+                             "missing). Fix: sudo chown -R $(id -u):$(id -g) ~/.config/recommender") from None
 
     def login(self, say=print, sleep=time.sleep):
         if not (self.client_id and self.client_secret):
