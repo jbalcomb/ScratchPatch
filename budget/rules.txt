@@ -65,7 +65,7 @@ WM SUPERCENTER = Groceries
 # Entertainment
 SHARON SPEEDW = Entertainment
 WORLD RACING = Entertainment
-SKYWORKAI = Entertainment
+SKYWORKAI = Skywork AI
 
 # Dining Out
 CHIPOTLE = Dining Out
