@@ -170,9 +170,10 @@ def list_name_from(path):
     return Path(path).stem.replace("_", " ").strip()
 
 
-def to_csv(db, capture_id):
+def to_tsv(db, capture_id):
+    """The list as TSV (tab-separated, one row per line)."""
     out = io.StringIO()
-    writer = csv.writer(out)
+    writer = csv.writer(out, delimiter="\t", lineterminator="\n")
     writer.writerow(["position", "title", "subtitle", "track_uri", "frames", "confidence", "readings"])
     for row in store.items(db, capture_id):
         writer.writerow([row["position"], row["title"], row["subtitle"], row["track_uri"] or "", row["frames"],

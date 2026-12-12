@@ -108,7 +108,7 @@ Spotify row up and stores its track URI (and album, duration) like any other tra
 A long recording is too big to attach anywhere (a 55-second one passes 30 MB). TaskDeck's **Playlist
 recording** job sends it straight from the phone to the workstation over Tailscale; the `recommender-screens`
 container reads it with the same import as above, and only the list comes back (shown on the phone, and saved
-as a small CSV beside the video). Setup, once:
+as a small TSV beside the video). Setup, once:
 
 1. It uses the context service's `RECOMMENDER_TOKEN` from `~/.config/secrets.env` (made in the context
    setup below). Without it anyone on the tailnet could send videos.
@@ -122,6 +122,21 @@ as a small CSV beside the video). Setup, once:
    Check from the phone's browser: `https://imustai.tailc54221.ts.net:8447/api/health`. That's the job's default address.
 4. In TaskDeck, open **Playlist recording**, tap the tune icon and paste the token.
 
+**Copies in Google Drive (optional).** Each list read by the service also goes to Google Drive as
+`Recommender/playlists/<List name>.tsv` (replaced when the same list is read again), where it can be read
+from anywhere. It signs in with TaskDeck's own Google client ("TaskDeck Phone", in the platform registry doc)
+and only the `drive.file` permission, so it sees nothing in the Drive but what it made:
+
+1. Add `GOOGLE_DRIVE_CLIENT_ID=...` and `GOOGLE_DRIVE_CLIENT_SECRET=...` (that client's values) to
+   `~/.config/secrets.env`.
+2. `docker compose run --rm recommender-screens python -m recommender drive login`: it prints a code; enter
+   it at google.com/device on any device and approve. It ends with the folder's link.
+3. `docker compose up -d recommender-screens` (restart, so the service picks up the sign-in).
+
+While the client's Google app is in **Testing**, Google ends the sign-in after 7 days; publishing it (Google
+Auth Platform, Audience, Publish app: `drive.file` needs no review) makes it last. `drive status` says where
+things stand; `drive upload FILE.tsv` sends any list by hand.
+
 Videos sent this way are kept in `~/recommender/screens/uploads/`; the lists go into `recommender.db` like any
 other import (`screens list`, `show`, `resolve` work on them). A video sent twice is read once. The service
 reads one video at a time; a 1-minute recording takes about a minute. Endpoints are listed at the top of
@@ -134,7 +149,7 @@ Copy the videos into `~/recommender/screens/` on the workstation (Syncthing, USB
 ```bash
 docker compose run --rm recommender python -m recommender screens import /data/screens --app spotify
 docker compose run --rm recommender python -m recommender screens list
-docker compose run --rm recommender python -m recommender screens show 1 --csv /data/screens/list-1.csv
+docker compose run --rm recommender python -m recommender screens show 1 --tsv /data/screens/list-1.tsv
 docker compose run --rm recommender python -m recommender screens resolve      # needs the Spotify sign-in
 ```
 
@@ -324,7 +339,7 @@ A laptop away from home with Tailscale off just misses its reports; that's fine.
 
 ```bash
 docker compose run --rm recommender python -m recommender context now                 # context right now
-docker compose run --rm -T recommender python -m recommender context timeline --since 2026-12-01 > ~/recommender/timeline.csv
+docker compose run --rm -T recommender python -m recommender context timeline --since 2026-12-01 > ~/recommender/timeline.tsv
 ```
 
 `timeline` writes every captured play with its context at the start, how much of it was heard, how it

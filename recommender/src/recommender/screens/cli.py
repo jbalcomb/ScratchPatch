@@ -4,9 +4,9 @@
        --app spotify|youtube|generic   which app's screen it is (default spotify)
        --name "Road Trip Mix"          the list's name (default: the file name)
        --again                         read a file again even if it was read before
-       --csv FILE                      also write the list to a CSV file
+       --tsv FILE                      also write the list to a TSV file
   list                  every list read so far
-  show ID [--csv FILE]  one list, row by row
+  show ID [--tsv FILE]  one list, row by row
   resolve [ID]          Spotify lists: look each row up and store its track URI (needs sign-in);
                         without ID, every Spotify list with unmatched rows
   serve                 the screens service: recordings in over HTTP from the phone (TaskDeck's
@@ -32,7 +32,7 @@ def add_parser(sub):
     screens.add_argument("--name", help="import: the list's name (default: the file name)")
     screens.add_argument("--again", action="store_true", help="import: read files read before; resolve: redo matches")
     screens.add_argument("--fps", type=float, default=3.0, help="import: frames read per second of video")
-    screens.add_argument("--csv", help="import/show: also write the list to this CSV file")
+    screens.add_argument("--tsv", help="import/show: also write the list to this TSV file")
     screens.add_argument("--port", type=int, default=8101, help="serve: the port on 127.0.0.1")
     return screens
 
@@ -43,8 +43,11 @@ def run(args, spotify_store, make_client):
     if args.command == "serve":
         from . import server
         home = spotify_store.path.parent
+        from .. import gdrive
+        drive = gdrive.from_env()
+        logging.getLogger(__name__).info("Google Drive copies: %s", "on" if drive else "off (drive login to turn on)")
         screens = server.Screens(spotify_store.path, home / "screens" / "uploads",
-                                 os.environ.get("RECOMMENDER_TOKEN", "")).start()
+                                 os.environ.get("RECOMMENDER_TOKEN", ""), drive=drive).start()
         if not screens.token:
             logging.getLogger(__name__).warning("RECOMMENDER_TOKEN isn't set: anyone on the tailnet can upload")
         httpd = server.serve(screens, port=args.port)
@@ -75,8 +78,8 @@ def run(args, spotify_store, make_client):
             print(f"{path.name}: list {capture_id}, {len(rows)} rows from {stats['frames_read']} frames")
             for warning in stats["warnings"]:
                 print(f"  warning: {warning}")
-            if args.csv:
-                _write_csv(db, capture_id, args.csv if len(files) == 1 else f"{Path(args.csv).stem}-{capture_id}.csv")
+            if args.tsv:
+                _write_tsv(db, capture_id, args.tsv if len(files) == 1 else f"{Path(args.tsv).stem}-{capture_id}.tsv")
         return 0
     if args.command == "list":
         for row in db.execute("SELECT id, service, list_name, items, read_at, video, "
@@ -89,8 +92,8 @@ def run(args, spotify_store, make_client):
         capture_id = _id(args)
         if capture_id is None:
             return 2
-        if args.csv:
-            _write_csv(db, capture_id, args.csv)
+        if args.tsv:
+            _write_tsv(db, capture_id, args.tsv)
         for row in store.items(db, capture_id):
             flag = " ?" if row["frames"] == 1 else ""
             print(f"{row['position']:>4}. {row['title']} — {row['subtitle']}  {row['track_uri'] or ''}{flag}")
@@ -119,7 +122,7 @@ def _id(args):
         return None
 
 
-def _write_csv(db, capture_id, path):
-    Path(path).write_text(pipeline.to_csv(db, capture_id), encoding="utf-8")
+def _write_tsv(db, capture_id, path):
+    Path(path).write_text(pipeline.to_tsv(db, capture_id), encoding="utf-8")
     logging.getLogger(__name__).info("wrote %s", path)
     print(f"  wrote {path}")
