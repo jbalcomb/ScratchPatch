@@ -15,6 +15,26 @@ The approved plan (2026-12-12):
 5. **Netflix and Prime Video:** a recommendations page on the AI Workstation, opened on the home theater PC,
    with links to the titles, built from viewing-history exports.
 
+## Step 3 plan (approved 2026-12-12)
+
+1. **Catalog** (`taste build`, done): every song in the lists once, with its lists, Spotify URI and ISRC,
+   Deezer and MusicBrainz links.
+2. **Characteristics.** Free databases first (AcousticBrainz dump, GetSongBPM, ReccoBeats, Deezer BPM),
+   then Essentia models on each song's 30-second Deezer preview for the gaps and for every song's
+   embedding: tempo, key, loudness, danceability, arousal/valence, moods, vocal/instrumental, Discogs
+   genre/style scores, a 1280-number embedding. Plus release year and MusicBrainz/ListenBrainz tags. A
+   desktop listener that analyses whole songs as they play is an optional later add-on.
+3. **Taste weights per context.** Workout (Poolside Disco, liked ones strongly), lab (Getting Things
+   Done), general (Liked Songs; KMT where it overlaps). Each against a few thousand similar unchosen
+   tracks. Logistic regression on the readable features (weights you can read) plus embedding similarity.
+4. **Candidates and first output.** ListenBrainz similar artists/recordings, Deezer related artists, new
+   releases from liked artists; known songs filtered out; three playlists of 30: Workout Picks, Lab
+   Picks, Discovery.
+5. **Feedback loop.** Boosts, skips, saves and full plays from capture; weekly retrain; the boost weight
+   is learned.
+
+Spotify identifies songs and writes playlists; no Spotify content trains the model.
+
 ## Done
 
 * Sign-in (PKCE, no client secret; tokens in `~/.config/recommender/`, mode 600; paste-the-address fallback

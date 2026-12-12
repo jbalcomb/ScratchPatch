@@ -1,5 +1,6 @@
 """Command line: `python -m recommender run`, `... spotify <command>`, `... context <command>`,
-`... screens <command>` (lists read from phone screen recordings; see screens/cli.py).
+`... screens <command>` (lists read from phone screen recordings; see screens/cli.py),
+`... taste <command>` (the song catalog; see taste/cli.py).
 
   run              what Docker runs: the Spotify capture loop plus the context service
 
@@ -46,6 +47,7 @@ from .context import classify
 from .context import server as context_server
 from .context import store as context_store
 from .screens import cli as screens_cli
+from .taste import cli as taste_cli
 from .spotify import auth, capture, daemon, history
 from .spotify.client import Client, SpotifyError
 from .spotify.store import Store, utc
@@ -78,6 +80,9 @@ def main(argv=None):
     screens = screens_cli.add_parser(sub)
     screens.add_argument("--db", help="SQLite file (default: $RECOMMENDER_HOME/recommender.db)")
     screens.add_argument("-v", "--verbose", action="store_true")
+    taste = taste_cli.add_parser(sub)
+    taste.add_argument("--db", help="SQLite file (default: $RECOMMENDER_HOME/recommender.db)")
+    taste.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
     if args.service == "run":
         args.command = "run"
@@ -109,12 +114,16 @@ def main(argv=None):
 
     store = Store(db_path)
     try:
-        if args.service == "screens":
+        if args.service in ("screens", "taste"):
             def make_client():
                 if not client_id:
                     raise auth.SignInError("SPOTIFY_CLIENT_ID is not set (see README: Setup).")
-                return Client(auth.TokenStore(token_file, client_id))
-            return screens_cli.run(args, store, make_client)
+                tokens = auth.TokenStore(token_file, client_id)
+                if not tokens.signed_in():
+                    raise auth.SignInError("not signed in (python -m recommender spotify login)")
+                return Client(tokens)
+            cli = screens_cli if args.service == "screens" else taste_cli
+            return cli.run(args, store, make_client)
         if args.command == "import-history":
             if not args.path:
                 parser.error("import-history needs the export's path")

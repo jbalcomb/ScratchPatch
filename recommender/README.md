@@ -378,3 +378,41 @@ ended and its boosts: the table the model (step 3) learns from.
 Your location history lives only in `~/recommender/recommender.db` on the workstation, behind Tailscale.
 The service has no login page beyond the token, so don't expose port 8100 or 8448 publicly
 (no Funnel).
+
+## Song catalog (step 3, part 1)
+
+Every song in your lists, once, with which lists it's in and where its characteristics come from. This is
+what the taste model learns from: each list is a context (Poolside Disco = workout, Getting Things Done =
+lab, Liked Songs = all-time), and a song in two lists says more than a song in one.
+
+```bash
+docker compose run --rm recommender python -m recommender taste build
+```
+
+`build` does, in order:
+
+1. **lists**: Liked Songs and your own playlists from the API (exact tracks; needs a `spotify library`
+   sync), every Spotify list read from a screen recording (Spotify-made and gifted playlists, which the API
+   won't give), and any list TSVs named on the command line (the list takes the file's name). A list found
+   in more than one place comes from the API first, then TSV, then the recording. Rows read off a screen
+   join an existing song when title and artist are close enough (OCR slips, titles cut with "…").
+2. **resolve**: each song's Spotify track and ISRC, by search (skipped when not signed in). Two rows that
+   turn out to be one track are merged.
+3. **link**: each song on Deezer (by ISRC, else by search: BPM, loudness, popularity, and the 30-second
+   preview the audio analysis will use) and MusicBrainz (recording, artist, tags and genres). MusicBrainz
+   allows one request a second, so the first run takes 30-40 minutes for 700 songs; later runs only look
+   up new songs.
+4. **export**: `~/recommender/taste/catalog.tsv`, and a copy in Google Drive under `Recommender/taste`
+   if `drive login` was done.
+
+Each step is also its own command: `taste lists [TSV ...]`, `taste resolve`, `taste link`, `taste export
+[--tsv FILE]`, and `taste status` for counts and how the lists overlap. `--again` redoes resolve or link.
+
+Spotify only identifies songs here (URI, ISRC) and will write the playlists; the characteristics come from
+Deezer and MusicBrainz, so no Spotify content trains the model (PLAN.md, open question 1).
+
+| Table | What |
+|---|---|
+| `songs` | One row per song: `title`, `artist`, `track_uri`, `isrc`, `release_date`, `duration_ms`, `match_score`, `deezer_id`, `bpm`, `gain`, `deezer_rank`, `mb_recording`, `mb_artist`, `tags` (JSON, genres first) |
+| `song_lists` | Which lists each song is in: `list_name`, `song_id`, `position`, `source` (api, tsv, screens) |
+| `song_links` | Raw Deezer and MusicBrainz answers per song |
