@@ -218,6 +218,8 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
             self.wfile.write(data)
 
         def _error(self, status, message):
+            if status != 404 or self.command == "POST":
+                log.warning("%s %s: %d %s", self.command, urlparse(self.path).path, status, message)
             self._send(status, {"ok": False, "error": message})
 
         def _authorized(self, query):
@@ -259,10 +261,10 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
             return self._error(404, "not found")
 
         def _drain(self):
-            """Read (and drop) a body we won't use, so the answer isn't lost to a reset connection; a body too
-            big to bother with closes the connection instead."""
+            """Read (and drop) a body we won't use, so the phone gets the answer instead of a cut connection (it
+            can't read an answer until it has sent the whole video). One bigger than the limit closes instead."""
             length = int(self.headers.get("Content-Length") or 0)
-            if length > 16 * CHUNK:
+            if length > max_upload_mb * CHUNK:
                 self.close_connection = True
                 return
             while length > 0:
@@ -289,12 +291,19 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
             if Path(name).suffix.lower() not in pipeline.VIDEO_SUFFIXES:
                 self._drain()
                 return self._error(400, f"{name} isn't a video ({', '.join(sorted(pipeline.VIDEO_SUFFIXES))})")
-            screens.upload_dir.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             target = screens.upload_dir / f"{stamp} {name}"
             partial = target.with_name(target.name + ".part")
+            try:
+                screens.upload_dir.mkdir(parents=True, exist_ok=True)
+                out = open(partial, "wb")
+            except OSError as error:
+                self._drain()
+                return self._error(500, f"the workstation can't save the video in {screens.upload_dir} "
+                                        f"({error.strerror or error}); on the workstation: "
+                                        "sudo chown -R $(id -u):$(id -g) ~/recommender")
             left = length
-            with open(partial, "wb") as out:
+            with out:
                 while left > 0:
                     chunk = self.rfile.read(min(CHUNK, left))
                     if not chunk:

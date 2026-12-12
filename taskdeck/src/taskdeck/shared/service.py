@@ -25,7 +25,7 @@ HEALTH_TIMEOUT = 5
 def _cut_off(exc: http.HttpError) -> bool:
     """The connection was closed by the other end mid-request (broken pipe, reset), not refused or timed out."""
     return exc.status is None and not exc.timed_out and any(
-        word in str(exc).lower() for word in ("broken pipe", "connection reset", "connection aborted"))
+        word in str(exc).lower() for word in ("broken pipe", "connection reset", "connection abort"))
 
 
 class Service:
