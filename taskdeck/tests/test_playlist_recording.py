@@ -17,8 +17,8 @@ QUEUED = {"id": 7, "status": "queued", "file": "Screen_recording.mp4", "app": "s
           "step": "queued"}
 DONE = {**QUEUED, "status": "done", "step": None, "capture_id": 3, "rows": 2, "frames_read": 120, "page": 55,
         "pages": 55, "warnings": ["no overlap with the previous frames at frame 40: rows may be missing there"],
-        "csv": "/api/jobs/7/csv", "items": ITEMS}
-CSV = "position,title,subtitle,track_uri,frames,confidence,readings\r\n1,Latch,\"Disclosure, Sam Smith\",,4,95,\r\n"
+        "tsv": "/api/jobs/7/tsv", "drive": "https://drive.google.com/file/d/abc/view", "items": ITEMS}
+TSV = "position\ttitle\tsubtitle\ttrack_uri\tframes\tconfidence\treadings\n1\tLatch\tDisclosure, Sam Smith\t\t4\t95\t\n"
 
 
 class FakeService:
@@ -51,8 +51,8 @@ class FakeService:
                     status, answer = 200, fake.health
                 elif url.path == "/api/jobs/7":
                     status, answer = 200, fake.statuses.pop(0) if len(fake.statuses) > 1 else fake.statuses[0]
-                elif url.path == "/api/jobs/7/csv":
-                    status, answer, content_type = 200, CSV, "text/csv"
+                elif url.path == "/api/jobs/7/tsv":
+                    status, answer, content_type = 200, TSV, "text/tab-separated-values"
                 else:
                     status, answer = 404, {"error": "not found"}
                 data = answer.encode() if isinstance(answer, str) else json.dumps(answer).encode()
@@ -100,7 +100,7 @@ def test_sends_the_video_waits_and_saves_the_list(service, video):
     report = run(service, ctx, video=str(video), name="Beast Mode", app="spotify")
     assert report.ok, report.error
     assert service.requests == [("GET", "/api/health"), ("POST", "/api/jobs"), ("GET", "/api/jobs/7"),
-                                ("GET", "/api/jobs/7"), ("GET", "/api/jobs/7/csv")]
+                                ("GET", "/api/jobs/7"), ("GET", "/api/jobs/7/tsv")]
     assert set(service.auth) == {"Bearer s3cret"}
     params, content_type, body = service.uploads[0]
     assert params == {"file": [video.name], "app": ["spotify"], "name": ["Beast Mode"]}
@@ -108,24 +108,26 @@ def test_sends_the_video_waits_and_saves_the_list(service, video):
     assert ("Workstation: reading second 11 of 55", 0.2) in said
     assert any(text.startswith("Sent ") for text, _ in said)
 
-    saved = video.parent / "Beast Mode.csv"
-    assert saved.read_bytes() == CSV.encode()
+    saved = video.parent / "Beast Mode.tsv"
+    assert saved.read_bytes() == TSV.encode()
     r = report.result
     assert r.title == "Beast Mode: 2 rows, 1 to check"
-    assert ("CSV on the workstation", f"{service.url}/api/jobs/7/csv") in r.rows
+    assert ("TSV on the workstation", f"{service.url}/api/jobs/7/tsv") in r.rows
+    assert ("Google Drive", "https://drive.google.com/file/d/abc/view") in r.rows
     assert r.table == [("1. Latch", "Disclosure, Sam Smith"), ("2. Midnight Static ?", "Amber Neon")]
     assert r.warning.startswith("no overlap")
 
     # Again: an earlier CSV is never overwritten.
     service.statuses = [DONE]
     assert run(service, video=str(video), name="Beast Mode").ok
-    assert (video.parent / "Beast Mode (2).csv").read_bytes() == CSV.encode()
+    assert (video.parent / "Beast Mode (2).tsv").read_bytes() == TSV.encode()
 
 
 def test_read_before_says_so(service, video):
-    service.statuses = [{**DONE, "read_before": True, "warnings": []}]
+    service.statuses = [{**DONE, "read_before": True, "warnings": [], "drive": None, "drive_error": "not signed in"}]
     report = run(service, video=str(video))
-    assert report.ok and report.result.warning == "This video was read before: this is that list."
+    assert report.ok and report.result.warning == ("This video was read before: this is that list. "
+                                           "It wasn't copied to Google Drive: not signed in")
 
 
 def test_failed_reading_is_the_error(service, video):
@@ -162,6 +164,6 @@ def test_ready_checks(service):
     assert "tesseract isn't installed" in job.PLUGIN.check_ready_online(settings)[0].message
 
 
-def test_csv_name():
-    assert job.csv_name('Road Trip: "Best"') == "Road Trip_ _Best_.csv"
-    assert job.csv_name("...") == "list.csv"
+def test_tsv_name():
+    assert job.tsv_name('Road Trip: "Best"') == "Road Trip_ _Best_.tsv"
+    assert job.tsv_name("...") == "list.tsv"

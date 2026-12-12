@@ -1,6 +1,6 @@
 """Playlist recording: a screen recording of a Spotify (or YouTube) list goes from the phone to the
 recommender's screens service on the AI Workstation (recommender/README.md, "Sending recordings from the
-phone"), which reads it with ffmpeg and tesseract; the list comes back and is saved as a small CSV beside the
+phone"), which reads it with ffmpeg and tesseract; the list comes back and is saved as a small TSV beside the
 video. The video never has to fit an upload limit anywhere else. See docs/jobs/playlist_recording.md."""
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ MAX_MB = 2048            # only for a service that doesn't report its own limit
 UPLOAD_TIMEOUT = 600     # per read/write on the socket, not for the whole upload
 POLL_SECONDS = 2
 WAIT_SECONDS = 30 * 60   # then the result says it's still reading
-SHOWN = 500              # rows listed in the result; the CSV has them all
+SHOWN = 500              # rows listed in the result; the TSV has them all
 
 SERVICE = service.Service("recommender screens service", DEFAULT_URL, token_setting="token")
 base_url = SERVICE.base_url
@@ -73,13 +73,13 @@ def wait_for_reading(ctx):
         wait_seconds=WAIT_SECONDS, poll_seconds=POLL_SECONDS, label="Workstation")
 
 
-@step(Stage.EXECUTE, name="save CSV")
-def save_csv(ctx):
+@step(Stage.EXECUTE, name="save TSV")
+def save_tsv(ctx):
     job = ctx["job"]
     if job.get("status") != "done":
         return
-    data = SERVICE.fetch(ctx.settings, f"/api/jobs/{job['id']}/csv", timeout=60)
-    name = csv_name(job.get("list_name") or ctx["path"].stem)
+    data = SERVICE.fetch(ctx.settings, f"/api/jobs/{job['id']}/tsv", timeout=60)
+    name = tsv_name(job.get("list_name") or ctx["path"].stem)
     for folder in (ctx["path"].parent, Path(default_data_dir()) / "playlist_recording"):
         try:
             folder.mkdir(parents=True, exist_ok=True)
@@ -87,7 +87,7 @@ def save_csv(ctx):
             target.write_bytes(data)
         except OSError:
             continue
-        ctx["csv_path"] = target
+        ctx["tsv_path"] = target
         return
 
 
@@ -107,15 +107,19 @@ def show_result(ctx):
     rows = [("Rows", str(job.get("rows", len(items))))]
     if job.get("frames_read"):
         rows.append(("Frames read", str(job["frames_read"])))
-    if ctx.get("csv_path"):
-        rows.append(("CSV", files.display_path(ctx["csv_path"])))
-    rows.append(("CSV on the workstation", base_url(settings) + str(job.get("csv") or "")))
+    if ctx.get("tsv_path"):
+        rows.append(("TSV", files.display_path(ctx["tsv_path"])))
+    if job.get("drive"):
+        rows.append(("Google Drive", str(job["drive"])))
+    rows.append(("TSV on the workstation", base_url(settings) + str(job.get("tsv") or "")))
     once = sum(1 for item in items if item.get("frames") == 1)
     warnings = list(job.get("warnings") or [])
     if job.get("read_before"):
         warnings.insert(0, "This video was read before: this is that list.")
-    if not ctx.get("csv_path"):
-        warnings.append("The CSV couldn't be saved on the phone; the link above has it.")
+    if not ctx.get("tsv_path"):
+        warnings.append("The TSV couldn't be saved on the phone; the link above has it.")
+    if job.get("drive_error"):
+        warnings.append(f"It wasn't copied to Google Drive: {job['drive_error']}")
     table = [(f"{item.get('position')}. {item.get('title') or ''}" + (" ?" if item.get("frames") == 1 else ""),
               item.get("subtitle") or "") for item in items[:SHOWN]]
     ctx.result = Result(title=f"{name}: {job.get('rows', len(items))} rows" + (f", {once} to check" if once else ""),
@@ -123,13 +127,13 @@ def show_result(ctx):
                         table=table, warning=" ".join(warnings) or None)
 
 
-def csv_name(list_name: str) -> str:
+def tsv_name(list_name: str) -> str:
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", list_name).strip(" .")[:100]
-    return f"{name or 'list'}.csv"
+    return f"{name or 'list'}.tsv"
 
 
 def free_path(folder: Path, name: str) -> Path:
-    """folder/name, or "Mix (2).csv", "Mix (3).csv"... whichever doesn't exist yet: an earlier CSV is never
+    """folder/name, or "Mix (2).tsv", "Mix (3).tsv"... whichever doesn't exist yet: an earlier TSV is never
     overwritten."""
     target, n = folder / name, 2
     while target.exists():
@@ -146,10 +150,10 @@ class PlaylistRecording(JobPlugin):
     id = "playlist_recording"
     title = "Playlist recording"
     description = ("Send a screen recording of a Spotify or YouTube list to the AI Workstation, which reads the "
-                   "songs off it; get the list back as a CSV beside the video. No size limit to fit.")
+                   "songs off it; get the list back as a TSV beside the video (and in Google Drive, when the workstation has it set up). No size limit to fit.")
     category = "Capture"
     icon = "QUEUE_MUSIC"
-    tags = ("spotify", "youtube", "playlist", "screen", "recording", "video", "ocr", "songs", "list", "csv",
+    tags = ("spotify", "youtube", "playlist", "screen", "recording", "video", "ocr", "songs", "list", "tsv", "drive",
             "recommender", "tracks")
     fields = (
         Field.file("video", "Screen recording", required=True, extensions=VIDEO_EXTENSIONS,
@@ -190,7 +194,7 @@ class PlaylistRecording(JobPlugin):
         return problems
 
     def build_pipeline(self):
-        return Pipeline([service_configured, check_video, send_video, wait_for_reading, save_csv, show_result])
+        return Pipeline([service_configured, check_video, send_video, wait_for_reading, save_tsv, show_result])
 
 
 PLUGIN = PlaylistRecording()

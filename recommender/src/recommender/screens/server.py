@@ -9,13 +9,14 @@ When RECOMMENDER_TOKEN is set, every endpoint but /api/health needs it as `Autho
 (or ?token=). Jobs are kept in memory: a restart forgets them, not the lists (those are in recommender.db)
 or the videos (kept in $RECOMMENDER_HOME/screens/uploads/).
 
-  GET  /api/health          {"ok", "ffmpeg", "tesseract", "max_upload_mb", "apps"}, no token
+  GET  /api/health          {"ok", "ffmpeg", "tesseract", "max_upload_mb", "apps", "drive"}, no token
   POST /api/jobs?app=spotify&name=Road%20Trip&file=Screen_recording.mp4
                             the video as the raw body (Content-Length required) -> the job
   GET  /api/jobs            the latest jobs
   GET  /api/jobs/<id>       the job: status queued|running|done|failed, step, page/pages (seconds of video
-                            read / its length), and when done: capture_id, list_name, rows, warnings, items
-  GET  /api/jobs/<id>/csv   the list as CSV (as `screens show --csv`)
+                            read / its length), and when done: capture_id, list_name, rows, warnings, items,
+                            and `drive` (the Google Drive copy's link) or `drive_error`
+  GET  /api/jobs/<id>/tsv   the list as TSV (as `screens show --tsv`)
 """
 
 import hmac
@@ -59,8 +60,9 @@ def safe_name(name):
 class Screens:
     """The jobs and the one worker that reads them, one video at a time (OCR uses every core it gets)."""
 
-    def __init__(self, db_path, upload_dir, token=""):
+    def __init__(self, db_path, upload_dir, token="", drive=None):
         self.db_path = Path(db_path)
+        self.drive = drive  # gdrive.Drive (or a stand-in), or None: then lists aren't copied to Google Drive
         self.upload_dir = Path(upload_dir)
         self.token = token or ""
         self.jobs = {}
@@ -100,7 +102,7 @@ class Screens:
                 return None
             out = {k: v for k, v in job.items() if not k.startswith("_")}
         if job["status"] == "done":
-            out["csv"] = f"/api/jobs/{job_id}/csv"
+            out["tsv"] = f"/api/jobs/{job_id}/tsv"
             if items:
                 db = self.db()
                 try:
@@ -116,14 +118,14 @@ class Screens:
             ids = sorted(self.jobs, reverse=True)
         return [self.view(i) for i in ids]
 
-    def csv(self, job_id):
+    def tsv(self, job_id):
         with self.lock:
             job = self.jobs.get(job_id)
         if not job or job["status"] != "done":
             return None
         db = self.db()
         try:
-            return pipeline.to_csv(db, job["capture_id"])
+            return pipeline.to_tsv(db, job["capture_id"])
         finally:
             db.close()
 
@@ -160,18 +162,34 @@ class Screens:
             store.ensure(db)
             previous = store.already_read(db, pipeline.sha256(path))
             if previous:
+                self._share(job_id, db, previous["id"], previous["list_name"])
                 self._update(job_id, status="done", step=None, page=duration, read_before=True,
                              capture_id=previous["id"], list_name=previous["list_name"],
                              rows=len(store.items(db, previous["id"])), warnings=[], finished=_now())
                 return
             capture_id, rows, stats = pipeline.import_video(db, path, job["app"], list_name=job["list_name"],
                                                             frame_source=frame_source)
+            self._share(job_id, db, capture_id, job["list_name"])
         finally:
             db.close()
         self._update(job_id, status="done", step=None, page=duration, capture_id=capture_id, rows=len(rows),
                      frames_read=stats["frames_read"], warnings=stats["warnings"],
                      stopped_at=stats["stopped_at"], finished=_now())
         log.info("%s: list %s, %d rows", path.name, capture_id, len(rows))
+
+
+    def _share(self, job_id, db, capture_id, list_name):
+        """Copy the list to Google Drive, when it's set up. A failure there is reported, never fatal."""
+        if not self.drive:
+            return
+        from .. import gdrive
+        self._update(job_id, step="copying to Google Drive")
+        try:
+            link = self.drive.put_tsv(gdrive.tsv_name(list_name), pipeline.to_tsv(db, capture_id))
+            self._update(job_id, drive=link)
+        except Exception as error:  # noqa: BLE001: the list is read and stored; only the copy failed
+            log.warning("copying list %s to Google Drive failed: %s", capture_id, error)
+            self._update(job_id, drive_error=str(error))
 
 
 def tools():
@@ -216,7 +234,7 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
             query = parse_qs(url.query)
             path = url.path.rstrip("/") or "/"
             if method == "GET" and path == "/api/health":
-                return self._send(200, {"ok": True, **tools(), "max_upload_mb": max_upload_mb,
+                return self._send(200, {"ok": True, **tools(), "max_upload_mb": max_upload_mb, "drive": bool(screens.drive),
                                         "apps": sorted(parsers.PARSERS), "token": bool(screens.token)})
             if not self._authorized(query):
                 self._drain()
@@ -225,15 +243,15 @@ def make_handler(screens, max_upload_mb=MAX_UPLOAD_MB):
                 return self.upload(query)
             if method == "GET" and path == "/api/jobs":
                 return self._send(200, {"jobs": screens.latest()})
-            match = re.fullmatch(r"/api/jobs/(\d+)(/csv)?", path)
+            match = re.fullmatch(r"/api/jobs/(\d+)(/tsv)?", path)
             if method == "GET" and match:
                 job_id = int(match.group(1))
                 if match.group(2):
-                    text = screens.csv(job_id)
+                    text = screens.tsv(job_id)
                     if text is None:
                         return self._error(404, "no such list (yet)")
-                    name = quote(f"{screens.view(job_id)['list_name']}.csv")
-                    return self._send(200, text, "text/csv; charset=utf-8",
+                    name = quote(f"{screens.view(job_id)['list_name']}.tsv")
+                    return self._send(200, text, "text/tab-separated-values; charset=utf-8",
                                       {"Content-Disposition": f"attachment; filename*=UTF-8''{name}"})
                 job = screens.view(job_id, items=True)
                 return self._send(200, job) if job else self._error(404, "no such job (the service restarted?)")

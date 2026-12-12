@@ -26,7 +26,7 @@ context commands (boost button, phone location, Wi-Fi, machine activity; see con
   serve            only the context service (no capture loop)
   token            make a new random token to put in secrets.env as RECOMMENDER_TOKEN
   now              the context right now, with the signals behind it (or --at TIME)
-  timeline         every captured play with its context and boosts, as CSV (--since DATE)
+  timeline         every captured play with its context and boosts, as TSV (--since DATE)
 
   RECOMMENDER_TOKEN   the token the phone and the activity agents send
   CONTEXT_PORT        default 8100 (listens on 127.0.0.1 only; Tailscale is the way in)
@@ -71,12 +71,23 @@ def main(argv=None):
     run = sub.add_parser("run", help="capture loop + context service (what Docker runs)")
     run.add_argument("--db")
     run.add_argument("-v", "--verbose", action="store_true")
+    drive = sub.add_parser("drive", help="copies of the lists in Google Drive (gdrive.py)")
+    drive.add_argument("command", choices=["login", "status", "upload"])
+    drive.add_argument("files", nargs="*", help="upload: TSV files")
+    drive.add_argument("-v", "--verbose", action="store_true")
     screens = screens_cli.add_parser(sub)
     screens.add_argument("--db", help="SQLite file (default: $RECOMMENDER_HOME/recommender.db)")
     screens.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
     if args.service == "run":
         args.command = "run"
+    if args.service == "drive":
+        from . import gdrive
+        try:
+            return gdrive.cli(args.command, args.files)
+        except gdrive.DriveError as error:
+            print(error, file=sys.stderr)
+            return 1
 
     logging.basicConfig(level=logging.INFO if args.verbose or args.command in ("run", "serve") else logging.WARNING,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -217,8 +228,8 @@ TIMELINE_COLUMNS = ["segment_id", "started", "track_uri", "track", "artist", "de
 
 
 def _timeline(db, settings, since, out):
-    """Each play the player poll saw, with its context at the start and its boosts. CSV."""
-    writer = csv.writer(out)
+    """Each play the player poll saw, with its context at the start and its boosts. TSV."""
+    writer = csv.writer(out, delimiter="\t", lineterminator="\n")
     writer.writerow(TIMELINE_COLUMNS)
     rows = db.execute(
         """SELECT p.*, COALESCE(b.boost, 0) AS boost FROM segment_plays p

@@ -34,10 +34,12 @@ follows the seconds of video read; about a second of work per second of video). 
 workstation carries on and the list still goes into its store.
 
 The result: the list, one row per song with `?` on rows read in only one frame (worth a glance), the
-warnings (a fast swipe that may have skipped rows), and the CSV:
+warnings (a fast swipe that may have skipped rows), and the list as TSV (tab-separated):
 
-* saved **beside the video** as `<List name>.csv` (or `<List name> (2).csv`: an earlier one is never
+* saved **beside the video** as `<List name>.tsv` (or `<List name> (2).tsv`: an earlier one is never
   overwritten), small enough to share anywhere;
-* also at **CSV on the workstation**, a link to the service's copy.
+* in **Google Drive**, `Recommender/playlists/<List name>.tsv`, when the workstation is signed in to Drive
+  (recommender/README.md); the result links it;
+* also at **TSV on the workstation**, a link to the service's copy.
 
 A video sent twice is read once: the second run brings back the first list and says so.

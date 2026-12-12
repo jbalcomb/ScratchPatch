@@ -13,10 +13,20 @@ needs_tools = pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("t
                                  reason="needs ffmpeg and tesseract")
 
 
+class FakeDrive:
+    def __init__(self):
+        self.files = {}
+
+    def put_tsv(self, name, text):
+        self.files[name] = text
+        return f"https://drive.example/{name}"
+
+
 @pytest.fixture
 def service(tmp_path):
     Store(tmp_path / "recommender.db").close()  # the tables, as the capture creates them
-    screens = server.Screens(tmp_path / "recommender.db", tmp_path / "uploads", token="s3cret").start()
+    screens = server.Screens(tmp_path / "recommender.db", tmp_path / "uploads", token="s3cret",
+                             drive=FakeDrive()).start()
     httpd = server.serve(screens, port=0, max_upload_mb=200)
     import threading
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -46,7 +56,7 @@ def test_health_needs_no_token_and_says_what_it_can_do(service):
     status, health = call(url + "/api/health", token=None)
     assert status == 200 and health["ok"] is True
     assert health["max_upload_mb"] == 200 and "spotify" in health["apps"] and health["token"] is True
-    assert {"ffmpeg", "tesseract"} <= set(health)
+    assert {"ffmpeg", "tesseract"} <= set(health) and health["drive"] is True
 
 
 def test_jobs_need_the_token(service):
@@ -81,7 +91,7 @@ def wait(url, job_id, seconds=240):
 
 
 @needs_tools
-def test_end_to_end_upload_read_and_csv(service, tmp_path):
+def test_end_to_end_upload_read_and_tsv(service, tmp_path):
     import screenfakes
     url, screens = service
     songs = screenfakes.tracks(24, seed=5)
@@ -96,9 +106,11 @@ def test_end_to_end_upload_read_and_csv(service, tmp_path):
     assert job["pages"] > 0 and job["page"] == job["pages"]
     titles = [item["title"] for item in job["items"]]
     assert sum(1 for s in songs if s["title"] in titles) >= len(songs) - 2
-    status, csv_text = call(f"{url}{job['csv']}")
-    assert status == 200 and csv_text.startswith("position,title,subtitle")
+    status, tsv_text = call(f"{url}{job['tsv']}")
+    assert status == 200 and tsv_text.startswith("position\ttitle\tsubtitle")
     assert list((tmp_path / "uploads").glob("* Screen_recording_20261212.mp4"))
+    assert job["drive"] == "https://drive.example/Road Trip Mix.tsv"
+    assert screens.drive.files["Road Trip Mix.tsv"] == tsv_text
 
     # The same video again: not read twice, the earlier list comes back.
     _, again = call(url + "/api/jobs?file=again.mp4", "POST", data)
