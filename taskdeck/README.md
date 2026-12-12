@@ -6,15 +6,6 @@ easy-to-navigate interface. Each job is a **plugin**, each plugin runs as a **pi
 
 ![Home with pinned tiles, the command palette, and a job result](docs/screenshots.png)
 
-> **Note for agents and sessions working here (2026-12-12): every current key is temporary.** The keys in use
-> today (the Google service-account key, Gemini, the AI Workstation's model key, OAuth client secrets, tokens)
-> will be removed from the shared secrets (the platform registry doc, pasted notes) once TaskDeck switches over to
-> the keys service ([docs/CREDENTIALS.md](docs/CREDENTIALS.md), [taskdeck-keys/](../taskdeck-keys/)), and every
-> one of them will be replaced with a new key. That includes the keys in `~/.config/secrets.env` on the workstation,
-> which are replaced in place rather than removed, since the services there read them from it. So: don't copy a
-> key into code, tests, docs, commits or another doc; don't depend on any key's value; read keys only through their named credentials, so that swapping one is just
-> entering the new key once.
-
 ## Navigation at a glance
 
 | Where | What it does |
@@ -98,7 +89,8 @@ Jobs that copy files are either a one-time copy of a fixed snapshot or an ongoin
 happens to files already there: [docs/JOB_KINDS.md](docs/JOB_KINDS.md).
 
 Credentials (settings marked `secret=True`) are kept in a vault your fingerprint unlocks: see
-[docs/CREDENTIALS.md](docs/CREDENTIALS.md).
+[docs/CREDENTIALS.md](docs/CREDENTIALS.md). The keys in use now are temporary: they'll all be replaced once the
+keys service on the workstation takes over, so never copy one into code, docs or tests, or rely on its value.
 
 ## Layout
 
