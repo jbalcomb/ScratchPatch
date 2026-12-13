@@ -131,6 +131,15 @@ CREATE TABLE IF NOT EXISTS picker_sessions (
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS store_nonitems (             -- lines a store prints that aren't items, learned in review
+    store      TEXT NOT NULL,                           -- normalized name of the store (its canonical name)
+    line       TEXT NOT NULL,                           -- normalized line text, e.g. "specials"
+    raw_text   TEXT NOT NULL,
+    receipt_id INTEGER,                                 -- the approved receipt it was learned from
+    rejected   INTEGER NOT NULL DEFAULT 0,              -- put back by hand, or approved as an item there: not applied
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (store, line)
+);
 CREATE TABLE IF NOT EXISTS reading_reviews (            -- a reading checked against the receipt as approved by hand
     run_id         INTEGER PRIMARY KEY,                 -- the engine_runs row compared
     receipt_id     INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
@@ -180,7 +189,8 @@ class Store:
              ("images", "content_hash", "TEXT"),        # photohash.content_hash: the picture, not its metadata
              ("images", "turn", "INTEGER NOT NULL DEFAULT 0"),  # degrees clockwise to make it upright (by hand)
              ("products", "kind", "TEXT"),              # packaged, clothing, other
-             ("products", "upc", "TEXT")]               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
+             ("products", "upc", "TEXT"),
+             ("receipts", "auto_removed", "TEXT")]  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:

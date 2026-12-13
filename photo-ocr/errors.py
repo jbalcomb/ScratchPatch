@@ -8,6 +8,8 @@ Every difference gets a category by a fixed rule, and anything no rule explains 
                     subtotal / total / savings / saved / balance
     duplicate_line  a line that isn't on the receipt twice: the same text and price as another line it read
                     (where two photos overlap)
+    store_nonitem   a line not on the receipt as an item that its store prints and review taught us isn't one
+                    (SPECIALS, a department heading): taken out in code, still counted here as the model's error
     extra_line      any other line that isn't on the receipt
     repeat_merged   a line on the receipt twice (bought twice) that the reading has once
     missed_line     any other line on the receipt the reading left out
@@ -28,6 +30,7 @@ from parsing import SUM_SLACK, date_options, norm_item, normalize
 
 CATEGORIES = {
     "summary_line": "summary line read as an item",
+    "store_nonitem": "store's non-item line read as an item",
     "duplicate_line": "line listed twice",
     "extra_line": "line not on the receipt",
     "repeat_merged": "line printed twice, read once",
@@ -63,15 +66,17 @@ def is_summary(p, items):
     return abs(sum(others) - p["price"]) <= SUM_SLACK or bool(discounts) and abs(sum(discounts) - p["price"]) <= SUM_SLACK
 
 
-def classify(parsed, truth, date_order=None):
+def classify(parsed, truth, date_order=None, nonitems=()):
     """parsed: the model's JSON; truth: a normalized record (normalize() of a label, or the approved receipt in
-    the same shape, amounts in cents). -> [{"category", "detail"}]."""
+    the same shape, amounts in cents). nonitems: normalized texts of lines the store prints that aren't items.
+    -> [{"category", "detail"}] (line errors also carry "line": {name, price})."""
     raw = parsed if isinstance(parsed, dict) else {}
     pred = normalize(raw, date_order)
     out = []
 
-    def add(category, detail):
-        out.append({"category": category, "detail": detail})
+    def add(category, detail, item=None):
+        out.append({"category": category, "detail": detail,
+                    **({"line": {"name": item["name"], "price": item["price"]}} if item else {})})
 
     key = lambda i: (norm_item(i["name"]), i["price"])  # noqa: E731
     left_p, left_t = list(pred["items"]), list(truth["items"])
@@ -94,11 +99,13 @@ def classify(parsed, truth, date_order=None):
         twins = [q for q in pred["items"] if key(q) == key(p)]
         this = line(p["name"], p["price"])
         if len(twins) > 1:
-            add("duplicate_line", this)
+            add("duplicate_line", this, p)
+        elif norm_item(p["name"]) in nonitems:
+            add("store_nonitem", this, p)
         elif is_summary(p, pred["items"]):
-            add("summary_line", this)
+            add("summary_line", this, p)
         else:
-            add("extra_line", this)
+            add("extra_line", this, p)
     for t in left_t:
         read_once = any(key(p) == key(t) for p in pred["items"])
         add("repeat_merged" if read_once else "missed_line", line(t["name"], t["price"]))

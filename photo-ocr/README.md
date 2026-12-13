@@ -153,6 +153,17 @@ page and in the sum check's detail (so TaskDeck's result shows it). It only offe
 order (month or day first); a store with none yet sends the receipt to review with a button per reading, and
 approving it teaches the store.
 
+### Lines a store prints that aren't items
+
+Some stores print lines with an amount that aren't items (Meijer's SPECIALS and MEIJER SAVINGS, a department
+heading such as GROCERY). When you take such a line out of a receipt and approve it, the store learns it: later
+receipts from that store (however its name was read) have it taken out in code before the checks, and the review
+page lists what was taken out, each with *Put back* (which also stops the store taking it out). A text you approve
+as an item at a store is never taken out there. The model's reading is kept as it came, so the error log still
+counts these lines as its mistakes ("store's non-item line"), and the bake-off still shows whether a prompt stops
+making them. Receipts approved before this was kept teach their stores from the error log, once. The prompt
+itself names no store: what is particular to a store lives in code.
+
 ### Reading errors
 
 To tune the model you have to measure it, so every receipt you approve by hand is compared with what the model
@@ -163,6 +174,7 @@ counted as an extra line, a missed line, or a misread field, never guessed:
 | Category | Rule |
 |---|---|
 | summary line read as an item | a line not on the receipt whose amount is the other lines' total (subtotal) or the discount lines' total (savings), or whose text says subtotal, total, savings, saved or balance |
+| store's non-item line read as an item | a line not on the receipt that its store prints and review taught us isn't an item (below) |
 | line listed twice | a line not on the receipt with the same text and price as another (photo overlap) |
 | line printed twice, read once | a line on the receipt twice (bought twice) that the reading has once |
 | line not on the receipt / line left out | any other line added, or missing |
