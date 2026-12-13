@@ -92,7 +92,6 @@ def model_files(folder, name, *, fetch=None, sleep=None, tries=8):
     tried again, and a cut-short file carries on from where it stopped. A 4xx answer (wrong address) or a local
     problem (permissions, disk full) stops at once with its real message. A lock file keeps two runs from
     writing the same file."""
-    import fcntl
     import time
     folder = Path(folder)
     fetch = fetch or _fetch_to
@@ -241,12 +240,12 @@ class Analyser:
         np, es = self.np, self.es
         audio16 = es.MonoLoader(filename=str(path), sampleRate=SAMPLE_RATE, resampleQuality=4)()
         audio44 = es.MonoLoader(filename=str(path), sampleRate=44100)()
+        if len(audio16) < SAMPLE_RATE * 3:  # before the analysers, which raise RuntimeError on near-empty audio
+            raise BadPreview(f"preview too short ({len(audio16) / SAMPLE_RATE:.1f} s)")
         bpm, _, confidence, _, _ = es.RhythmExtractor2013(method="multifeature")(audio44)
         key, scale, strength = es.KeyExtractor(profileType="edma")(audio44)
         stereo = es.StereoMuxer()(audio44, audio44)
         loudness = es.LoudnessEBUR128(sampleRate=44100)(stereo)[2]
-        if len(audio16) < SAMPLE_RATE * 3:
-            raise BadPreview(f"preview too short ({len(audio16) / SAMPLE_RATE:.1f} s)")
         # The embedder and heads are TensorFlow models built once. RhythmExtractor2013 and KeyExtractor (above) build
         # and delete networks of their own each call, which leaves Essentia's "last created network" pointer
         # dangling, so running the models after them logs "No network created, or last created network has been

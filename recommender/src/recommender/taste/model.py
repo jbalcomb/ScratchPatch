@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from ..spotify.store import utc
-from .catalog import MOODS
+from .catalog import MOODS, song_key
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,11 @@ class Data:
         if len(usable) < len(rows):
             log.warning("%d songs have broken audio features and are left out (taste features --again redoes them)",
                         len(rows) - len(usable))
-        rows = usable
+        # Every listed song, with or without features. A pool song that is another version of one (a remix of a
+        # liked song) would count as "not chosen" while sounding chosen, and would be a pointless pick: left out.
+        self.listed = {song_key(r["title"], r["artist"])
+                       for r in db.execute("SELECT title, artist FROM songs WHERE origin = 'list'")}
+        rows = [r for r in usable if r["origin"] != "pool" or song_key(r["title"], r["artist"]) not in self.listed]
         self.rows = rows
         self.ids = np.array([r["id"] for r in rows])
         self.origin = np.array([r["origin"] for r in rows])
@@ -89,13 +93,25 @@ class Data:
             ["loudness", "major key"]
         for r in rows:
             moods = json.loads(r["moods"] or "{}")
-            bpm = r["bpm"] or 0
+            bpm = r["bpm"] or -1  # unknown tempo: no band, rather than the slowest
             readable.append([moods.get(m, 0.0) for m in MOODS]
                             + [1.0 if lo <= bpm < hi else 0.0 for lo, hi in TEMPO_BANDS]
                             + [r["loudness"] or -12.0, 1.0 if r["mode"] == "major" else 0.0])
         genres = np.array([np.frombuffer(r["genres"], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 0))
-        labels = list(genre_labels) or [f"style {i}" for i in range(genres.shape[1] if rows else 0)]
+        self.energy = np.array([_energy(json.loads(r["moods"] or "{}"), r["bpm"]) for r in rows])
+        width = genres.shape[1] if rows else 0
+        labels = list(genre_labels)
+        if rows and len(labels) != width:
+            if labels:
+                log.warning("%d style names for %d style scores (model files changed?): using numbers", len(labels), width)
+            labels = [f"style {i}" for i in range(width)]
         self.names = names + [f"style: {style_name(l)}" for l in labels]
+        # Genre family: the Discogs parent (Electronic, Rock, Funk / Soul...) of each song's top style. Not a sum
+        # per parent: Electronic has far more styles than Blues, so many small scores would always win.
+        parents = [l.partition("---")[0] if "---" in l else "any" for l in labels]
+        self.family = (np.array(parents)[np.argmax(genres, axis=1)] if rows and width
+                       else np.array(["any"] * len(rows)))
+        self.bucket = np.array([""] * len(rows), dtype=object)
         self.X = np.hstack([np.array(readable, dtype=np.float64), genres.astype(np.float64)]) if rows else np.zeros((0, 0))
         emb = np.array([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows], dtype=np.float64) if rows else np.zeros((0, 0))
         self.E = emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-9) if rows else emb
@@ -109,18 +125,76 @@ def _finite(blob):
     return bool(blob) and bool(np.isfinite(np.frombuffer(blob, dtype=np.float32)).all())
 
 
+def _energy(moods, bpm):
+    """0..1: how upbeat a song is, from the Essentia mood scores, nudged by tempo."""
+    m = [moods.get("danceable", 0.0), moods.get("party", 0.0), moods.get("aggressive", 0.0),
+         1.0 - moods.get("relaxed", 0.0)]
+    e = sum(m) / len(m)
+    if bpm and bpm >= 120:
+        e += 0.1
+    elif bpm and bpm < 95:
+        e -= 0.1
+    return min(1.0, max(0.0, e))
+
+
+BUCKET_LISTS = {LIKED: 1.0, "KMT - Beast Mode": 1.0}
+MIN_BUCKET = 20  # chosen songs a bucket needs to learn from; smaller ones merge into their family, then "mixed"
+ENERGY_NAMES = ("calm", "medium-energy", "high-energy")
+
+
+def assign_buckets(data, lists=BUCKET_LISTS, min_size=MIN_BUCKET):
+    """Group Liked Songs by energy (thirds of his own liked songs: calm, medium, high) x genre family, and put
+    every pool song in the bucket it would fall in by the same rule. Sets data.bucket.
+    -> {bucket: number of chosen songs}, energy cut points."""
+    chosen = np.array([bool(ls & set(lists)) for ls in data.lists])
+    if not chosen.any():
+        return {}, (0.0, 0.0)
+    cuts = tuple(float(c) for c in np.quantile(data.energy[chosen], [1 / 3, 2 / 3]))
+    level = np.digitize(data.energy, cuts)  # 0 calm, 1 medium, 2 high
+    fine = np.array([f"{ENERGY_NAMES[lv]} {fam}" for lv, fam in zip(level, data.family)], dtype=object)
+    fine_n = {b: int((chosen & (fine == b)).sum()) for b in set(fine[chosen])}
+    first = np.array([b if fine_n.get(b, 0) >= min_size else fam for b, fam in zip(fine, data.family)], dtype=object)
+    first_n = {b: int((chosen & (first == b)).sum()) for b in set(first[chosen])}
+    data.bucket = np.array([b if first_n.get(b, 0) >= min_size else "mixed" for b in first], dtype=object)
+    counts = {b: int((chosen & (data.bucket == b)).sum()) for b in set(data.bucket[chosen])}
+    return dict(sorted(counts.items(), key=lambda t: -t[1])), cuts
+
+
+def bucket_contexts(counts, lists=BUCKET_LISTS):
+    return {f"discovery: {b}": {"lists": dict(lists), "liked": 1.0, "contrast": 0.0, "bucket": b} for b in counts}
+
+
+def split_picks(counts, n=30):
+    """n picks shared out by bucket size (largest remainder), at least one per bucket while n allows."""
+    total = sum(counts.values())
+    if not total:
+        return {}
+    share = {b: n * c / total for b, c in counts.items()}
+    out = {b: max(1, int(v)) for b, v in share.items()}
+    for b in sorted(share, key=lambda b: -(share[b] - int(share[b]))):
+        if sum(out.values()) >= n:
+            break
+        out[b] += 1
+    while sum(out.values()) > n:  # many tiny buckets: take back from the largest
+        out[max(out, key=out.get)] -= 1
+    return {b: v for b, v in out.items() if v > 0}
+
+
 def labels_for(data, ctx):
     """-> (y, w): 1 for chosen, 0 for not; sample weights. Songs that don't take part get weight 0."""
     n = len(data.ids)
     y, w = np.zeros(n), np.zeros(n)
     in_any = np.array([bool(s) for s in data.lists])
+    inside = (data.bucket == ctx["bucket"]) if ctx.get("bucket") else np.ones(n, dtype=bool)
     for i, lists in enumerate(data.lists):
+        if not inside[i]:
+            continue
         weight = max((ctx["lists"].get(l, 0.0) for l in lists), default=0.0)
         if weight:
             y[i], w[i] = 1, weight * (ctx.get("liked", 1.0) if LIKED in lists and LIKED not in ctx["lists"] else 1.0)
         elif in_any[i] and ctx.get("contrast"):
             w[i] = ctx["contrast"]
-    pool = (data.origin == "pool")
+    pool = (data.origin == "pool") & inside
     pos_total = w[y == 1].sum()
     if pool.any() and pos_total:
         w[pool] = pos_total / pool.sum()  # the pool as a whole weighs as much as the chosen songs
@@ -262,7 +336,7 @@ class Context:
         wr = csv.writer(out, delimiter="\t", lineterminator="\n")
         wr.writerow(["feature", "weight", "you", "average_chosen", "average_pool"])
         for j in np.argsort(-np.abs(self.b)):
-            wr.writerow([d.names[j], f"{self.b[j]:+.3f}", "likes more" if self.b[j] > 0 else "likes less",
+            wr.writerow([d.names[j], f"{self.b[j]:+.3f}", "likes more" if self.b[j] > 0 else "likes less" if self.b[j] < 0 else "no effect",
                          f"{np.average(d.X[chosen, j], weights=self.w[chosen]):.3f}" if chosen.any() else "",
                          f"{d.X[pool, j].mean():.3f}" if pool.any() else ""])
         return out.getvalue()
@@ -281,11 +355,16 @@ def train(db, genre_labels, contexts=CONTEXTS):
         raise ValueError("no songs have audio features yet (run taste features)")
     if not (data.origin == "pool").any():
         raise ValueError("the background pool is empty (run taste pool, then taste features)")
+    counts, data.energy_cuts = assign_buckets(data)
+    data.bucket_counts = counts
     trained = {}
-    for name, ctx in contexts.items():
+    for name, ctx in {**contexts, **bucket_contexts(counts)}.items():
         y, w = labels_for(data, ctx)
         if (y == 1).sum() < 10:
             log.warning("%s: only %d chosen songs with audio features; skipped", name, int((y == 1).sum()))
+            continue
+        if ((w > 0) & (y == 0)).sum() < 10:
+            log.warning("%s: only %d pool songs to compare with; skipped", name, int(((w > 0) & (y == 0)).sum()))
             continue
         lam, blend, cv = cross_validate(data, y, w)
         c = Context(name, data, y, w, lam, blend, cv)
@@ -298,19 +377,34 @@ def train(db, genre_labels, contexts=CONTEXTS):
     return data, trained
 
 
-def recommend(data, context, n=30, per_artist=2, exclude=(), only_related=False):
-    """Top pool songs for a context. -> list of row indices."""
+def recommend(data, context, n=30, per_artist=2, exclude=(), only_related=False, skip_songs=None, bucket=None):
+    """Top pool songs for a context. -> list of row indices.
+
+    Only one version of a song is picked, and none of a song already in the lists. skip_songs (a set of
+    song_key values) is updated with what's picked, so later pick lists can avoid the same songs."""
+    if skip_songs is None:
+        skip_songs = set()
+    skip_songs |= getattr(data, "listed", set())
     order = np.argsort(-context.score)
+    takes_part = getattr(context, "w", None)
     picked, artists = [], {}
     for i in order:
         r = data.rows[i]
         if data.origin[i] != "pool" or r["id"] in exclude:
+            continue
+        if takes_part is not None and takes_part[i] <= 0:  # outside this context's bucket
+            continue
+        if bucket is not None and data.bucket[i] != bucket:
             continue
         if only_related and r["found_by"] != "related":
             continue
         key = r["deezer_artist"] or r["artist"]
         if artists.get(key, 0) >= per_artist:
             continue
+        song = song_key(r["title"], r["artist"])
+        if song in skip_songs:
+            continue
+        skip_songs.add(song)
         artists[key] = artists.get(key, 0) + 1
         picked.append(i)
         if len(picked) >= n:
@@ -319,16 +413,41 @@ def recommend(data, context, n=30, per_artist=2, exclude=(), only_related=False)
 
 
 def recs_tsv(data, context, picked):
+    return groups_tsv(data, [(None, context, picked)])
+
+
+def groups_tsv(data, groups):
+    """groups: [(bucket name or None, context, picked)]. A bucket column is added when any group has a name."""
+    named = any(g[0] for g in groups)
     out = io.StringIO()
     wr = csv.writer(out, delimiter="\t", lineterminator="\n")
-    wr.writerow(["rank", "title", "artist", "score", "model", "similarity", "found_by", "why", "deezer", "spotify_search"])
-    for rank, i in enumerate(picked, 1):
+    wr.writerow(["rank"] + (["bucket"] if named else []) + ["title", "artist", "score", "model", "similarity",
+                                                            "found_by", "why", "deezer", "spotify_search"])
+    rank = 0
+    for bucket, context, picked in groups:
+        for i in picked:
+            rank += 1
+            r = data.rows[i]
+            q = urllib.parse.quote(f"{r['title']} {r['artist']}")
+            wr.writerow([rank] + ([bucket or ""] if named else []) + [
+                r["title"], r["artist"], f"{context.score[i]:.2f}",
+                f"{1 / (1 + np.exp(-context.reg[i])):.2f}", f"{context.sim[i]:.3f}", r["found_by"] or "",
+                context.why(i), f"https://www.deezer.com/track/{r['deezer_id']}",
+                f"https://open.spotify.com/search/{q}"])
+    return out.getvalue()
+
+
+def buckets_tsv(data, lists=BUCKET_LISTS):
+    """Which bucket each of his liked songs fell in, to check the grouping by ear."""
+    out = io.StringIO()
+    wr = csv.writer(out, delimiter="\t", lineterminator="\n")
+    wr.writerow(["bucket", "title", "artist", "energy", "family", "bpm"])
+    rows = [i for i, ls in enumerate(data.lists) if ls & set(lists)]
+    rows.sort(key=lambda i: (data.bucket[i], -data.energy[i]))
+    for i in rows:
         r = data.rows[i]
-        q = urllib.parse.quote(f"{r['title']} {r['artist']}")
-        wr.writerow([rank, r["title"], r["artist"], f"{context.score[i]:.2f}",
-                     f"{1 / (1 + np.exp(-context.reg[i])):.2f}", f"{context.sim[i]:.3f}", r["found_by"] or "",
-                     context.why(i), f"https://www.deezer.com/track/{r['deezer_id']}",
-                     f"https://open.spotify.com/search/{q}"])
+        wr.writerow([data.bucket[i], r["title"], r["artist"], f"{data.energy[i]:.2f}", data.family[i],
+                     f"{r['bpm']:.0f}" if r["bpm"] else ""])
     return out.getvalue()
 
 

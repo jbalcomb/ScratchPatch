@@ -25,6 +25,7 @@
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -116,7 +117,13 @@ def run(args, spotify_store, make_client):
     return 0
 
 
-PICKS = [("workout-picks.tsv", "workout", False), ("lab-picks.tsv", "lab", False), ("discovery.tsv", "general", True)]
+PICKS = [("workout-picks.tsv", "workout", False), ("lab-picks.tsv", "lab", False)]
+DISCOVERY = 30  # picks, shared across the Liked Songs buckets
+
+
+def _slug(name):
+    """'discovery: calm Funk / Soul' -> 'discovery-calm-funk-soul' (safe on Windows, Drive and in shells)."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "context"
 
 
 def _train(db, folder, labels):
@@ -133,18 +140,49 @@ def _train(db, folder, labels):
     folder.mkdir(parents=True, exist_ok=True)
     files = {"report.tsv": model.report_tsv(trained)}
     for name, c in trained.items():
-        files[f"weights-{name}.tsv"] = c.weights_tsv()
+        files[f"weights-{_slug(name)}.tsv"] = c.weights_tsv()
         s = c.summary()
-        likes = [f"{n}" for n, _ in sorted(zip(data.names, c.b), key=lambda t: -t[1])[:5]]
+        likes = [f"{n}" for n, b in sorted(zip(data.names, c.b), key=lambda t: -t[1])[:5] if b > 0]
         print(f"{name}: {s['chosen']} chosen vs {s['not_chosen']}; held-out AUC {c.cv[f'blend {c.blend:g}']:.2f} "
-              f"(0.5 = guessing; regression share {c.blend:g}). Likes: {', '.join(likes)}")
-    taken = set()
+              f"(0.5 = guessing; regression share {c.blend:g}). Likes: {', '.join(likes) or 'nothing stands out'}")
+    taken, songs = set(), set()
     for filename, ctx, related in PICKS:
         if ctx not in trained:
             continue
-        picked = model.recommend(data, trained[ctx], exclude=taken, only_related=related)
+        picked = model.recommend(data, trained[ctx], exclude=taken, only_related=related,
+                                 skip_songs=songs)
         taken |= {data.rows[i]["id"] for i in picked}
         files[filename] = model.recs_tsv(data, trained[ctx], picked)
+    # Discovery: new artists only, shared across the Liked Songs buckets by size, best first within each. A bucket
+    # too small to learn on its own uses the whole-list model ("general"), still picking only from its bucket.
+    groups = []
+    for bucket, n in model.split_picks(data.bucket_counts, DISCOVERY).items():
+        c = trained.get(f"discovery: {bucket}")
+        label = bucket
+        if c is None:
+            c, label = trained.get("general"), f"{bucket} (general model)"
+        if c is None:
+            continue
+        picked = model.recommend(data, c, n=n, exclude=taken, only_related=True, skip_songs=songs, bucket=bucket)
+        taken |= {data.rows[i]["id"] for i in picked}
+        groups.append([label, c, picked, bucket])
+    for group in sorted(groups, key=lambda g: -data.bucket_counts[g[3]]):  # a bucket that ran short: the
+        short = DISCOVERY - sum(len(g[2]) for g in groups)                  # largest ones fill the gap
+        if short <= 0:
+            break
+        more = model.recommend(data, group[1], n=short, exclude=taken, only_related=True, skip_songs=songs,
+                               bucket=group[3])
+        taken |= {data.rows[i]["id"] for i in more}
+        group[2] += more
+    # Always written, so a run that can't make picks doesn't leave the last run's list looking current.
+    files["discovery.tsv"] = model.groups_tsv(data, [(g[0], g[1], g[2]) for g in groups])
+    files["liked-buckets.tsv"] = model.buckets_tsv(data)
+    lo, hi = data.energy_cuts
+    print(f"Liked Songs buckets (energy cuts {lo:.2f} / {hi:.2f}): "
+          + ", ".join(f"{b} {n}" for b, n in data.bucket_counts.items()))
+    for old in folder.glob("weights-discovery-*.tsv"):  # a bucket from an earlier run that no longer exists
+        if old.name not in files:
+            old.unlink()
     for filename, text in files.items():
         (folder / filename).write_text(text, encoding="utf-8")
         _to_drive(text, filename)
