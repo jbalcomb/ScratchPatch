@@ -37,8 +37,31 @@ CREATE TABLE IF NOT EXISTS song_pool (
 
 
 def ensure(db):
+    from .audio import ensure as ensure_audio  # song_audio is part of the duplicate check below
     ensure_catalog(db)
+    ensure_audio(db)
     db.executescript(SCHEMA)
+    # Two pool runs at once must not add a track twice. Older databases: drop duplicates first (keeping the copy
+    # that has audio features), all under the write lock so no run adds one in between.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'songs_pool_deezer'").fetchone():
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            keep = {r[0] for r in db.execute("""
+                SELECT (SELECT s2.id FROM songs s2 LEFT JOIN song_audio a ON a.song_id = s2.id AND a.error IS NULL
+                        WHERE s2.origin = 'pool' AND s2.deezer_id = s.deezer_id
+                        ORDER BY a.song_id IS NULL, s2.id LIMIT 1)
+                FROM songs s WHERE s.origin = 'pool' GROUP BY s.deezer_id""")}
+            dupes = [r[0] for r in db.execute("SELECT id FROM songs WHERE origin = 'pool'") if r[0] not in keep]
+            for song_id in dupes:
+                for table in ("song_pool", "song_audio", "song_lists", "song_links"):
+                    db.execute(f"DELETE FROM {table} WHERE song_id = ?", (song_id,))
+                db.execute("DELETE FROM songs WHERE id = ?", (song_id,))
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS songs_pool_deezer ON songs (deezer_id) WHERE origin = 'pool'")
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
 
 
 def backfill_artists(db):
@@ -70,7 +93,7 @@ def build(db, deezer, *, own=5, related=6, per_related=3, limit=4000, seed=1, sa
     def take(tracks, found_by, seed_artist):
         for t in tracks:
             tid = t.get("id")
-            if not tid or tid in listed_ids or tid in found or not t.get("readable", True):
+            if not tid or not t.get("title") or tid in listed_ids or tid in found or not t.get("readable", True):
                 continue
             if _key(t.get("title"), (t.get("artist") or {}).get("name")) in listed_keys:
                 continue
@@ -105,15 +128,22 @@ def build(db, deezer, *, own=5, related=6, per_related=3, limit=4000, seed=1, sa
                 continue
         picked.append((tid, t, how, s))
     random.Random(seed).shuffle(picked)
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")  # count and add under one lock, so two runs can't both fill the same room
     existing = db.execute("SELECT COUNT(*) FROM songs WHERE origin = 'pool'").fetchone()[0]
     room = max(0, limit - existing)
     added = 0
-    for tid, t, how, s in picked[:room]:
+    for tid, t, how, s in picked:
+        if added >= room:
+            break
         cur = db.execute("""INSERT INTO songs (title, artist, deezer_id, deezer_artist, deezer_rank, origin, linked_at,
                                                resolved_at)
-                            VALUES (?, ?, ?, ?, ?, 'pool', ?, ?)""",
+                            VALUES (?, ?, ?, ?, ?, 'pool', ?, ?)
+                            ON CONFLICT (deezer_id) WHERE origin = 'pool' DO NOTHING""",
                          (t.get("title"), (t.get("artist") or {}).get("name"), tid, (t.get("artist") or {}).get("id"),
                           t.get("rank"), utc(), utc()))
+        if not cur.rowcount:  # already in the pool
+            continue
         db.execute("INSERT INTO song_pool (song_id, found_by, seed_artist, added_at) VALUES (?, ?, ?, ?)",
                    (cur.lastrowid, how, s, utc()))
         added += 1

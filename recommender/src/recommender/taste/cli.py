@@ -79,13 +79,16 @@ def run(args, spotify_store, make_client):
             print("Essentia isn't installed here: run this in the recommender-audio container.", file=sys.stderr)
             return 2
         except audio.ModelDownloadError as error:
-            print(f"{error}\nThe models site may be down for a while; run features again later "
-                  "(files already downloaded are kept).", file=sys.stderr)
+            print(error, file=sys.stderr)
+            if error.retryable:
+                print("The models site may be down for a while; run features again later "
+                      "(files already downloaded are kept).", file=sys.stderr)
             return 1
         done, no_preview, failed = audio.analyse_songs(db, web.deezer(), analyser, again=args.again, limit=args.limit)
-        print(f"Analysed {done} songs; {no_preview} have no Deezer preview"
+        print(f"Analysed {done} songs; {no_preview} have no usable Deezer preview"
               + (f"; {failed} failed (run features again later)" if failed else ""))
-        audio_done = db.execute("SELECT COUNT(*) FROM song_audio WHERE error IS NULL").fetchone()[0]
+        audio_done = db.execute("SELECT COUNT(*) FROM song_audio a JOIN songs s ON s.id = a.song_id "
+                                "WHERE a.error IS NULL").fetchone()[0]
         print(f"{audio_done} of {db.execute('SELECT COUNT(*) FROM songs').fetchone()[0]} songs (lists and pool) "
               "have audio features")
     from .audio import genre_labels
@@ -133,8 +136,8 @@ def _train(db, folder, labels):
         files[f"weights-{name}.tsv"] = c.weights_tsv()
         s = c.summary()
         likes = [f"{n}" for n, _ in sorted(zip(data.names, c.b), key=lambda t: -t[1])[:5]]
-        print(f"{name}: {s['chosen']} chosen vs {s['not_chosen']}; held-out AUC "
-              f"{max(c.cv.values()):.2f} (blend {c.blend:g}). Likes: {', '.join(likes)}")
+        print(f"{name}: {s['chosen']} chosen vs {s['not_chosen']}; held-out AUC {c.cv[f'blend {c.blend:g}']:.2f} "
+              f"(0.5 = guessing; regression share {c.blend:g}). Likes: {', '.join(likes)}")
     taken = set()
     for filename, ctx, related in PICKS:
         if ctx not in trained:
@@ -150,6 +153,7 @@ def _train(db, folder, labels):
 
 
 def _to_drive(text, filename="catalog.tsv"):
+    """Best effort: the file is already written locally, so a Drive problem is a warning, never a failure."""
     from .. import gdrive
     if os.environ.get("RECOMMENDER_NO_DRIVE"):
         return
@@ -159,5 +163,5 @@ def _to_drive(text, filename="catalog.tsv"):
             return
         drive.folder_path = ["Recommender", "taste"]
         print(f"Google Drive copy: {drive.put_tsv(filename, text)}")
-    except gdrive.DriveError as error:
-        logging.getLogger(__name__).warning("Google Drive copy failed: %s", error)
+    except Exception as error:  # noqa: BLE001 - any failure here must not lose the run's results
+        logging.getLogger(__name__).warning("Google Drive copy of %s failed: %s", filename, error)

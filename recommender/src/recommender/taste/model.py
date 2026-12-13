@@ -76,6 +76,11 @@ class Data:
                              FROM songs s JOIN song_audio a ON a.song_id = s.id
                              LEFT JOIN song_pool p ON p.song_id = s.id
                              WHERE a.error IS NULL AND a.embedding IS NOT NULL ORDER BY s.id""").fetchall()
+        usable = [r for r in rows if _finite(r["embedding"]) and _finite(r["genres"])]
+        if len(usable) < len(rows):
+            log.warning("%d songs have broken audio features and are left out (taste features --again redoes them)",
+                        len(rows) - len(usable))
+        rows = usable
         self.rows = rows
         self.ids = np.array([r["id"] for r in rows])
         self.origin = np.array([r["origin"] for r in rows])
@@ -98,6 +103,10 @@ class Data:
         for r in db.execute("SELECT list_name, song_id FROM song_lists"):
             member.setdefault(r["song_id"], set()).add(r["list_name"])
         self.lists = [member.get(i, set()) for i in self.ids]
+
+
+def _finite(blob):
+    return bool(blob) and bool(np.isfinite(np.frombuffer(blob, dtype=np.float32)).all())
 
 
 def labels_for(data, ctx):
@@ -186,11 +195,18 @@ def _z(v, mask):
 
 
 def cross_validate(data, y, w, seed=7):
-    """Held-out AUC for each lambda and blend. -> (best lambda, best blend, {name: auc})."""
+    """Held-out AUC for each lambda and blend. -> (best lambda, best blend, {name: auc}).
+
+    Folds are stratified (each holds the same share of chosen songs), and AUC is computed within each fold and
+    averaged. Pooling the folds' scores first would be biased low: a fold's model is fitted without that fold's
+    chosen songs, so its scores shift with how many there were, and the shift lines up against the labels."""
     rng = np.random.default_rng(seed)
     use = w > 0
     folds = np.full(len(y), -1)
-    folds[use] = rng.integers(0, FOLDS, use.sum())
+    for label in (0, 1):
+        idx = np.where(use & (y == label))[0]
+        rng.shuffle(idx)
+        folds[idx] = np.arange(len(idx)) % FOLDS
     reg = {lam: np.zeros(len(y)) for lam in LAMBDAS}
     sim = np.zeros(len(y))
     for f in range(FOLDS):
@@ -203,13 +219,18 @@ def cross_validate(data, y, w, seed=7):
         chosen = train & (y == 1)
         k = min(K, int(chosen.sum()))
         sim[test] = np.sort(data.E[test] @ data.E[chosen].T, axis=1)[:, -k:].mean(axis=1)
-    scores = {f"regression (lambda {lam:g})": auc(reg[lam][use], y[use], w[use]) for lam in LAMBDAS}
+
+    def fold_auc(score):
+        values = [auc(score[folds == f], y[folds == f], w[folds == f]) for f in range(FOLDS)]
+        values = [v for v in values if v == v]  # a fold without both kinds has no AUC
+        return float(np.mean(values)) if values else float("nan")
+
+    scores = {f"regression (lambda {lam:g})": fold_auc(reg[lam]) for lam in LAMBDAS}
     best_lam = max(LAMBDAS, key=lambda lam: scores[f"regression (lambda {lam:g})"])
-    scores["similarity"] = auc(sim[use], y[use], w[use])
+    scores["similarity"] = fold_auc(sim)
     best_blend, best = 0.0, -1.0
     for a in BLENDS:
-        s = a * _z(reg[best_lam], use) + (1 - a) * _z(sim, use)
-        value = auc(s[use], y[use], w[use])
+        value = fold_auc(a * _z(reg[best_lam], use) + (1 - a) * _z(sim, use))
         scores[f"blend {a:g}"] = value
         if value > best:
             best_blend, best = a, value
@@ -273,7 +294,7 @@ def train(db, genre_labels, contexts=CONTEXTS):
                    (name, utc(), json.dumps(c.summary()),
                     json.dumps({"b0": c.b0, "b": dict(zip(data.names, map(float, c.b))),
                                 "mean": list(map(float, c.m)), "sd": list(map(float, c.sd))})))
-    db.commit()
+        db.commit()  # before the next context trains: don't hold the shared database
     return data, trained
 
 

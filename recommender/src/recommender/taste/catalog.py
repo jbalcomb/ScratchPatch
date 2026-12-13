@@ -77,10 +77,27 @@ SOURCE_RANK = {"api": 0, "tsv": 1, "screens": 2}
 
 def ensure(db):
     db.executescript(SCHEMA)
-    columns = {r[1] for r in db.execute("PRAGMA table_info(songs)")}
-    if "origin" not in columns:  # 'list': in one of James's lists; 'pool': a background/candidate song (pool.py)
-        db.execute("ALTER TABLE songs ADD COLUMN origin TEXT NOT NULL DEFAULT 'list'")
-        db.execute("ALTER TABLE songs ADD COLUMN deezer_artist INTEGER")
+    # Columns added after the first release. Several containers may start at once on an old database, so
+    # take the write lock first and look again under it: only one of them adds each column.
+    wanted = {"origin": "TEXT NOT NULL DEFAULT 'list'",  # 'list': in James's lists; 'pool': background (pool.py)
+              "deezer_artist": "INTEGER"}
+    if wanted.keys() <= _columns(db, "songs"):
+        return
+    db.commit()
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        have = _columns(db, "songs")
+        for name, spec in wanted.items():
+            if name not in have:
+                db.execute(f"ALTER TABLE songs ADD COLUMN {name} {spec}")
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _columns(db, table):
+    return {r[1] for r in db.execute(f"PRAGMA table_info({table})")}
 
 
 def artists_of(subtitle):
@@ -237,13 +254,14 @@ def resolve(db, client, spotify_store, *, again=False, say=print):
         if track is None or score < screen_resolve.ACCEPT:
             db.execute("UPDATE songs SET match_score = ?, resolved_at = ? WHERE id = ?",
                        (round(score, 3), utc(), song["id"]))
+            db.commit()  # each song on its own: other containers share this database
             unmatched += 1
             continue
         spotify_store.upsert_track(track)
         _set_track(db, song["id"], track, score)
+        db.commit()
         matched += 1
         if n % 50 == 0:
-            db.commit()
             say(f"  {n}/{len(songs)} looked up")
     db.commit()
     return matched, unmatched
@@ -292,8 +310,9 @@ def merge(db, from_id, into_id):
     for r in db.execute("SELECT * FROM song_lists WHERE song_id = ?", (from_id,)).fetchall():
         db.execute("INSERT OR IGNORE INTO song_lists (list_name, song_id, position, source) VALUES (?, ?, ?, ?)",
                    (r["list_name"], into_id, r["position"], r["source"]))
-    db.execute("DELETE FROM song_lists WHERE song_id = ?", (from_id,))
-    db.execute("DELETE FROM song_links WHERE song_id = ?", (from_id,))
+    for table in ("song_lists", "song_links", "song_audio", "song_pool"):  # nothing may outlive the song:
+        if _table_exists(db, table):                                     # ids can be reused
+            db.execute(f"DELETE FROM {table} WHERE song_id = ?", (from_id,))
     db.execute("DELETE FROM songs WHERE id = ?", (from_id,))
 
 
