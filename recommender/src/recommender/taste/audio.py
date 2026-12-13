@@ -223,6 +223,7 @@ class Analyser:
         import essentia.standard as es
         import numpy as np
         essentia.log.infoActive = False
+        self.essentia = essentia
         self.np, self.es = np, es
         self.embedder = _load(model_dir, EMBEDDING, lambda pb, meta: es.TensorflowPredictEffnetDiscogs(
             graphFilename=str(pb), output=_schema_names(meta, "embeddings")[1] or "PartitionedCall:1"))
@@ -246,18 +247,27 @@ class Analyser:
         loudness = es.LoudnessEBUR128(sampleRate=44100)(stereo)[2]
         if len(audio16) < SAMPLE_RATE * 3:
             raise BadPreview(f"preview too short ({len(audio16) / SAMPLE_RATE:.1f} s)")
-        patches = self.embedder(audio16)
-        if not len(patches) or not np.isfinite(patches).all():
-            raise BadPreview("no usable embedding from this preview")
-        moods = {}
-        for name, (model, classes) in self.heads.items():
-            if name == "genres":
-                continue
-            p = model(patches).mean(axis=0)
-            # Two classes, e.g. ["happy", "non_happy"] or ["instrumental", "voice"]: keep the named one.
-            index = classes.index(name) if name in classes else 0
-            moods[name] = round(float(p[index]), 4)
-        genres = self.heads["genres"][0](patches).mean(axis=0).astype(np.float32)
+        # The embedder and heads are TensorFlow models built once. RhythmExtractor2013 and KeyExtractor (above) build
+        # and delete networks of their own each call, which leaves Essentia's "last created network" pointer
+        # dangling, so running the models after them logs "No network created, or last created network has been
+        # deleted..." once per frame (~2,600 a song). Tested: embedding and head outputs are bit-for-bit the same
+        # as from fresh models with no warning. So warnings are muted around the model calls only; others still show.
+        self.essentia.log.warningActive = False
+        try:
+            patches = self.embedder(audio16)
+            if not len(patches) or not np.isfinite(patches).all():
+                raise BadPreview("no usable embedding from this preview")
+            moods = {}
+            for name, (model, classes) in self.heads.items():
+                if name == "genres":
+                    continue
+                p = model(patches).mean(axis=0)
+                # Two classes, e.g. ["happy", "non_happy"] or ["instrumental", "voice"]: keep the named one.
+                index = classes.index(name) if name in classes else 0
+                moods[name] = round(float(p[index]), 4)
+            genres = self.heads["genres"][0](patches).mean(axis=0).astype(np.float32)
+        finally:
+            self.essentia.log.warningActive = True
         return {"seconds": round(len(audio44) / 44100, 1), "bpm": round(float(bpm), 1),
                 "bpm_confidence": round(float(confidence), 2), "musical_key": key, "mode": scale,
                 "key_strength": round(float(strength), 3), "loudness": round(float(loudness), 1), "moods": moods,
