@@ -180,7 +180,8 @@ def to_ms(iso):
 class Store:
     def __init__(self, path):
         self.path = Path(path)
-        self.db = sqlite3.connect(path)
+        # Several containers share this file (capture, screens, taste runs): wait for a lock rather than fail.
+        self.db = sqlite3.connect(path, timeout=300)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)

@@ -218,11 +218,11 @@ def analyse_songs(db, deezer, analyser, *, again=False, limit=None, fetch=downlo
                 failed += 1
                 continue
             _save(db, song["id"], result)
+            db.commit()  # one song at a time: other runs sharing the database aren't kept waiting
             done += 1
             log.info("%d/%d %s - %s: %.0f BPM, %s %s", n, len(songs), song["title"], song["artist"], result["bpm"],
                      result["musical_key"], result["mode"])
             if n % 25 == 0:
-                db.commit()
                 say(f"  {n}/{len(songs)} analysed")
     db.commit()
     return done, no_preview, failed
