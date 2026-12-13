@@ -2,11 +2,24 @@
 
 Each host gets its own pace: MusicBrainz asks for at most one request a second and a User-Agent that
 names the app, and answers 503 when a client goes faster (or when it's busy); Deezer allows 50 requests per
-5 seconds. 429 and 5xx are retried, waiting Retry-After when given, else 5, 10, 20... seconds.
+5 seconds, and says "too fast" (code 4) or "busy" (code 700) with HTTP 200 and an `error` object.
+
+Retried, waiting Retry-After when given, else 5, 10, 20... seconds (max 2 minutes, 6 retries):
+  * no answer: timeouts, connection refused or reset, TLS failures, a body cut short (IncompleteRead)
+  * 408, 429 and 5xx
+  * a 2xx whose body isn't JSON (a maintenance page)
+  * Deezer's in-body quota and busy errors
+Anything else (other 4xx) is a WebError at once; 404 is None. After the last retry it's a WebError too.
+Callers catch WebError per song or artist, so one bad answer costs that item, not the run.
+
+Base URLs can be pointed elsewhere (RECOMMENDER_DEEZER_API, RECOMMENDER_MUSICBRAINZ_API), which the
+end-to-end failure run uses (tests/e2e/).
 """
 
+import http.client
 import json
 import logging
+import os
 import time
 import urllib.error
 import urllib.parse
@@ -19,6 +32,11 @@ log = logging.getLogger(__name__)
 
 class WebError(Exception):
     pass
+
+
+NETWORK_ERRORS = (OSError, TimeoutError, http.client.HTTPException)  # OSError covers URLError, resets, TLS
+RETRY_STATUS = {408, 429}
+DEEZER_RETRY_CODES = {4, 700}  # "Quota limit exceeded", "Service busy"
 
 
 def urllib_transport(url, headers, timeout=30):
@@ -40,8 +58,9 @@ def _seconds(value):
 
 class Web:
     def __init__(self, base, *, min_interval=1.0, transport=urllib_transport, sleep=time.sleep,
-                 clock=time.monotonic, max_retries=6):
+                 clock=time.monotonic, max_retries=6, retry_codes=()):
         self.base = base
+        self.retry_codes = set(retry_codes)
         self.min_interval = min_interval
         self.transport = transport
         self.sleep = sleep
@@ -62,22 +81,34 @@ class Web:
                 answer = self.transport(url, {"User-Agent": USER_AGENT, "Accept": "application/json"})
                 status, body = answer[0], answer[1]
                 retry_after = answer[2] if len(answer) > 2 else None
-            except (OSError, TimeoutError) as error:
-                status, body = None, str(error).encode()
+            except NETWORK_ERRORS as error:
+                status, body = None, f"{type(error).__name__}: {error}".encode()
             self.requests += 1
+            problem = None
             if status is not None and 200 <= status < 300:
-                return json.loads(body) if body else None
-            if status == 404:
+                try:
+                    data = json.loads(body) if body else None
+                except ValueError:
+                    problem = "an answer that isn't JSON"
+                else:
+                    code = (data.get("error") or {}).get("code") if isinstance(data, dict) and \
+                        isinstance(data.get("error"), dict) else None
+                    if code in self.retry_codes:
+                        problem = f"busy/quota error {code}"
+                    else:
+                        return data
+            elif status == 404:
                 return None
-            if status in (None, 429, 503) or (status or 0) >= 500:
-                if attempt > self.max_retries:
-                    break
-                wait = retry_after if retry_after is not None else min(120, 5 * 2 ** (attempt - 1))
-                log.warning("%s on %s; retry in %d s", status or "network error", url, wait)
-                self.sleep(wait)
-                continue
-            raise WebError(f"{status} on {url}: {body[:200]!r}")
-        raise WebError(f"gave up on {url} after {self.max_retries} retries")
+            elif status is None or status in RETRY_STATUS or status >= 500:
+                problem = status or f"network error ({body[:120].decode(errors='replace')})"
+            else:
+                raise WebError(f"{status} on {url}: {body[:200]!r}")
+            if attempt > self.max_retries:
+                break
+            wait = min(120, retry_after if retry_after is not None else 5 * 2 ** (attempt - 1))
+            log.warning("%s on %s; retry in %d s", problem, url, wait)
+            self.sleep(wait)
+        raise WebError(f"gave up on {url} after {self.max_retries} retries (last: {problem})")
 
     def _pace(self):
         now = self.clock()
@@ -87,8 +118,10 @@ class Web:
 
 
 def deezer(**kwargs):
-    return Web("https://api.deezer.com", min_interval=0.15, **kwargs)
+    return Web(os.environ.get("RECOMMENDER_DEEZER_API", "https://api.deezer.com"), min_interval=0.15,
+               retry_codes=DEEZER_RETRY_CODES, **kwargs)
 
 
 def musicbrainz(**kwargs):
-    return Web("https://musicbrainz.org/ws/2", min_interval=1.5, **kwargs)
+    return Web(os.environ.get("RECOMMENDER_MUSICBRAINZ_API", "https://musicbrainz.org/ws/2"), min_interval=1.5,
+               **kwargs)

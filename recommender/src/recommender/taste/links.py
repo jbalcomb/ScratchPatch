@@ -27,7 +27,7 @@ def link(db, deezer, musicbrainz, *, again=False, say=print):
     refusing) stays unlinked, so the next run tries it again."""
     ensure(db)
     where = "1" if again else "linked_at IS NULL"
-    songs = db.execute(f"SELECT * FROM songs WHERE {where} ORDER BY id").fetchall()
+    songs = db.execute(f"SELECT * FROM songs WHERE origin = 'list' AND {where} ORDER BY id").fetchall()
     on_deezer = on_mb = failed = 0
     artists = {}  # MusicBrainz artist id -> answer, asked once per run
     for n, song in enumerate(songs, 1):
@@ -52,8 +52,8 @@ def link(db, deezer, musicbrainz, *, again=False, say=print):
             db.execute("UPDATE songs SET mb_recording = ?, mb_artist = ?, tags = ? WHERE id = ?",
                        (mb["recording"]["id"], mb["artist_id"], json.dumps(mb["tags"]), song["id"]))
         db.execute("UPDATE songs SET linked_at = ? WHERE id = ?", (utc(), song["id"]))
+        db.commit()  # each song on its own: the lookups are slow, and other containers share this database
         if n % 25 == 0:
-            db.commit()
             say(f"  {n}/{len(songs)} linked")
     db.commit()
     return on_deezer, on_mb, len(songs), failed

@@ -15,20 +15,22 @@ Their input and output names and class labels are read from each model's JSON, n
 Results go to `song_audio`; the embedding and genre scores are float32 blobs (numpy `tobytes`).
 """
 
+import http.client
 import json
 import logging
 import os
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from ..spotify.store import utc
 from .catalog import ensure as ensure_catalog
-from .web import USER_AGENT, WebError
+from .web import NETWORK_ERRORS, USER_AGENT, WebError
 
 log = logging.getLogger(__name__)
 
-MODEL_BASE = "https://essentia.upf.edu/models/"
+MODEL_BASE = os.environ.get("RECOMMENDER_MODEL_BASE", "https://essentia.upf.edu/models/").rstrip("/") + "/"
 EMBEDDING = "feature-extractors/discogs-effnet/discogs-effnet-bs64-1"
 HEADS = {
     "danceable": "classification-heads/danceability/danceability-discogs-effnet-1",
@@ -72,12 +74,25 @@ def ensure(db):
 
 
 class ModelDownloadError(Exception):
-    pass
+    """`retryable`: a network problem, worth another run later. Otherwise waiting won't help."""
+
+    def __init__(self, message, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+class BadPreview(ValueError):
+    """This preview can't be analysed (too short, no usable embedding): recorded, not retried."""
 
 
 def model_files(folder, name, *, fetch=None, sleep=None, tries=8):
-    """(.pb, .json) of a model, downloaded the first time. essentia.upf.edu is sometimes slow to answer, so
-    each file is tried several times, and a download cut short carries on from where it stopped."""
+    """(.pb, .json) of a model, downloaded the first time.
+
+    essentia.upf.edu is sometimes slow to answer, so network failures (timeouts, resets, a file cut short) are
+    tried again, and a cut-short file carries on from where it stopped. A 4xx answer (wrong address) or a local
+    problem (permissions, disk full) stops at once with its real message. A lock file keeps two runs from
+    writing the same file."""
+    import fcntl
     import time
     folder = Path(folder)
     fetch = fetch or _fetch_to
@@ -86,22 +101,72 @@ def model_files(folder, name, *, fetch=None, sleep=None, tries=8):
     for ext in (".pb", ".json"):
         path = folder / (Path(name).name + ext)
         if not path.exists():
-            folder.mkdir(parents=True, exist_ok=True)
-            part = path.with_suffix(path.suffix + ".part")
-            for attempt in range(1, tries + 1):
-                log.info("downloading %s%s (try %d)", name, ext, attempt)
-                try:
-                    fetch(MODEL_BASE + name + ext, part)
-                    part.rename(path)
-                    break
-                except (OSError, TimeoutError) as error:  # URLError is an OSError
-                    if attempt == tries:
-                        raise ModelDownloadError(f"couldn't download {MODEL_BASE}{name}{ext}: {error}") from error
-                    wait = min(60, 5 * 2 ** (attempt - 1))
-                    log.warning("%s%s: %s; trying again in %d s", name, ext, error, wait)
-                    sleep(wait)
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                lock = open(folder / ".download.lock", "w")
+            except OSError as error:
+                raise ModelDownloadError(f"can't write to {folder}: {error}") from error
+            with lock:
+                _wait_for_lock(lock, sleep)  # another run may be fetching the same file
+                if not path.exists():
+                    _download_model(MODEL_BASE + name + ext, path, fetch, sleep, tries)
         out.append(path)
     return out
+
+
+def _wait_for_lock(lock, sleep, limit=1800):
+    import fcntl
+    waited = 0
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if waited >= limit:
+                raise ModelDownloadError("another run has been downloading the models for 30 minutes; "
+                                         "is one stuck? (docker ps)") from None
+            if waited % 60 == 0:
+                log.info("another run is downloading the models; waiting")
+            sleep(5)
+            waited += 5
+
+
+def _download_model(url, path, fetch, sleep, tries):
+    part = path.with_suffix(path.suffix + ".part")
+    for attempt in range(1, tries + 1):
+        log.info("downloading %s (try %d)", url, attempt)
+        try:
+            fetch(url, part)
+        except urllib.error.HTTPError as error:
+            if error.code == 416:  # asked to resume past the end: start the file again
+                part.unlink(missing_ok=True)
+            elif 400 <= error.code < 500 and error.code not in (408, 429):
+                raise ModelDownloadError(f"{url}: {error.code} {error.reason}") from error
+            problem = error
+        except (PermissionError, IsADirectoryError, NotADirectoryError) as error:
+            raise ModelDownloadError(f"can't write {part}: {error}") from error
+        except NETWORK_ERRORS as error:  # URLError, resets, TLS, timeouts, IncompleteRead
+            if getattr(error, "errno", None) == 28:  # ENOSPC
+                raise ModelDownloadError(f"disk full writing {part}") from error
+            problem = error
+        else:
+            if path.suffix == ".json":
+                try:
+                    json.loads(part.read_text())
+                except ValueError as error:  # cut short without the server saying so: fetch it whole again
+                    part.unlink(missing_ok=True)
+                    problem = error
+                else:
+                    part.rename(path)
+                    return
+            else:
+                part.rename(path)
+                return
+        if attempt == tries:
+            raise ModelDownloadError(f"couldn't download {url} after {tries} tries: {problem}", retryable=True)
+        wait = min(60, 5 * 2 ** (attempt - 1))
+        log.warning("%s: %s; trying again in %d s", url, problem, wait)
+        sleep(wait)
 
 
 def _fetch_to(url, part, timeout=60):
@@ -112,13 +177,34 @@ def _fetch_to(url, part, timeout=60):
         headers["Range"] = f"bytes={have}-"
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        mode = "ab" if have and response.status == 206 else "wb"
-        with open(part, mode) as f:
+        resumed = have and response.status == 206
+        expected = response.headers.get("Content-Length")
+        got = 0
+        with open(part, "ab" if resumed else "wb") as f:
             while True:
-                chunk = response.read(1 << 20)
+                chunk = response.read(1 << 20)  # read(n) returns b"" when the connection ends early: no error
                 if not chunk:
                     break
                 f.write(chunk)
+                got += len(chunk)
+        if expected is not None and got < int(expected):  # keep the .part: the next try resumes from here
+            raise http.client.IncompleteRead(b"", int(expected) - got)
+
+
+def _load(model_dir, name, make):
+    """make(pb, meta) for a model; if the files on disk are damaged (an earlier cut-short download, a full
+    disk), delete them, download again and try once more."""
+    for attempt in (1, 2):
+        pb, meta_path = model_files(model_dir, name)
+        try:
+            return make(pb, json.loads(meta_path.read_text()))
+        except (RuntimeError, ValueError) as error:  # Essentia: "Invalid GraphDef"; json: bad file
+            if attempt == 2:
+                raise ModelDownloadError(f"{pb.name} won't load, even freshly downloaded, so it isn't a damaged "
+                                         f"file: {error}") from error
+            log.warning("%s won't load (%s); downloading it again", pb.name, error)
+            pb.unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
 
 
 def _schema_names(meta, purpose):
@@ -138,19 +224,17 @@ class Analyser:
         import numpy as np
         essentia.log.infoActive = False
         self.np, self.es = np, es
-        pb, meta = model_files(model_dir, EMBEDDING)
-        _, out = _schema_names(json.loads(meta.read_text()), "embeddings")
-        self.embedder = es.TensorflowPredictEffnetDiscogs(graphFilename=str(pb), output=out or "PartitionedCall:1")
-        log.info("models loaded")
+        self.embedder = _load(model_dir, EMBEDDING, lambda pb, meta: es.TensorflowPredictEffnetDiscogs(
+            graphFilename=str(pb), output=_schema_names(meta, "embeddings")[1] or "PartitionedCall:1"))
         self.heads = {}
         for name, path in list(HEADS.items()) + [("genres", GENRES)]:
-            pb, meta_path = model_files(model_dir, path)
-            meta = json.loads(meta_path.read_text())
-            inp, out = _schema_names(meta, "predictions")
-            model = es.TensorflowPredict2D(graphFilename=str(pb), input=inp or "model/Placeholder",
-                                           output=out or "model/Softmax")
-            self.heads[name] = (model, meta.get("classes") or [])
+            def make(pb, meta):
+                inp, out = _schema_names(meta, "predictions")
+                return es.TensorflowPredict2D(graphFilename=str(pb), input=inp or "model/Placeholder",
+                                              output=out or "model/Softmax"), meta.get("classes") or []
+            self.heads[name] = _load(model_dir, path, make)
         self.genre_labels = self.heads["genres"][1]
+        log.info("models loaded")
 
     def analyse(self, path):
         np, es = self.np, self.es
@@ -160,7 +244,11 @@ class Analyser:
         key, scale, strength = es.KeyExtractor(profileType="edma")(audio44)
         stereo = es.StereoMuxer()(audio44, audio44)
         loudness = es.LoudnessEBUR128(sampleRate=44100)(stereo)[2]
+        if len(audio16) < SAMPLE_RATE * 3:
+            raise BadPreview(f"preview too short ({len(audio16) / SAMPLE_RATE:.1f} s)")
         patches = self.embedder(audio16)
+        if not len(patches) or not np.isfinite(patches).all():
+            raise BadPreview("no usable embedding from this preview")
         moods = {}
         for name, (model, classes) in self.heads.items():
             if name == "genres":
@@ -181,17 +269,29 @@ def preview_url(deezer, deezer_id):
     return None if track.get("error") else track.get("preview") or None
 
 
-def download(url, folder):
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        fd, name = tempfile.mkstemp(suffix=".mp3", dir=folder)
-        with os.fdopen(fd, "wb") as f:
-            f.write(response.read())
-    return Path(name)
+
+
+def download(url, folder, tries=3, sleep=None):
+    """A preview, tried a few times: a connection cut mid-file (IncompleteRead) is common and passing."""
+    import time
+    sleep = sleep or time.sleep
+    for attempt in range(1, tries + 1):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                data = response.read()
+            fd, name = tempfile.mkstemp(suffix=".mp3", dir=folder)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            return Path(name)
+        except NETWORK_ERRORS:
+            if attempt == tries:
+                raise
+            sleep(3 * attempt)
 
 
 def analyse_songs(db, deezer, analyser, *, again=False, limit=None, fetch=download, say=print):
-    """Analyse every song on Deezer that hasn't been. -> (analysed, no preview, failed)."""
+    """Analyse every song on Deezer that hasn't been. -> (analysed, no usable preview, failed: retried next run)."""
     ensure(db)
     where = "" if again else "AND a.song_id IS NULL"
     songs = db.execute(f"""SELECT s.id, s.title, s.artist, s.deezer_id FROM songs s
@@ -207,13 +307,19 @@ def analyse_songs(db, deezer, analyser, *, again=False, limit=None, fetch=downlo
                 if not url:
                     no_preview += 1
                     _save(db, song["id"], {"error": "no preview"})
+                    db.commit()
                     continue
                 path = fetch(url, tmp)
                 try:
                     result = analyser.analyse(path)
                 finally:
                     Path(path).unlink(missing_ok=True)
-            except (WebError, OSError, RuntimeError, ValueError) as error:
+            except BadPreview as error:  # it will be the same next time: record it, don't retry
+                _save(db, song["id"], {"error": str(error)})
+                db.commit()
+                no_preview += 1
+                continue
+            except (WebError, RuntimeError, ValueError) + NETWORK_ERRORS as error:  # this song only
                 log.warning("%s - %s: %s", song["title"], song["artist"], error)
                 failed += 1
                 continue
