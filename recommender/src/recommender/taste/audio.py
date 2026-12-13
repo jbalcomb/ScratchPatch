@@ -109,6 +109,7 @@ class Analyser:
         pb, meta = model_files(model_dir, EMBEDDING)
         _, out = _schema_names(json.loads(meta.read_text()), "embeddings")
         self.embedder = es.TensorflowPredictEffnetDiscogs(graphFilename=str(pb), output=out or "PartitionedCall:1")
+        log.info("models loaded")
         self.heads = {}
         for name, path in list(HEADS.items()) + [("genres", GENRES)]:
             pb, meta_path = model_files(model_dir, path)
@@ -186,6 +187,8 @@ def analyse_songs(db, deezer, analyser, *, again=False, limit=None, fetch=downlo
                 continue
             _save(db, song["id"], result)
             done += 1
+            log.info("%d/%d %s - %s: %.0f BPM, %s %s", n, len(songs), song["title"], song["artist"], result["bpm"],
+                     result["musical_key"], result["mode"])
             if n % 25 == 0:
                 db.commit()
                 say(f"  {n}/{len(songs)} analysed")

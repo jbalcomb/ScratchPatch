@@ -94,7 +94,7 @@ def main(argv=None):
             print(error, file=sys.stderr)
             return 1
 
-    logging.basicConfig(level=logging.INFO if args.verbose or args.command in ("run", "serve") else logging.WARNING,
+    logging.basicConfig(level=logging.INFO if args.verbose or args.command in ("run", "serve", "features") else logging.WARNING,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     home = Path(os.environ.get("RECOMMENDER_HOME", Path.home() / "recommender"))
