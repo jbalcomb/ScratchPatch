@@ -5,6 +5,7 @@ names the app, and answers 503 when a client goes faster (or when it's busy); De
 5 seconds. 429 and 5xx are retried, waiting Retry-After when given, else 5, 10, 20... seconds.
 """
 
+import http.client
 import json
 import logging
 import time
@@ -62,7 +63,7 @@ class Web:
                 answer = self.transport(url, {"User-Agent": USER_AGENT, "Accept": "application/json"})
                 status, body = answer[0], answer[1]
                 retry_after = answer[2] if len(answer) > 2 else None
-            except (OSError, TimeoutError) as error:
+            except (OSError, TimeoutError, http.client.HTTPException) as error:
                 status, body = None, str(error).encode()
             self.requests += 1
             if status is not None and 200 <= status < 300:

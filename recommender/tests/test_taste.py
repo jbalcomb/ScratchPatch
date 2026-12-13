@@ -336,3 +336,36 @@ def test_auc_basics():
     assert model.auc(np.array([3.0, 2, 1, 0]), y, w) == 1.0
     assert model.auc(np.array([0.0, 1, 2, 3]), y, w) == 0.0
     assert model.auc(np.array([1.0, 1, 1, 1]), y, w) == 0.5
+
+
+def test_a_cut_preview_download_skips_the_song_and_carries_on(tmp_path):
+    import http.client
+    from recommender.taste import audio
+    s = store(tmp_path)
+    audio.ensure(s.db)
+    s.db.execute("INSERT INTO songs (title, artist, deezer_id) VALUES ('Copper Tide', 'Juniper Echo', 11)")
+    s.db.execute("INSERT INTO songs (title, artist, deezer_id) VALUES ('Paper Moon', 'Orchid', 12)")
+    deezer = FakeWeb({"/track/11": {"preview": "https://cdn.example/11.mp3"}, "/track/12": {"preview": "https://cdn.example/12.mp3"}})
+
+    def fetch(url, folder):
+        if "11" in url:
+            raise http.client.IncompleteRead(b"x" * 10, 100)
+        path = tmp_path / "p.mp3"
+        path.write_bytes(b"mp3")
+        return path
+
+    assert audio.analyse_songs(s.db, deezer, FakeAnalyser(), fetch=fetch, say=lambda *_: None) == (1, 0, 1)
+
+
+def test_model_download_retries_a_cut_file(tmp_path):
+    import http.client
+    from recommender.taste import audio
+    calls = []
+
+    def fetch(url, part):
+        calls.append(url)
+        if len(calls) == 1:
+            raise http.client.IncompleteRead(b"x", 10)
+        part.write_bytes(b"model")
+
+    assert audio.model_files(tmp_path, audio.EMBEDDING, fetch=fetch, sleep=lambda s: None)[0].read_bytes() == b"model"

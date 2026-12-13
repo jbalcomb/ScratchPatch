@@ -15,6 +15,7 @@ Their input and output names and class labels are read from each model's JSON, n
 Results go to `song_audio`; the embedding and genre scores are float32 blobs (numpy `tobytes`).
 """
 
+import http.client
 import json
 import logging
 import os
@@ -44,6 +45,7 @@ HEADS = {
 GENRES = "classification-heads/genre_discogs400/genre_discogs400-discogs-effnet-1"
 SAMPLE_RATE = 16000  # what the EffNet models take
 VERSION = "discogs-effnet-1"
+NETWORK_ERRORS = (OSError, TimeoutError, http.client.HTTPException)  # IncompleteRead is an HTTPException
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS song_audio (
@@ -94,7 +96,7 @@ def model_files(folder, name, *, fetch=None, sleep=None, tries=8):
                     fetch(MODEL_BASE + name + ext, part)
                     part.rename(path)
                     break
-                except (OSError, TimeoutError) as error:  # URLError is an OSError
+                except NETWORK_ERRORS as error:  # URLError is an OSError; a cut download an IncompleteRead
                     if attempt == tries:
                         raise ModelDownloadError(f"couldn't download {MODEL_BASE}{name}{ext}: {error}") from error
                     wait = min(60, 5 * 2 ** (attempt - 1))
@@ -181,13 +183,25 @@ def preview_url(deezer, deezer_id):
     return None if track.get("error") else track.get("preview") or None
 
 
-def download(url, folder):
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(request, timeout=60) as response:
-        fd, name = tempfile.mkstemp(suffix=".mp3", dir=folder)
-        with os.fdopen(fd, "wb") as f:
-            f.write(response.read())
-    return Path(name)
+
+
+def download(url, folder, tries=3, sleep=None):
+    """A preview, tried a few times: a connection cut mid-file (IncompleteRead) is common and passing."""
+    import time
+    sleep = sleep or time.sleep
+    for attempt in range(1, tries + 1):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(request, timeout=60) as response:
+                data = response.read()
+            fd, name = tempfile.mkstemp(suffix=".mp3", dir=folder)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            return Path(name)
+        except NETWORK_ERRORS:
+            if attempt == tries:
+                raise
+            sleep(3 * attempt)
 
 
 def analyse_songs(db, deezer, analyser, *, again=False, limit=None, fetch=download, say=print):
@@ -213,7 +227,7 @@ def analyse_songs(db, deezer, analyser, *, again=False, limit=None, fetch=downlo
                     result = analyser.analyse(path)
                 finally:
                     Path(path).unlink(missing_ok=True)
-            except (WebError, OSError, RuntimeError, ValueError) as error:
+            except (WebError, RuntimeError, ValueError) + NETWORK_ERRORS as error:
                 log.warning("%s - %s: %s", song["title"], song["artist"], error)
                 failed += 1
                 continue
