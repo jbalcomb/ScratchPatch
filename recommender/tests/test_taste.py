@@ -215,3 +215,29 @@ def test_model_names_come_from_the_json():
                                    {"name": "PartitionedCall:1", "output_purpose": "embeddings"}]}}
     assert _schema_names(meta, "embeddings") == ("serving_default_model_Placeholder", "PartitionedCall:1")
     assert _schema_names(meta, "predictions")[1] == "PartitionedCall:0"
+
+
+def test_model_download_retries_and_keeps_going(tmp_path):
+    from recommender.taste import audio
+    calls = []
+
+    def fetch(url, part):
+        calls.append(url)
+        if len(calls) < 3:
+            raise TimeoutError("The handshake operation timed out")
+        part.write_bytes(b"model")
+
+    pb, meta = audio.model_files(tmp_path, audio.EMBEDDING, fetch=fetch, sleep=lambda s: None)
+    assert pb.read_bytes() == b"model" and meta.exists() and len(calls) == 4
+    assert audio.model_files(tmp_path, audio.EMBEDDING, fetch=fetch, sleep=lambda s: None) == [pb, meta]
+
+
+def test_model_download_gives_up_with_a_clear_error(tmp_path):
+    import pytest
+    from recommender.taste import audio
+
+    def fetch(url, part):
+        raise OSError("down")
+
+    with pytest.raises(audio.ModelDownloadError):
+        audio.model_files(tmp_path, audio.EMBEDDING, fetch=fetch, sleep=lambda s: None, tries=2)

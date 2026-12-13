@@ -71,6 +71,10 @@ def run(args, spotify_store, make_client):
         except ImportError:
             print("Essentia isn't installed here: run this in the recommender-audio container.", file=sys.stderr)
             return 2
+        except audio.ModelDownloadError as error:
+            print(f"{error}\nThe models site may be down for a while; run features again later "
+                  "(files already downloaded are kept).", file=sys.stderr)
+            return 1
         done, no_preview, failed = audio.analyse_songs(db, web.deezer(), analyser, again=args.again, limit=args.limit)
         print(f"Analysed {done} songs; {no_preview} have no Deezer preview"
               + (f"; {failed} failed (run features again later)" if failed else ""))

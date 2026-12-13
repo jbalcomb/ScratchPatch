@@ -71,22 +71,54 @@ def ensure(db):
     db.executescript(SCHEMA)
 
 
-def model_files(folder, name):
-    """(.pb, .json) of a model, downloaded the first time."""
+class ModelDownloadError(Exception):
+    pass
+
+
+def model_files(folder, name, *, fetch=None, sleep=None, tries=8):
+    """(.pb, .json) of a model, downloaded the first time. essentia.upf.edu is sometimes slow to answer, so
+    each file is tried several times, and a download cut short carries on from where it stopped."""
+    import time
     folder = Path(folder)
+    fetch = fetch or _fetch_to
+    sleep = sleep or time.sleep
     out = []
     for ext in (".pb", ".json"):
         path = folder / (Path(name).name + ext)
         if not path.exists():
             folder.mkdir(parents=True, exist_ok=True)
-            log.info("downloading %s%s", name, ext)
-            request = urllib.request.Request(MODEL_BASE + name + ext, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(request, timeout=120) as response:
-                tmp = path.with_suffix(path.suffix + ".part")
-                tmp.write_bytes(response.read())
-                tmp.rename(path)
+            part = path.with_suffix(path.suffix + ".part")
+            for attempt in range(1, tries + 1):
+                log.info("downloading %s%s (try %d)", name, ext, attempt)
+                try:
+                    fetch(MODEL_BASE + name + ext, part)
+                    part.rename(path)
+                    break
+                except (OSError, TimeoutError) as error:  # URLError is an OSError
+                    if attempt == tries:
+                        raise ModelDownloadError(f"couldn't download {MODEL_BASE}{name}{ext}: {error}") from error
+                    wait = min(60, 5 * 2 ** (attempt - 1))
+                    log.warning("%s%s: %s; trying again in %d s", name, ext, error, wait)
+                    sleep(wait)
         out.append(path)
     return out
+
+
+def _fetch_to(url, part, timeout=60):
+    """Download url into `part`, resuming if part of it is already there."""
+    have = part.stat().st_size if part.exists() else 0
+    headers = {"User-Agent": USER_AGENT}
+    if have:
+        headers["Range"] = f"bytes={have}-"
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        mode = "ab" if have and response.status == 206 else "wb"
+        with open(part, mode) as f:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
 
 
 def _schema_names(meta, purpose):
