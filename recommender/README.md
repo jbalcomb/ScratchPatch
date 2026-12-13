@@ -454,7 +454,12 @@ lab, from your other lists):
 |---|---|
 | workout | Poolside Disco; the ones also in Liked Songs count 3x |
 | lab | Getting Things Done to Move Up; liked ones 3x |
-| general | Liked Songs and KMT - Beast Mode |
+| general | Liked Songs and KMT - Beast Mode (reported for comparison; too varied to pick from) |
+| discovery: (bucket) | Liked Songs and KMT in one bucket, against pool songs in the same bucket |
+
+Buckets: energy (calm / medium-energy / high-energy, thirds of your liked songs by danceable, party,
+aggressive and not-relaxed, nudged by tempo) x genre family (Electronic, Rock, Funk / Soul...). A bucket
+needs 20 liked songs; smaller ones fold into their family, then into "mixed".
 
 Two scorers on what the songs sound like: a logistic regression on moods, tempo bands, loudness, mode and the
 400 Discogs styles (its weights are the readable "what you like"), and embedding similarity to the chosen
@@ -465,5 +470,6 @@ songs. The regularisation and the mix of the two are picked by 5-fold cross-vali
 Written to `~/recommender/taste/` and Drive `Recommender/taste`: `report.tsv`, `weights-<context>.tsv`
 (every feature's weight, with its average in your chosen songs and in the pool), and the first picks,
 30 each, at most 2 per artist, with Deezer and Spotify-search links and the top reasons: `workout-picks.tsv`,
-`lab-picks.tsv`, `discovery.tsv` (general taste, related artists only). Playlists in Spotify come once the
+`lab-picks.tsv`, and `discovery.tsv` (new artists only, the 30 shared across the buckets by size, with a
+bucket column). `liked-buckets.tsv` lists which bucket each liked song fell in. Playlists in Spotify come once the
 Spotify sign-in is set up.

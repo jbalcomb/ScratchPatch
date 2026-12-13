@@ -33,6 +33,16 @@ The approved plan (2026-12-12):
 5. **Feedback loop.** Boosts, skips, saves and full plays from capture; weekly retrain; the boost weight
    is learned.
 
+**Discovery by buckets (approved 2026-12-13).** One model for all of Liked Songs guessed barely better
+than chance (held-out AUC 0.61): the list is too varied. So Liked Songs (and KMT) are split into named
+buckets first, from what is already measured: energy (calm / medium / high, the thirds of his own liked
+songs on danceable, party, aggressive and not-relaxed, nudged by tempo) x genre family (the Discogs parent
+with most weight: Electronic, Rock, Funk / Soul...). A bucket needs 20 liked songs; smaller ones merge into
+their family, then into "mixed". Pool songs go in the bucket they'd fall in by the same rule. One model per
+bucket learns what he picks within it; Discovery's 30 picks are shared by bucket size, new artists only.
+`liked-buckets.tsv` shows where each liked song landed. Later, if wanted: Deezer's explicit flag,
+MusicBrainz tags, lyric tone (gentle / positive / raunchy / silly) from LRCLIB lyrics.
+
 Spotify identifies songs and writes playlists; no Spotify content trains the model.
 
 ## Done

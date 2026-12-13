@@ -109,25 +109,29 @@ def _clean_title(title):
     return normal(re.sub(r"(\.\.\.|…)$", "", title or ""))
 
 
-# A bracket or " - " part naming a version: "(Extended Dub Mix)", "- Radio Edit", "[Remastered 2011]", "(feat. X)".
-_VERSION_WORDS = (r"remix|mix|edit|extended|version|remaster(?:ed)?|live|dub|radio|original|mono|stereo|"
-                  r"acoustic|instrumental|demo|rework|re-edit|vip|club|single|feat\.?|ft\.?|with|mixed|cut")
+# A bracket or " - " part naming a version: "(Extended Dub Mix)", "- Hi-Lo Remix", "[Remastered 2011]", "(feat. X)".
+# Only words that name a version: "(Stay With Me)" or "(Interlude)" is part of the song's name.
+_VERSION_WORDS = (r"remix|mix|mixed|edit|re-edit|extended|version|remaster(?:ed)?|live|dub|mono|stereo|acoustic|"
+                  r"instrumental|demo|rework|vip|feat\.?|ft\.?")
 _VERSION = re.compile(r"\s*[(\[][^)\]]*\b(?:" + _VERSION_WORDS + r")\b[^)\]]*[)\]]"
-                      r"|\s+-\s+[^-]*\b(?:" + _VERSION_WORDS + r")\b.*$", re.IGNORECASE)
+                      r"|\s+-\s+.*\b(?:" + _VERSION_WORDS + r")\b.*$", re.IGNORECASE)
+_CUT = re.compile(r"(\.\.\.|…)\s*$")
+KEY_LENGTH = 30  # a title cut short on screen ("Some Really Long Song Ti…") still finds the whole one
 
 
 def song_key(title, artist):
     """One key for every version of one song by one artist (remix, edit, extended, live, remaster).
     Only parts naming a version are dropped, so "Part 1" and "Part 2" or "(Interlude)" stay different."""
-    title = title or ""
+    title = _CUT.sub("", title or "")
     artist = (artists_of(artist) or [artist or ""])[0]
     base = _VERSION.sub("", title)
-    return normal(artist) or artist.strip().lower(), normal(base) or base.strip().lower()
+    base = re.sub(r"\s*[(\[][^)\]]*$", "", base) or base  # a bracket the cut left open
+    return normal(artist) or artist.strip().lower(), (normal(base) or base.strip().lower())[:KEY_LENGTH]
 
 
 def similarity(title_a, artist_a, title_b, artist_b, prefix=True):
     """0..1, 0.7 title + 0.3 best artist pair. A title cut short matches on its start (prefix=False: it
-    doesn't; for pool songs, which come whole from Deezer, so "Song" isn't "Song (Extended Mix)")."""
+    doesn't; for a whole title against a pool song, so "Song" isn't "Song (Extended Mix)")."""
     ta, tb = _clean_title(title_a), _clean_title(title_b)
     if not ta or not tb:
         return 0.0
@@ -155,12 +159,13 @@ def find_song(db, title, artist, track_uri=None, exclude=()):
             return row["id"]
     best, best_score = None, 0.0
     want = _clean_title(title)
+    cut = bool(_CUT.search(title or ""))
     for row in db.execute("SELECT id, title, artist, track_uri, origin FROM songs"):  # pool songs too: a list can add one
         if row["id"] in exclude or (track_uri and row["track_uri"] and row["track_uri"] != track_uri):
             continue
         if SequenceMatcher(None, want, _clean_title(row["title"])).real_quick_ratio() < 0.6:
             continue
-        s = similarity(title, artist, row["title"], row["artist"], prefix=row["origin"] != "pool")
+        s = similarity(title, artist, row["title"], row["artist"], prefix=cut or row["origin"] != "pool")
         if s > best_score:
             best, best_score = row["id"], s
     return best if best_score >= SAME_SONG else None

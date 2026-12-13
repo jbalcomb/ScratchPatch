@@ -561,6 +561,11 @@ def test_one_version_of_a_song_is_picked_and_none_of_a_listed_song():
 
     assert model.song_key("Journey - Pt. 1", "X") != model.song_key("Journey - Pt. 2", "X")
     assert model.song_key("Song (Interlude)", "X") != model.song_key("Song", "X")
+    assert model.song_key("Hold On (Stay With Me)", "X") != model.song_key("Hold On", "X")
+    assert model.song_key("Losing It - Hi-Lo Remix", "X") == model.song_key("Losing It", "X")
+    assert model.song_key("Some Really Long Song Title That Gets Trunc…", "X") == \
+        model.song_key("Some Really Long Song Title That Gets Truncated (Radio Edit)", "X")
+    assert model.song_key("Midnight City (Original Extended Ve…", "X") == model.song_key("Midnight City", "X")
 
     songs = set()
     picked = model.recommend(D, C, n=10, skip_songs=songs)
@@ -582,3 +587,68 @@ def test_a_list_song_joins_the_same_pool_song_not_its_remix_and_gets_linked(tmp_
     assert rows["Smooth Operator (Extended Dub Mix)"]["origin"] == "pool"
     assert rows["Money"]["id"] == plain and rows["Money"]["origin"] == "list"
     assert rows["Money"]["linked_at"] is None and rows["Money"]["resolved_at"] is None  # will be linked now
+    long_id = db.execute("INSERT INTO songs (title, artist, origin) VALUES "
+                         "('Midnight City (Original Extended Version)', 'M83', 'pool')").lastrowid
+    catalog.add_list(db, "Gym", "screens", [{"title": "Midnight City (Original Extended Ve…", "artist": "M83"}])
+    assert db.execute("SELECT song_id FROM song_lists WHERE list_name = 'Gym'").fetchone()[0] == long_id
+
+
+def test_discovery_learns_within_buckets_of_liked_songs(tmp_path, monkeypatch, capsys):
+    """Liked Songs mix calm Rock and lively Electronic. Each bucket is learnt on its own, and Discovery
+    shares its picks across buckets, each pick from its own bucket."""
+    import pytest
+    np = pytest.importorskip("numpy")
+    from recommender.taste import audio, cli as taste_cli, model, pool
+    monkeypatch.setenv("RECOMMENDER_NO_DRIVE", "1")
+    s = store(tmp_path)
+    audio.ensure(s.db)
+    pool.ensure(s.db)
+    rng = np.random.default_rng(5)
+    labels = ["Electronic---House", "Electronic---Techno", "Rock---Indie", "Rock---Punk"]
+    n = 0
+    for family, lively in (("Rock", False), ("Electronic", True)):
+        for k in range(150):
+            n += 1
+            liked = k < 50
+            sid = s.db.execute("INSERT INTO songs (title, artist, deezer_id, deezer_artist, origin) VALUES "
+                               "(?, ?, ?, ?, ?)", (f"Song {n}", f"Artist {n % 60}", 5000 + n, n % 60,
+                                                   "list" if liked else "pool")).lastrowid
+            if liked:
+                s.db.execute("INSERT INTO song_lists VALUES ('Liked Songs', ?, ?, 'tsv')", (sid, n))
+            else:
+                s.db.execute("INSERT INTO song_pool VALUES (?, 'related', 1, '')", (sid,))
+            g = rng.random(4).astype(np.float32) * 0.1
+            g[0 if family == "Electronic" else 2] += 0.8
+            g[1 if family == "Electronic" else 3] += 0.3 if liked else 0.0  # what he likes within the family
+            level = 0.8 if lively else 0.2
+            moods = {"danceable": level, "party": level, "aggressive": level, "relaxed": 1 - level}
+            emb = rng.normal(0, 1, 8).astype(np.float32)
+            s.db.execute("""INSERT INTO song_audio (song_id, bpm, mode, loudness, moods, genres, embedding)
+                            VALUES (?, ?, 'minor', -8, ?, ?, ?)""",
+                         (sid, 126.0 if lively else 90.0, json.dumps(moods), g.tobytes(), emb.tobytes()))
+    s.db.commit()
+    assert taste_cli._train(s.db, tmp_path / "taste", labels) == 0
+    out = capsys.readouterr().out
+    assert "Liked Songs buckets" in out
+    lines = (tmp_path / "taste" / "discovery.tsv").read_text().splitlines()
+    head = lines[0].split("\t")
+    assert head[:2] == ["rank", "bucket"] and len(lines) == 31
+    rows = [dict(zip(head, line.split("\t"))) for line in lines[1:]]
+    buckets = {r["bucket"] for r in rows}
+    assert len(buckets) >= 2 and "mixed" not in buckets
+    data = model.Data(s.db, labels)
+    model.assign_buckets(data)
+    where = {r["title"]: data.bucket[i] for i, r in enumerate(data.rows)}
+    assert all(where[r["title"]] == r["bucket"] for r in rows)  # every pick is from its own bucket
+    assert len({(r["artist"], r["title"]) for r in rows}) == 30
+    assert (tmp_path / "taste" / "liked-buckets.tsv").read_text().count("\n") == 101
+    assert "discovery: " in (tmp_path / "taste" / "report.tsv").read_text()
+    assert all(" " not in f.name and ":" not in f.name for f in (tmp_path / "taste").iterdir())
+    assert taste_cli._slug("discovery: calm Funk / Soul") == "discovery-calm-funk-soul"
+
+
+def test_split_picks_shares_by_size():
+    from recommender.taste import model
+    assert model.split_picks({"a": 200, "b": 100, "c": 30}, 30) == {"a": 18, "b": 9, "c": 3}
+    assert sum(model.split_picks({f"b{i}": 20 for i in range(40)}, 30).values()) == 30
+    assert model.split_picks({}, 30) == {}
