@@ -93,6 +93,7 @@ class App:
             ("POST", r"/api/receipts/(\d+)/photos", self.post_receipt_photos),
             ("POST", r"/api/receipts/(\d+)/reparse", self.reparse),
             ("POST", r"/api/receipts/(\d+)/merge", self.merge),
+            ("POST", r"/api/receipts/(\d+)/put-back", lambda m, q, b, h: (200, self.s.put_back(int(m[1]), self.json(b).get("name")))),
             ("GET", r"/api/receipts/(\d+)/runs", lambda m, q, b, h: (200, {"runs": self.s.receipt_runs(int(m[1]))})),
             ("POST", r"/api/receipts/(\d+)/ask", lambda m, q, b, h: (200, self.s.ask(int(m[1]), self.json(b).get("question")))),
             ("GET", r"/api/images/(\d+)", self.image),

@@ -345,8 +345,14 @@ class Service:
         if primary["parsed"] is None:
             self._fail(rid, primary["error"] or "no reading")
             return
-        others = {name: run["parsed"] for name, run in runs.items() if run["parsed"] is not None}
-        a = checks.assess(primary["parsed"], others if len(others) > 1 else {}, self.known_stores(),
+        # Lines this store prints that aren't items (learned in review) come out before the checks; the reading
+        # itself is kept as the model gave it, so the error log still counts them as the model's mistakes.
+        raw_store = primary["parsed"].get("store") if isinstance(primary["parsed"], dict) else None
+        nonitems = self.nonitems(self._store_key(raw_store if isinstance(raw_store, str) else None))
+        reading, removed = self._without_nonitems(primary["parsed"], nonitems)
+        others = {name: self._without_nonitems(run["parsed"], nonitems)[0] for name, run in runs.items()
+                  if run["parsed"] is not None}
+        a = checks.assess(reading, others if len(others) > 1 else {}, self.known_stores(),
                           ocr_lines=primary.get("ocr"))
         rec = a["record"]
         store_name = rec["store"] if isinstance(rec["store"], str) else None
@@ -358,10 +364,11 @@ class Service:
             self.store.x(
                 "UPDATE receipts SET status = ?, bucket = ?, merchant = ?, merchant_raw = ?, purchase_date = ?, total = ?, "
                 "tax = ?, location = ?, engine = ?, checks = ?, confidence = ?, disagreements = ?, error = NULL, "
-                "approved_at = ? WHERE id = ?",
+                "approved_at = ?, auto_removed = ? WHERE id = ?",
                 status, a["bucket"], known["name"] if known else store_name, store_name, rec["date"], rec["total"],
                 rec["tax"], location, primary["engine"], json.dumps(a["checks"]), json.dumps(a["confidence"]),
-                json.dumps(a["disagreements"]), now() if status == "approved" else None, rid)
+                json.dumps(a["disagreements"]), now() if status == "approved" else None,
+                json.dumps(removed) if removed else None, rid)
             self._write_items(rid, [{"raw_text": i["name"], "quantity": i["quantity"], "line_total": i["price"]}
                                     for i in rec["items"]], a["confidence"]["items"])
         catalog.match_receipt_items(self.store, rid, self.text_engine)
@@ -406,6 +413,7 @@ class Service:
         out = self.summary(r)
         out.update({
             "location": r["location"], "error": r["error"], "note": r["note"], "merchant_raw": r["merchant_raw"],
+            "auto_removed": loads(r["auto_removed"], []),
             "images": [{"id": i["id"], "position": i["position"], "turn": i["turn"], "url": f"/api/images/{i['id']}"}
                        for i in self.store.q("SELECT id, position, turn FROM images WHERE receipt_id = ? ORDER BY position",
                                              rid)],
@@ -508,7 +516,8 @@ class Service:
                         self.store.x("INSERT OR IGNORE INTO stores (norm_name, name, location) VALUES (?, ?, ?)",
                                      norm_store(r["merchant_raw"]), r["merchant"], r["location"])
                     with timing.Timer("error log"):
-                        self._record_errors(r, data.get("used_fixes") or [])  # before learning: as it was read
+                        found = self._record_errors(r, data.get("used_fixes") or [])  # before learning: as read
+                    self._learn_nonitems(r, found or [])
                     self._learn_date_order(r)
         with timing.Timer("item matches"):
             # aliases and text suggestions only: the model's suggestions are made by the worker, not while you wait
@@ -529,6 +538,105 @@ class Service:
                     "SELECT raw_text, line_total FROM receipt_items WHERE receipt_id = ? ORDER BY position", rid)]}
         found = checks.assess(now_, {}, self.known_stores())["checks"]
         self.store.x("UPDATE receipts SET checks = ? WHERE id = ?", json.dumps(found), rid)
+
+    # ---- lines a store prints that aren't items (SPECIALS, a department heading), learned in review
+
+    NONITEM_CATEGORIES = ("summary_line", "extra_line", "store_nonitem")
+
+    def _store_key(self, name):
+        """A store, however its name was read: the normalized canonical name ("MEIJER #262" -> "meijer")."""
+        if not name:
+            return None
+        row = self.store.one("SELECT name FROM stores WHERE norm_name = ?", norm_store(name))
+        return norm_store(row["name"] if row else name)
+
+    def nonitems(self, store_key):
+        if not store_key:
+            return set()
+        return {r["line"] for r in self.store.q("SELECT line FROM store_nonitems WHERE store = ? AND rejected = 0",
+                                                store_key)}
+
+    @staticmethod
+    def _without_nonitems(parsed, nonitems):
+        """A reading without the store's non-item lines -> (reading, [{name, price}] taken out)."""
+        if not nonitems or not isinstance(parsed, dict) or not isinstance(parsed.get("items"), list):
+            return parsed, []
+        keep, removed = [], []
+        for it in parsed["items"]:
+            name = it.get("name") if isinstance(it, dict) else None
+            if isinstance(name, str) and parsing.norm_item(name) in nonitems:
+                removed.append({"name": name, "price": parsing.to_cents(it.get("price"))})
+            else:
+                keep.append(it)
+        return dict(parsed, items=keep), removed
+
+    def _approved_texts(self, store_key):
+        """Item texts on receipts approved from this store: never learned as non-items."""
+        rows = self.store.q("SELECT i.raw_text, r.merchant FROM receipt_items i JOIN receipts r ON r.id = i.receipt_id "
+                            "WHERE r.status = 'approved'")
+        return {parsing.norm_item(x["raw_text"]) for x in rows if self._store_key(x["merchant"]) == store_key}
+
+    def _learn_nonitems(self, r, found):
+        """A receipt approved by hand: the lines the model read that you took out (not repeats, not misreads of
+        a real item) are lines this store prints that aren't items. An item approved with the same text undoes it."""
+        key = self._store_key(r["merchant"])
+        if not key:
+            return 0
+        approved = self._approved_texts(key)
+        # approving an item with a text the store's list has: that rule was wrong
+        for line in self.nonitems(key) & approved:
+            self.store.x("UPDATE store_nonitems SET rejected = 1 WHERE store = ? AND line = ?", key, line)
+        n = 0
+        for e in found:
+            if e["category"] in self.NONITEM_CATEGORIES and e.get("line") and e["line"]["name"]:
+                line = parsing.norm_item(e["line"]["name"])
+                if line and line not in approved:
+                    n += self.store.one("SELECT COUNT(*) AS n FROM store_nonitems WHERE store = ? AND line = ?",
+                                        key, line)["n"] == 0
+                    self.store.x("INSERT OR IGNORE INTO store_nonitems (store, line, raw_text, receipt_id, created_at) "
+                                 "VALUES (?, ?, ?, ?, ?)", key, line, e["line"]["name"], r["id"], now())
+        if n:
+            log.info("%s: %d more line(s) learned as not items there", r["merchant"], n)
+        return n
+
+    def learn_store_nonitems(self):
+        """Background work: non-item lines learned from receipts approved by hand before this was kept (from
+        the error log). -> how many new ones."""
+        import ast
+        n = 0
+        rows = self.store.q(
+            "SELECT DISTINCT e.receipt_id, e.category, e.detail FROM reading_errors e JOIN receipts r ON r.id = e.receipt_id "
+            "WHERE r.status = 'approved' AND r.bucket != 'auto' AND e.category IN (?, ?, ?)", *self.NONITEM_CATEGORIES)
+        by_receipt = {}
+        for x in rows:
+            try:
+                name = ast.literal_eval(x["detail"].rsplit(" ", 1)[0])
+            except (ValueError, SyntaxError):
+                continue
+            by_receipt.setdefault(x["receipt_id"], []).append({"category": x["category"], "line": {"name": name}})
+        for rid, found in by_receipt.items():
+            n += self._learn_nonitems(self._receipt_row(rid), found)
+        return n
+
+    def put_back(self, rid, name):
+        """A line taken out as the store's non-item that is an item after all: back on the receipt, and the store
+        no longer takes it out."""
+        r = self._receipt_row(rid)
+        removed = loads(r["auto_removed"], [])
+        line = parsing.norm_item(name)
+        back = next((x for x in removed if parsing.norm_item(x["name"]) == line), None)
+        if back is None:
+            raise ValueError(f"{name!r} wasn't taken out of this receipt")
+        key = self._store_key(r["merchant"])
+        with self.store.tx():
+            self.store.x("UPDATE store_nonitems SET rejected = 1 WHERE store = ? AND line = ?", key, line)
+            last = self.store.one("SELECT COALESCE(MAX(position), 0) AS n FROM receipt_items WHERE receipt_id = ?", rid)["n"]
+            self.store.x("INSERT INTO receipt_items (receipt_id, position, raw_text, line_total, confidence) "
+                         "VALUES (?, ?, ?, ?, 1.0)", rid, last + 1, back["name"], back["price"])
+            rest = [x for x in removed if x is not back]
+            self.store.x("UPDATE receipts SET auto_removed = ? WHERE id = ?", json.dumps(rest) if rest else None, rid)
+            self._recheck(rid)
+        return self.receipt(rid)
 
     def _primary_run(self, r):
         """The reading a receipt's fields came from: its engine's latest run with JSON."""
@@ -559,7 +667,8 @@ class Service:
         for run in self.store.q("SELECT id, engine, prompt_version, parsed_json FROM engine_runs WHERE receipt_id = ? "
                                 "AND parsed_json IS NOT NULL", r["id"]):
             parsed = loads(run["parsed_json"], {})
-            found = errors.classify(parsed, truth, checks.store_date_order(parsed, known))
+            found = errors.classify(parsed, truth, checks.store_date_order(parsed, known),
+                                    nonitems=self.nonitems(self._store_key(r["merchant"])))
             self.store.x("DELETE FROM reading_errors WHERE run_id = ?", run["id"])
             self.store.x("INSERT OR REPLACE INTO reading_reviews (run_id, receipt_id, engine, prompt_version, store, errors, "
                          "at) VALUES (?, ?, ?, ?, ?, ?, ?)", run["id"], r["id"], run["engine"], run["prompt_version"],
@@ -888,7 +997,7 @@ class Service:
                              ("item suggestions", self.suggest_items), ("notes", self.read_notes),
                              ("photo checksums", self.hash_photos),
                              ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors),
-                             ("date orders", self.learn_date_orders)):
+                             ("date orders", self.learn_date_orders), ("store non-items", self.learn_store_nonitems)):
                 try:
                     done[name] = fn()
                 except Exception as e:  # noqa: BLE001 - keep the worker alive; log and go on

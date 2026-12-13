@@ -68,6 +68,10 @@ Receipt summary:
 
 `POST /api/receipts/{id}/reparse` → `{"status": "pending"}`
 
+A receipt's `auto_removed` lists `[{name, price}]` lines taken out as its store's non-items (README, Lines a store
+prints that aren't items). `POST /api/receipts/{id}/put-back` `{"name"}` puts one back on the receipt and stops
+the store taking it out.
+
 `GET /api/receipts/{id}/runs` → `{"runs": [...]}`, newest first: each reading's `at`, `engine`, `seconds`,
 `error`, `prompt_version` (8 characters, changes whenever the prompt text changes), the full `prompt` sent with
 the photos, the model's `raw` reply, `date_printed` (the date as the model read it off the receipt) and the `date` the
