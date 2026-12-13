@@ -241,3 +241,98 @@ def test_model_download_gives_up_with_a_clear_error(tmp_path):
 
     with pytest.raises(audio.ModelDownloadError):
         audio.model_files(tmp_path, audio.EMBEDDING, fetch=fetch, sleep=lambda s: None, tries=2)
+
+
+def test_pool_takes_artist_and_related_tracks_but_not_listed_songs(tmp_path):
+    from recommender.taste import pool
+    s = store(tmp_path)
+    s.db.execute("INSERT INTO songs (title, artist, deezer_id, deezer_artist) VALUES ('Copper Tide', 'Juniper Echo', 11, 100)")
+    catalog.add_list(s.db, "Lab", "tsv", [{"title": "Copper Tide", "artist": "Juniper Echo"}])
+    t = lambda i, title, artist, aid: {"id": i, "title": title, "artist": {"id": aid, "name": artist}, "rank": 5}
+    deezer = FakeWeb({
+        "/artist/100/top": {"data": [t(11, "Copper Tide", "Juniper Echo", 100), t(21, "Brass Tide", "Juniper Echo", 100)]},
+        "/artist/100/related": {"data": [{"id": 200}, {"id": 100}]},
+        "/artist/200/top": {"data": [t(31, "Velvet Hour", "Orchid", 200), t(21, "Brass Tide", "Juniper Echo", 100)]},
+    })
+    added, before = pool.build(s.db, deezer, say=lambda *_: None)
+    assert (added, before) == (2, 0)
+    rows = {r["deezer_id"]: r["found_by"] for r in s.db.execute(
+        "SELECT s.deezer_id, p.found_by FROM songs s JOIN song_pool p ON p.song_id = s.id")}
+    assert rows == {21: "artist", 31: "related"}
+    assert "1 songs; " in catalog.summary(s.db)  # the pool isn't counted as list songs
+    assert pool.build(s.db, deezer, say=lambda *_: None) == (0, 2)
+
+
+def _synthetic(s, rng, n_list=60, n_pool=240):
+    """List songs are danceable, fast and 'Nu-Disco'; pool songs aren't, on average."""
+    import numpy as np
+    from recommender.taste import audio, pool
+    audio.ensure(s.db)
+    pool.ensure(s.db)
+    for i in range(n_list + n_pool):
+        chosen = i < n_list
+        origin = "list" if chosen else "pool"
+        sid = s.db.execute("INSERT INTO songs (title, artist, deezer_id, deezer_artist, origin) VALUES (?, ?, ?, ?, ?)",
+                           (f"Song {i}", f"Artist {i % 40}", 1000 + i, i % 40, origin)).lastrowid
+        if chosen:
+            s.db.execute("INSERT INTO song_lists VALUES (?, ?, ?, 'tsv')", ("Poolside Disco", sid, i))
+            if i < 10:
+                s.db.execute("INSERT INTO song_lists VALUES (?, ?, ?, 'tsv')", ("Liked Songs", sid, i))
+        else:
+            s.db.execute("INSERT INTO song_pool VALUES (?, ?, ?, '')", (sid, "related" if i % 2 else "artist", 1))
+        dance = rng.normal(0.8 if chosen else 0.4, 0.15)
+        genres = rng.random(3).astype(np.float32) * 0.2
+        genres[1] += 0.6 if chosen else 0.0
+        emb = rng.normal(0, 1, 8).astype(np.float32) + (np.float32(2) if chosen else np.float32(0))
+        s.db.execute("""INSERT INTO song_audio (song_id, bpm, mode, loudness, moods, genres, embedding)
+                        VALUES (?, ?, 'minor', -8, ?, ?, ?)""",
+                     (sid, 124.0 if chosen else 100.0, json.dumps({"danceable": float(dance)}),
+                      genres.tobytes(), emb.tobytes()))
+    s.db.commit()
+
+
+def test_train_learns_what_sets_a_context_apart(tmp_path):
+    import pytest
+    np = pytest.importorskip("numpy")
+    from recommender.taste import model
+    s = store(tmp_path)
+    _synthetic(s, np.random.default_rng(3))
+    contexts = {"workout": model.CONTEXTS["workout"]}
+    data, trained = model.train(s.db, ["Rock---Indie", "Electronic---Nu-Disco", "Jazz---Bop"], contexts)
+    c = trained["workout"]
+    assert max(c.cv.values()) > 0.9
+    weights = dict(zip(data.names, c.b))
+    assert weights["style: Nu-Disco (Electronic)"] > 0 and weights["mood: danceable"] > 0
+    assert weights["style: Nu-Disco (Electronic)"] > weights["style: Bop (Jazz)"]
+    picked = model.recommend(data, c, n=5)
+    assert len(picked) == 5 and all(data.origin[i] == "pool" for i in picked)
+    tsv = model.recs_tsv(data, c, picked)
+    assert tsv.splitlines()[0].startswith("rank\ttitle") and "deezer.com/track/" in tsv
+    assert c.weights_tsv().splitlines()[1].split("\t")[0] in data.names
+    assert len(model.recommend(data, c, n=50, only_related=True)) <= 120
+
+
+def test_liked_songs_weigh_more_in_a_context():
+    import pytest
+    np = pytest.importorskip("numpy")
+    from recommender.taste import model
+
+    class D:
+        ids = np.arange(4)
+        origin = np.array(["list", "list", "list", "pool"])
+        lists = [{"Poolside Disco", "Liked Songs"}, {"Poolside Disco"}, {"Liked Songs"}, set()]
+
+    y, w = model.labels_for(D, model.CONTEXTS["workout"])
+    assert list(y) == [1, 1, 0, 0]
+    assert w[0] == 3 * w[1] and w[2] > 0 and w[3] == 4.0  # pool weighs as much as the chosen songs
+
+
+def test_auc_basics():
+    import pytest
+    np = pytest.importorskip("numpy")
+    from recommender.taste import model
+    y = np.array([1, 1, 0, 0])
+    w = np.ones(4)
+    assert model.auc(np.array([3.0, 2, 1, 0]), y, w) == 1.0
+    assert model.auc(np.array([0.0, 1, 2, 3]), y, w) == 0.0
+    assert model.auc(np.array([1.0, 1, 1, 1]), y, w) == 0.5

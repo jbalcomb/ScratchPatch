@@ -11,6 +11,12 @@
   features          what each song sounds like, from its Deezer preview: tempo, key, loudness, moods,
                     Discogs styles, embedding (audio.py). Runs in the recommender-audio container.
                     --limit N to try a few first
+  pool              the background pool: top tracks of your listed artists and of their related artists,
+                    from Deezer (pool.py); then run features again so they're analysed too
+  train             learn the per-context weights and score the pool (model.py; recommender-audio
+                    container). Writes to $RECOMMENDER_HOME/taste/: report.tsv (held-out accuracy),
+                    weights-<context>.tsv, and the first picks: workout-picks.tsv, lab-picks.tsv,
+                    discovery.tsv. Contexts: model.CONTEXTS, or taste/contexts.json if present.
   status            how many songs, how many identified and linked, and how the lists overlap
   export            the catalog as TSV (--tsv FILE, default: to the screen)
 
@@ -28,7 +34,8 @@ from . import catalog, links, web
 
 def add_parser(sub):
     taste = sub.add_parser("taste", help="song catalog and taste model (step 3)")
-    taste.add_argument("command", choices=["build", "lists", "resolve", "link", "features", "status", "export"])
+    taste.add_argument("command", choices=["build", "lists", "resolve", "link", "features", "pool", "train", "status",
+                                                "export"])
     taste.add_argument("--limit", type=int, help="features: only this many songs")
     taste.add_argument("files", nargs="*", help="build/lists: list TSV files")
     taste.add_argument("--tsv", help="export: write here instead of to the screen")
@@ -79,9 +86,18 @@ def run(args, spotify_store, make_client):
         print(f"Analysed {done} songs; {no_preview} have no Deezer preview"
               + (f"; {failed} failed (run features again later)" if failed else ""))
         audio_done = db.execute("SELECT COUNT(*) FROM song_audio WHERE error IS NULL").fetchone()[0]
-        print(f"{audio_done} of {db.execute('SELECT COUNT(*) FROM songs').fetchone()[0]} songs have audio features")
+        print(f"{audio_done} of {db.execute('SELECT COUNT(*) FROM songs').fetchone()[0]} songs (lists and pool) "
+              "have audio features")
     from .audio import genre_labels
     labels = genre_labels(models)
+    if command == "pool":
+        from . import pool
+        added, before = pool.build(db, web.deezer())
+        print(f"Pool: {added} songs added ({before} were there). Next: taste features, then taste train.")
+        print(catalog.summary(db))
+        return 0
+    if command == "train":
+        return _train(db, spotify_store.path.parent / "taste", labels)
     if command == "export" and not args.tsv:
         sys.stdout.write(catalog.to_tsv(db, labels))
         return 0
@@ -97,7 +113,43 @@ def run(args, spotify_store, make_client):
     return 0
 
 
-def _to_drive(text):
+PICKS = [("workout-picks.tsv", "workout", False), ("lab-picks.tsv", "lab", False), ("discovery.tsv", "general", True)]
+
+
+def _train(db, folder, labels):
+    try:
+        from . import model
+    except ImportError:
+        print("numpy isn't installed here: run this in the recommender-audio container.", file=sys.stderr)
+        return 2
+    try:
+        data, trained = model.train(db, labels, model.load_contexts(folder / "contexts.json"))
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    folder.mkdir(parents=True, exist_ok=True)
+    files = {"report.tsv": model.report_tsv(trained)}
+    for name, c in trained.items():
+        files[f"weights-{name}.tsv"] = c.weights_tsv()
+        s = c.summary()
+        likes = [f"{n}" for n, _ in sorted(zip(data.names, c.b), key=lambda t: -t[1])[:5]]
+        print(f"{name}: {s['chosen']} chosen vs {s['not_chosen']}; held-out AUC "
+              f"{max(c.cv.values()):.2f} (blend {c.blend:g}). Likes: {', '.join(likes)}")
+    taken = set()
+    for filename, ctx, related in PICKS:
+        if ctx not in trained:
+            continue
+        picked = model.recommend(data, trained[ctx], exclude=taken, only_related=related)
+        taken |= {data.rows[i]["id"] for i in picked}
+        files[filename] = model.recs_tsv(data, trained[ctx], picked)
+    for filename, text in files.items():
+        (folder / filename).write_text(text, encoding="utf-8")
+        _to_drive(text, filename)
+    print(f"Wrote {', '.join(files)} to {folder}")
+    return 0
+
+
+def _to_drive(text, filename="catalog.tsv"):
     from .. import gdrive
     if os.environ.get("RECOMMENDER_NO_DRIVE"):
         return
@@ -106,6 +158,6 @@ def _to_drive(text):
         if drive is None:
             return
         drive.folder_path = ["Recommender", "taste"]
-        print(f"Google Drive copy: {drive.put_tsv('catalog.tsv', text)}")
+        print(f"Google Drive copy: {drive.put_tsv(filename, text)}")
     except gdrive.DriveError as error:
         logging.getLogger(__name__).warning("Google Drive copy failed: %s", error)

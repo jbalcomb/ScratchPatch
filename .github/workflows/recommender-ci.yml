@@ -23,5 +23,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg tesseract-ocr
-      - run: pip install pytest Pillow
+      - run: pip install pytest Pillow numpy
       - run: pytest -q

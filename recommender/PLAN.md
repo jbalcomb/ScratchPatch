@@ -17,7 +17,7 @@ The approved plan (2026-12-12):
 
 ## Step 3 plan (approved 2026-12-12)
 
-1. **Catalog** (`taste build`, done; `taste features` for step 2 written 2026-12-12): every song in the lists once, with its lists, Spotify URI and ISRC,
+1. **Catalog** (`taste build`, done; `taste features` for step 2, `taste pool` + `taste train` for steps 3-4 as TSVs, written 2026-12-13): every song in the lists once, with its lists, Spotify URI and ISRC,
    Deezer and MusicBrainz links.
 2. **Characteristics.** Free databases first (AcousticBrainz dump, GetSongBPM, ReccoBeats, Deezer BPM),
    then Essentia models on each song's 30-second Deezer preview for the gaps and for every song's

@@ -436,3 +436,34 @@ the 3 strongest styles). `--limit 5` first is a quick check that the models load
 
 The image is separate (`Dockerfile.audio`, about 1.5 GB: Essentia with TensorFlow) and has the `tools`
 profile, so `docker compose up` doesn't start it.
+
+### What you like, per context (taste pool, taste train)
+
+```bash
+docker compose run --rm recommender python -m recommender taste pool
+docker compose run --rm recommender-audio python -m recommender taste features
+docker compose run --rm recommender-audio python -m recommender taste train
+```
+
+`pool` gathers songs you *haven't* chosen from the same neighbourhood: top tracks of the artists in your
+lists and of their related artists (Deezer, about 4,000 songs). `features` then analyses them too (an hour or
+two). `train` learns, for each context, what sets the chosen songs apart from the pool (and, for workout and
+lab, from your other lists):
+
+| Context | Chosen songs |
+|---|---|
+| workout | Poolside Disco; the ones also in Liked Songs count 3x |
+| lab | Getting Things Done to Move Up; liked ones 3x |
+| general | Liked Songs and KMT - Beast Mode |
+
+Two scorers on what the songs sound like: a logistic regression on moods, tempo bands, loudness, mode and the
+400 Discogs styles (its weights are the readable "what you like"), and embedding similarity to the chosen
+songs. The regularisation and the mix of the two are picked by 5-fold cross-validation, and the held-out AUC
+(0.5 = guessing, 1 = perfect) goes in `report.tsv`. Change the contexts with `~/recommender/taste/contexts.json`
+(same shape as `model.CONTEXTS`).
+
+Written to `~/recommender/taste/` and Drive `Recommender/taste`: `report.tsv`, `weights-<context>.tsv`
+(every feature's weight, with its average in your chosen songs and in the pool), and the first picks,
+30 each, at most 2 per artist, with Deezer and Spotify-search links and the top reasons: `workout-picks.tsv`,
+`lab-picks.tsv`, `discovery.tsv` (general taste, related artists only). Playlists in Spotify come once the
+Spotify sign-in is set up.

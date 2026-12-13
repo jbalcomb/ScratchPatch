@@ -77,6 +77,10 @@ SOURCE_RANK = {"api": 0, "tsv": 1, "screens": 2}
 
 def ensure(db):
     db.executescript(SCHEMA)
+    columns = {r[1] for r in db.execute("PRAGMA table_info(songs)")}
+    if "origin" not in columns:  # 'list': in one of James's lists; 'pool': a background/candidate song (pool.py)
+        db.execute("ALTER TABLE songs ADD COLUMN origin TEXT NOT NULL DEFAULT 'list'")
+        db.execute("ALTER TABLE songs ADD COLUMN deezer_artist INTEGER")
 
 
 def artists_of(subtitle):
@@ -117,7 +121,7 @@ def find_song(db, title, artist, track_uri=None, exclude=()):
             return row["id"]
     best, best_score = None, 0.0
     want = _clean_title(title)
-    for row in db.execute("SELECT id, title, artist, track_uri FROM songs"):
+    for row in db.execute("SELECT id, title, artist, track_uri FROM songs"):  # pool songs too: a list can add one
         if row["id"] in exclude or (track_uri and row["track_uri"] and row["track_uri"] != track_uri):
             continue
         if SequenceMatcher(None, want, _clean_title(row["title"])).real_quick_ratio() < 0.6:
@@ -142,8 +146,8 @@ def add_list(db, name, source, rows):
             song_id = db.execute("INSERT INTO songs (title, artist, track_uri) VALUES (?, ?, ?)",
                                  (title, artist, uri)).lastrowid
             new += 1
-        elif uri:
-            db.execute("UPDATE songs SET track_uri = COALESCE(track_uri, ?) WHERE id = ?", (uri, song_id))
+        else:
+            db.execute("UPDATE songs SET track_uri = COALESCE(track_uri, ?), origin = 'list' WHERE id = ?", (uri, song_id))
         placed.add(song_id)
         db.execute("INSERT OR IGNORE INTO song_lists (list_name, song_id, position, source) VALUES (?, ?, ?, ?)",
                    (name, song_id, position, source))
@@ -223,7 +227,7 @@ def resolve(db, client, spotify_store, *, again=False, say=print):
     """Find the Spotify track and ISRC of each song. -> (matched, unmatched)."""
     ensure(db)
     where = "1" if again else "(track_uri IS NULL OR isrc IS NULL)"
-    songs = db.execute(f"SELECT * FROM songs WHERE {where} ORDER BY id").fetchall()
+    songs = db.execute(f"SELECT * FROM songs WHERE origin = 'list' AND {where} ORDER BY id").fetchall()
     matched = unmatched = 0
     for n, song in enumerate(songs, 1):
         track = _known_track(db, client, song["track_uri"]) if song["track_uri"] and not again else None
@@ -301,7 +305,7 @@ MOODS = ["danceable", "happy", "sad", "aggressive", "relaxed", "party", "acousti
 AUDIO_COLUMNS = ["tempo", "key", "loudness_lufs"] + MOODS + ["top_genres"]
 
 
-def to_tsv(db, genre_labels=()):
+def to_tsv(db, genre_labels=(), origin="list"):
     """The catalog, one row per song. Once `taste features` has run, the audio columns are filled too
     (tempo measured from the preview, key, loudness, moods 0..1, the 3 strongest Discogs styles)."""
     from .audio import ensure as ensure_audio, top_genres
@@ -312,7 +316,8 @@ def to_tsv(db, genre_labels=()):
     for s in db.execute("""SELECT s.*, (SELECT GROUP_CONCAT(list_name, '; ') FROM
                                (SELECT list_name FROM song_lists l WHERE l.song_id = s.id ORDER BY list_name)) AS lists,
                                a.bpm AS a_bpm, a.musical_key, a.mode, a.loudness, a.moods, a.genres
-                           FROM songs s LEFT JOIN song_audio a ON a.song_id = s.id ORDER BY s.id"""):
+                           FROM songs s LEFT JOIN song_audio a ON a.song_id = s.id
+                           WHERE s.origin = ? ORDER BY s.id""", (origin,)):
         tags = ", ".join(json.loads(s["tags"])) if s["tags"] else ""
         moods = json.loads(s["moods"]) if s["moods"] else {}
         genres = ", ".join(f"{name} {score:g}" for name, score in top_genres(s["genres"], list(genre_labels))) \
@@ -334,12 +339,16 @@ def summary(db):
     """Counts for `taste status`: songs, how many are identified and linked, and list overlaps."""
     ensure(db)
     one = lambda sql: db.execute(sql).fetchone()[0]  # noqa: E731
-    lines = [f"{one('SELECT COUNT(*) FROM songs')} songs; "
-             f"{one('SELECT COUNT(*) FROM songs WHERE track_uri IS NOT NULL')} with a Spotify track, "
-             f"{one('SELECT COUNT(*) FROM songs WHERE isrc IS NOT NULL')} with an ISRC, "
-             f"{one('SELECT COUNT(*) FROM songs WHERE deezer_id IS NOT NULL')} on Deezer, "
-             f"{one('SELECT COUNT(*) FROM songs WHERE bpm IS NOT NULL')} with a BPM, "
-             f"{one('SELECT COUNT(*) FROM songs WHERE mb_recording IS NOT NULL')} on MusicBrainz"]
+    lists = "FROM songs WHERE origin = 'list'"
+    lines = [f"{one(f'SELECT COUNT(*) {lists}')} songs; "
+             f"{one(f'SELECT COUNT(*) {lists} AND track_uri IS NOT NULL')} with a Spotify track, "
+             f"{one(f'SELECT COUNT(*) {lists} AND isrc IS NOT NULL')} with an ISRC, "
+             f"{one(f'SELECT COUNT(*) {lists} AND deezer_id IS NOT NULL')} on Deezer, "
+             f"{one(f'SELECT COUNT(*) {lists} AND bpm IS NOT NULL')} with a BPM, "
+             f"{one(f'SELECT COUNT(*) {lists} AND mb_recording IS NOT NULL')} on MusicBrainz"]
+    pool = one("SELECT COUNT(*) FROM songs WHERE origin = 'pool'")
+    if pool:
+        lines.append(f"{pool} songs in the background pool")
     names = [r[0] for r in db.execute("SELECT list_name FROM song_lists GROUP BY list_name ORDER BY list_name")]
     for name in names:
         n = one(f"SELECT COUNT(*) FROM song_lists WHERE list_name = {_q(name)}")

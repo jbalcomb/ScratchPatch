@@ -42,10 +42,10 @@ def link(db, deezer, musicbrainz, *, again=False, say=print):
         if dz:
             on_deezer += 1
             _keep(db, song["id"], "deezer", dz)
-            db.execute("UPDATE songs SET deezer_id = ?, bpm = ?, gain = ?, deezer_rank = ?, "
+            db.execute("UPDATE songs SET deezer_id = ?, deezer_artist = ?, bpm = ?, gain = ?, deezer_rank = ?, "
                        "isrc = COALESCE(isrc, ?), release_date = COALESCE(release_date, ?) WHERE id = ?",
-                       (dz.get("id"), dz.get("bpm") or None, dz.get("gain"), dz.get("rank"), dz.get("isrc"),
-                        dz.get("release_date"), song["id"]))
+                       (dz.get("id"), (dz.get("artist") or {}).get("id"), dz.get("bpm") or None, dz.get("gain"),
+                        dz.get("rank"), dz.get("isrc"), dz.get("release_date"), song["id"]))
         if mb:
             on_mb += 1
             _keep(db, song["id"], "musicbrainz", mb)
