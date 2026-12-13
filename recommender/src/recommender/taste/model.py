@@ -25,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from ..spotify.store import utc
-from .catalog import MOODS
+from .catalog import MOODS, song_key
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +80,11 @@ class Data:
         if len(usable) < len(rows):
             log.warning("%d songs have broken audio features and are left out (taste features --again redoes them)",
                         len(rows) - len(usable))
-        rows = usable
+        # Every listed song, with or without features. A pool song that is another version of one (a remix of a
+        # liked song) would count as "not chosen" while sounding chosen, and would be a pointless pick: left out.
+        self.listed = {song_key(r["title"], r["artist"])
+                       for r in db.execute("SELECT title, artist FROM songs WHERE origin = 'list'")}
+        rows = [r for r in usable if r["origin"] != "pool" or song_key(r["title"], r["artist"]) not in self.listed]
         self.rows = rows
         self.ids = np.array([r["id"] for r in rows])
         self.origin = np.array([r["origin"] for r in rows])
@@ -89,12 +93,17 @@ class Data:
             ["loudness", "major key"]
         for r in rows:
             moods = json.loads(r["moods"] or "{}")
-            bpm = r["bpm"] or 0
+            bpm = r["bpm"] or -1  # unknown tempo: no band, rather than the slowest
             readable.append([moods.get(m, 0.0) for m in MOODS]
                             + [1.0 if lo <= bpm < hi else 0.0 for lo, hi in TEMPO_BANDS]
                             + [r["loudness"] or -12.0, 1.0 if r["mode"] == "major" else 0.0])
         genres = np.array([np.frombuffer(r["genres"], dtype=np.float32) for r in rows]) if rows else np.zeros((0, 0))
-        labels = list(genre_labels) or [f"style {i}" for i in range(genres.shape[1] if rows else 0)]
+        width = genres.shape[1] if rows else 0
+        labels = list(genre_labels)
+        if rows and len(labels) != width:
+            if labels:
+                log.warning("%d style names for %d style scores (model files changed?): using numbers", len(labels), width)
+            labels = [f"style {i}" for i in range(width)]
         self.names = names + [f"style: {style_name(l)}" for l in labels]
         self.X = np.hstack([np.array(readable, dtype=np.float64), genres.astype(np.float64)]) if rows else np.zeros((0, 0))
         emb = np.array([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows], dtype=np.float64) if rows else np.zeros((0, 0))
@@ -262,7 +271,7 @@ class Context:
         wr = csv.writer(out, delimiter="\t", lineterminator="\n")
         wr.writerow(["feature", "weight", "you", "average_chosen", "average_pool"])
         for j in np.argsort(-np.abs(self.b)):
-            wr.writerow([d.names[j], f"{self.b[j]:+.3f}", "likes more" if self.b[j] > 0 else "likes less",
+            wr.writerow([d.names[j], f"{self.b[j]:+.3f}", "likes more" if self.b[j] > 0 else "likes less" if self.b[j] < 0 else "no effect",
                          f"{np.average(d.X[chosen, j], weights=self.w[chosen]):.3f}" if chosen.any() else "",
                          f"{d.X[pool, j].mean():.3f}" if pool.any() else ""])
         return out.getvalue()
@@ -298,8 +307,14 @@ def train(db, genre_labels, contexts=CONTEXTS):
     return data, trained
 
 
-def recommend(data, context, n=30, per_artist=2, exclude=(), only_related=False):
-    """Top pool songs for a context. -> list of row indices."""
+def recommend(data, context, n=30, per_artist=2, exclude=(), only_related=False, skip_songs=None):
+    """Top pool songs for a context. -> list of row indices.
+
+    Only one version of a song is picked, and none of a song already in the lists. skip_songs (a set of
+    song_key values) is updated with what's picked, so later pick lists can avoid the same songs."""
+    if skip_songs is None:
+        skip_songs = set()
+    skip_songs |= getattr(data, "listed", set())
     order = np.argsort(-context.score)
     picked, artists = [], {}
     for i in order:
@@ -311,6 +326,10 @@ def recommend(data, context, n=30, per_artist=2, exclude=(), only_related=False)
         key = r["deezer_artist"] or r["artist"]
         if artists.get(key, 0) >= per_artist:
             continue
+        song = song_key(r["title"], r["artist"])
+        if song in skip_songs:
+            continue
+        skip_songs.add(song)
         artists[key] = artists.get(key, 0) + 1
         picked.append(i)
         if len(picked) >= n:

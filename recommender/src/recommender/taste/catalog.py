@@ -109,13 +109,30 @@ def _clean_title(title):
     return normal(re.sub(r"(\.\.\.|…)$", "", title or ""))
 
 
-def similarity(title_a, artist_a, title_b, artist_b):
-    """0..1, 0.7 title + 0.3 best artist pair. A title cut short matches on its start."""
+# A bracket or " - " part naming a version: "(Extended Dub Mix)", "- Radio Edit", "[Remastered 2011]", "(feat. X)".
+_VERSION_WORDS = (r"remix|mix|edit|extended|version|remaster(?:ed)?|live|dub|radio|original|mono|stereo|"
+                  r"acoustic|instrumental|demo|rework|re-edit|vip|club|single|feat\.?|ft\.?|with|mixed|cut")
+_VERSION = re.compile(r"\s*[(\[][^)\]]*\b(?:" + _VERSION_WORDS + r")\b[^)\]]*[)\]]"
+                      r"|\s+-\s+[^-]*\b(?:" + _VERSION_WORDS + r")\b.*$", re.IGNORECASE)
+
+
+def song_key(title, artist):
+    """One key for every version of one song by one artist (remix, edit, extended, live, remaster).
+    Only parts naming a version are dropped, so "Part 1" and "Part 2" or "(Interlude)" stay different."""
+    title = title or ""
+    artist = (artists_of(artist) or [artist or ""])[0]
+    base = _VERSION.sub("", title)
+    return normal(artist) or artist.strip().lower(), normal(base) or base.strip().lower()
+
+
+def similarity(title_a, artist_a, title_b, artist_b, prefix=True):
+    """0..1, 0.7 title + 0.3 best artist pair. A title cut short matches on its start (prefix=False: it
+    doesn't; for pool songs, which come whole from Deezer, so "Song" isn't "Song (Extended Mix)")."""
     ta, tb = _clean_title(title_a), _clean_title(title_b)
     if not ta or not tb:
         return 0.0
     short, long_ = sorted((ta, tb), key=len)
-    if len(short) >= 8 and long_.startswith(short):
+    if prefix and len(short) >= 8 and long_.startswith(short):
         title = 1.0
     else:
         title = SequenceMatcher(None, ta, tb, autojunk=False).ratio()
@@ -138,12 +155,12 @@ def find_song(db, title, artist, track_uri=None, exclude=()):
             return row["id"]
     best, best_score = None, 0.0
     want = _clean_title(title)
-    for row in db.execute("SELECT id, title, artist, track_uri FROM songs"):  # pool songs too: a list can add one
+    for row in db.execute("SELECT id, title, artist, track_uri, origin FROM songs"):  # pool songs too: a list can add one
         if row["id"] in exclude or (track_uri and row["track_uri"] and row["track_uri"] != track_uri):
             continue
         if SequenceMatcher(None, want, _clean_title(row["title"])).real_quick_ratio() < 0.6:
             continue
-        s = similarity(title, artist, row["title"], row["artist"])
+        s = similarity(title, artist, row["title"], row["artist"], prefix=row["origin"] != "pool")
         if s > best_score:
             best, best_score = row["id"], s
     return best if best_score >= SAME_SONG else None
@@ -164,7 +181,11 @@ def add_list(db, name, source, rows):
                                  (title, artist, uri)).lastrowid
             new += 1
         else:
-            db.execute("UPDATE songs SET track_uri = COALESCE(track_uri, ?), origin = 'list' WHERE id = ?", (uri, song_id))
+            # A pool song joining a list gets linked like a list song (pool.build set linked_at without linking).
+            db.execute("""UPDATE songs SET track_uri = COALESCE(track_uri, ?), origin = 'list',
+                          linked_at = CASE WHEN origin = 'pool' THEN NULL ELSE linked_at END,
+                          resolved_at = CASE WHEN origin = 'pool' THEN NULL ELSE resolved_at END
+                          WHERE id = ?""", (uri, song_id))
         placed.add(song_id)
         db.execute("INSERT OR IGNORE INTO song_lists (list_name, song_id, position, source) VALUES (?, ?, ?, ?)",
                    (name, song_id, position, source))

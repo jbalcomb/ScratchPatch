@@ -135,14 +135,15 @@ def _train(db, folder, labels):
     for name, c in trained.items():
         files[f"weights-{name}.tsv"] = c.weights_tsv()
         s = c.summary()
-        likes = [f"{n}" for n, _ in sorted(zip(data.names, c.b), key=lambda t: -t[1])[:5]]
+        likes = [f"{n}" for n, b in sorted(zip(data.names, c.b), key=lambda t: -t[1])[:5] if b > 0]
         print(f"{name}: {s['chosen']} chosen vs {s['not_chosen']}; held-out AUC {c.cv[f'blend {c.blend:g}']:.2f} "
-              f"(0.5 = guessing; regression share {c.blend:g}). Likes: {', '.join(likes)}")
-    taken = set()
+              f"(0.5 = guessing; regression share {c.blend:g}). Likes: {', '.join(likes) or 'nothing stands out'}")
+    taken, songs = set(), set()
     for filename, ctx, related in PICKS:
         if ctx not in trained:
             continue
-        picked = model.recommend(data, trained[ctx], exclude=taken, only_related=related)
+        picked = model.recommend(data, trained[ctx], exclude=taken, only_related=related,
+                                 skip_songs=songs)
         taken |= {data.rows[i]["id"] for i in picked}
         files[filename] = model.recs_tsv(data, trained[ctx], picked)
     for filename, text in files.items():

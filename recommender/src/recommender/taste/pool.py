@@ -19,9 +19,8 @@ import json
 import logging
 import random
 
-from ..screens.stitch import normal
 from ..spotify.store import utc
-from .catalog import ensure as ensure_catalog
+from .catalog import ensure as ensure_catalog, song_key
 from .web import WebError
 
 log = logging.getLogger(__name__)
@@ -74,7 +73,7 @@ def backfill_artists(db):
 
 
 def _key(title, artist):
-    return normal(title or "")[:40], normal((artist or "").split(",")[0])
+    return song_key(title, artist)
 
 
 def build(db, deezer, *, own=5, related=6, per_related=3, limit=4000, seed=1, say=print):

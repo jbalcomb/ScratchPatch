@@ -537,3 +537,48 @@ def test_held_out_auc_is_near_half_when_there_is_nothing_to_learn(tmp_path):
         _, _, cv = model.cross_validate(D, y, w, seed=trial)
         values.append(cv["regression (lambda 10)"])
     assert 0.44 < float(np.mean(values)) < 0.56  # pooled-fold AUC used to sit near 0.43 here
+
+
+def test_one_version_of_a_song_is_picked_and_none_of_a_listed_song():
+    import pytest
+    np = pytest.importorskip("numpy")
+    from recommender.taste import model
+
+    class D:
+        rows = [{"id": 1, "title": "Smooth Operator", "artist": "Caio Cenci", "deezer_artist": 7, "found_by": "related"},
+                {"id": 2, "title": "Smooth Operator (Extended Dub Mix)", "artist": "Caio Cenci", "deezer_artist": 7,
+                 "found_by": "related"},
+                {"id": 3, "title": "Don't Sweat - Radio Edit", "artist": "Dam Swindle", "deezer_artist": 8,
+                 "found_by": "artist"},
+                {"id": 4, "title": "Money", "artist": "Cody Currie", "deezer_artist": 9, "found_by": "related"},
+                {"id": 5, "title": "Don't Sweat", "artist": "Dam Swindle, Someone", "deezer_artist": None,
+                 "found_by": None}]
+        origin = np.array(["pool", "pool", "pool", "pool", "list"])
+        listed = {model.song_key("Don't Sweat", "Dam Swindle, Someone")}
+
+    class C:
+        score = np.array([5.0, 4.0, 3.0, 2.0, 9.0])
+
+    assert model.song_key("Journey - Pt. 1", "X") != model.song_key("Journey - Pt. 2", "X")
+    assert model.song_key("Song (Interlude)", "X") != model.song_key("Song", "X")
+
+    songs = set()
+    picked = model.recommend(D, C, n=10, skip_songs=songs)
+    assert [D.rows[i]["id"] for i in picked] == [1, 4]
+    assert model.recommend(D, C, n=10, skip_songs=songs) == []  # a later list skips what earlier lists took
+    assert [D.rows[i]["id"] for i in model.recommend(D, C, n=10)] == [1, 4]
+
+
+def test_a_list_song_joins_the_same_pool_song_not_its_remix_and_gets_linked(tmp_path):
+    db = store(tmp_path).db
+    db.execute("INSERT INTO songs (title, artist, origin, linked_at) VALUES "
+               "('Smooth Operator (Extended Dub Mix)', 'Caio Cenci', 'pool', '2026-12-13')")
+    plain = db.execute("INSERT INTO songs (title, artist, origin, linked_at, resolved_at) VALUES "
+                       "('Money', 'Cody Currie', 'pool', '2026-12-13', '2026-12-13')").lastrowid
+    catalog.add_list(db, "Liked Songs", "tsv", [{"title": "Smooth Operator", "artist": "Caio Cenci"},
+                                                 {"title": "Money", "artist": "Cody Currie"}])
+    rows = {r["title"]: r for r in db.execute("SELECT * FROM songs")}
+    assert rows["Smooth Operator"]["origin"] == "list"                       # its own row, not the remix
+    assert rows["Smooth Operator (Extended Dub Mix)"]["origin"] == "pool"
+    assert rows["Money"]["id"] == plain and rows["Money"]["origin"] == "list"
+    assert rows["Money"]["linked_at"] is None and rows["Money"]["resolved_at"] is None  # will be linked now
