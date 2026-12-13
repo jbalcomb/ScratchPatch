@@ -753,6 +753,10 @@ def reading(**changes):
     return r
 
 
+def plain(found):
+    return [{k: e[k] for k in ("category", "detail")} for e in found]
+
+
 def cats(found):
     return [e["category"] for e in found]
 
@@ -765,7 +769,7 @@ def test_a_right_reading_has_no_errors():
 def test_a_summary_line_read_as_an_item():
     import errors
     savings = reading(items=reading()["items"] + [{"name": "SAVINGS TOTAL", "price": -2.00}])
-    assert errors.classify(savings, TRUTH, "mdy") == [{"category": "summary_line", "detail": "'SAVINGS TOTAL' -2.00"}]
+    assert plain(errors.classify(savings, TRUTH, "mdy")) == [{"category": "summary_line", "detail": "'SAVINGS TOTAL' -2.00"}]
     subtotal = reading(items=reading()["items"] + [{"name": "SUBTTL", "price": 5.77}])  # its amount says so
     assert cats(errors.classify(subtotal, TRUTH, "mdy")) == ["summary_line"]
     unnamed = reading(items=reading()["items"] + [{"name": "MPERKS", "price": -2.00}])  # the discounts' total
@@ -783,11 +787,11 @@ def test_line_errors_by_category():
     extra = reading(items=items + [{"name": "GUM", "price": 1.00}], total=7.19)  # its own sum balances with it
     assert cats(errors.classify(extra, TRUTH, "mdy")) == ["extra_line", "misread_total"]
     extra = reading(items=items + [{"name": "GUM", "price": 1.00}])
-    assert errors.classify(extra, TRUTH, "mdy") == [{"category": "extra_line", "detail": "'GUM' 1.00"}]
+    assert plain(errors.classify(extra, TRUTH, "mdy")) == [{"category": "extra_line", "detail": "'GUM' 1.00"}]
     missed = reading(items=items[:3])
     assert cats(errors.classify(missed, TRUTH, "mdy")) == ["missed_line"]
     price = reading(items=[{"name": "BANANAS", "price": 1.92}] + items[1:])
-    assert errors.classify(price, TRUTH, "mdy") == [{"category": "misread_price", "detail": "BANANAS: read 1.92, is 1.29"}]
+    assert plain(errors.classify(price, TRUTH, "mdy")) == [{"category": "misread_price", "detail": "BANANAS: read 1.92, is 1.29"}]
     text = reading(items=[{"name": "BANAMAS", "price": 1.29}] + items[1:])
     assert cats(errors.classify(text, TRUTH, "mdy")) == ["misread_text"]
 
@@ -1144,3 +1148,97 @@ def test_search_the_catalog_by_barcode_number(api, model):
     assert [p["id"] for p in api("GET", "/api/products?q=0049000006346")[1]["products"]] == [cola]  # EAN-13 form
     assert [p["id"] for p in api("GET", "/api/products?q=coke%20cola")[1]["products"]] == [cola]
     assert api("GET", "/api/products?q=036000291452")[1]["products"] == []
+
+
+# ------------------------------------------------------------ lines a store prints that aren't items
+
+MEIJER = dict(RECEIPT, store="Meijer", date_printed="10/25/26", total=7.19,
+              items=RECEIPT["items"] + [{"name": "SPECIALS", "price": 2.00}, {"name": "MEIJER SAVINGS", "price": -2.00}])
+
+
+def approve_without(api, rid, *names, **extra):
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]}
+             for i in api("GET", f"/api/receipts/{rid}")[1]["items"] if i["raw_text"] not in names]
+    return api("POST", f"/api/receipts/{rid}", {"items": items, "approve": True, **extra})[1]
+
+
+def test_lines_taken_out_in_review_are_taken_out_next_time(api, model):
+    svc = api.svc
+    model.receipt = MEIJER
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    approve_without(api, 1, "SPECIALS", "MEIJER SAVINGS", merchant="Meijer")
+    assert svc.nonitems("meijer") == {"specials", "meijer savings"}
+
+    model.receipt = dict(MEIJER, store="MEIJER #262")  # another spelling of the same store
+    svc.store.x("INSERT OR IGNORE INTO stores (norm_name, name) VALUES ('meijer262', 'Meijer')")
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    r = api("GET", "/api/receipts/2")[1]
+    assert [i["raw_text"] for i in r["items"]] == ["BANANAS", "MILK 2% GAL", "BREAD WHT", "BONUS SAVINGS"]
+    assert r["auto_removed"] == [{"name": "SPECIALS", "price": 200}, {"name": "MEIJER SAVINGS", "price": -200}]
+    assert next(c for c in r["checks"] if c["name"] == "sum")["ok"]
+    stored = json.loads(svc.store.one("SELECT parsed_json FROM engine_runs WHERE receipt_id = 2")["parsed_json"])
+    assert len(stored["items"]) == 6  # the model's reading is kept as it came
+    api("POST", "/api/receipts/2", {"approve": True})
+    cats_ = [e["category"] for e in svc.store.q("SELECT category FROM reading_errors WHERE receipt_id = 2")]
+    assert sorted(cats_) == ["store_nonitem", "store_nonitem"]  # still counted as the model's mistakes
+
+
+def test_put_back_a_line_taken_out(api, model):
+    svc = api.svc
+    model.receipt = MEIJER
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    approve_without(api, 1, "SPECIALS", "MEIJER SAVINGS", merchant="Meijer")
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    r = api("POST", "/api/receipts/2/put-back", {"name": "SPECIALS"})[1]
+    assert r["items"][-1]["raw_text"] == "SPECIALS" and r["items"][-1]["line_total"] == 200
+    assert r["auto_removed"] == [{"name": "MEIJER SAVINGS", "price": -200}]
+    assert svc.nonitems("meijer") == {"meijer savings"}  # the store no longer takes it out
+    assert api("POST", "/api/receipts/2/put-back", {"name": "GUM"})[0] == 400
+    svc.create_receipt([("c.png", png(3))])
+    svc.parse_pending()
+    assert "SPECIALS" in [i["raw_text"] for i in svc.receipt(3)["items"]]
+
+
+def test_a_text_approved_as_an_item_is_never_a_non_item(api, model):
+    svc = api.svc
+    model.receipt = dict(MEIJER, items=RECEIPT["items"] + [{"name": "GROCERY", "price": 10.99}], total=18.18)
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    api("POST", "/api/receipts/1", {"merchant": "Meijer", "approve": True})  # GROCERY approved as an item
+    model.receipt = dict(MEIJER, items=RECEIPT["items"] + [{"name": "GROCERY", "price": 1.49}], total=8.68)
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    approve_without(api, 2, "GROCERY")
+    assert "grocery" not in svc.nonitems("meijer")
+    # and approving an item with a text the store's list has undoes that rule
+    svc.store.x("INSERT INTO store_nonitems (store, line, raw_text, created_at) VALUES ('meijer', 'bananas', 'BANANAS', 'x')")
+    model.receipt = MEIJER
+    svc.create_receipt([("c.png", png(3))])
+    svc.parse_pending()
+    r = svc.receipt(3)
+    assert {"name": "BANANAS", "price": 129} in r["auto_removed"]
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]} for i in r["items"]]
+    api("POST", "/api/receipts/3", {"items": items + [{"raw_text": "BANANAS", "quantity": 1, "line_total": 129}],
+                                    "approve": True})  # typed back by hand and approved: an item after all
+    assert "bananas" not in svc.nonitems("meijer")
+
+
+def test_non_items_are_learned_from_receipts_approved_before(api, model):
+    svc = api.svc
+    model.receipt = MEIJER
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    approve_without(api, 1, "SPECIALS", "MEIJER SAVINGS", merchant="Meijer")
+    svc.store.x("DELETE FROM store_nonitems")  # as if approved before non-items were kept
+    assert svc.work_once()["store non-items"] == 2
+    assert svc.nonitems("meijer") == {"specials", "meijer savings"}
+    assert svc.work_once()["store non-items"] == 0
+
+
+def test_the_review_page_lists_lines_taken_out(api):
+    page = api("GET", "/review/1")[1].decode()
+    assert "function removedNote()" in page and "/put-back" in page

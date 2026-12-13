@@ -238,7 +238,7 @@ async function load() {
     + (r.status === 'pending' ? '<p class="msg">Reading… this page updates when it is done.</p>' : '')
     + (r.error ? `<p class="msg bad">${esc(r.error)}</p>` : '')
     + (r.bucket === 'retake' ? '<p class="msg bad">The total or date couldn\\'t be read: add a new photo below, or type them in.</p>' : '')
-    + twiceAlert()
+    + twiceAlert() + removedNote()
     + FIELDS.map(([f, l]) => `<div class="${sus.has(f) ? 'suspect' : ''}"><label for="f_${f}">${l}${dis[f] ? ' · engines read: '
       + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + ((f === 'total' || f === 'tax') ? money(v) : v)).join(', ')) : ''}</label>
       <input id="f_${f}" value="${esc(val(f, r[f]))}" ${f === 'total' || f === 'tax' ? 'inputmode="decimal"' : ''}>${f === 'purchase_date' ? dateChoices() : ''}</div>`).join('')
@@ -274,6 +274,12 @@ async function load() {
     b.textContent = 'Removed: approve to keep it that way';
     usedFixes = [{name: b.dataset.name, price: Number(b.dataset.price)}];  // logged as found by the suggestion
   });
+  document.querySelectorAll('.putback').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/api/receipts/${id}/put-back`, {json: {name: b.dataset.name}}); await load();
+      say(`Put back “${b.dataset.name}”; it won't be taken out at this store again.`); }
+    catch (e) { b.disabled = false; say(e.message, true); }
+  });
   document.querySelectorAll('.sumadd').forEach(b => b.onclick = () => {
     $('#items').insertAdjacentHTML('beforeend', rowHtml({raw_text: b.dataset.name, quantity: null, line_total: Number(b.dataset.price)}));
     bind(); sum();
@@ -285,6 +291,15 @@ async function load() {
   bind(); sum();
 }
 let usedFixes = [];
+function removedNote() {
+  // lines this store prints that aren't items, taken out before the checks (learned when you removed them before)
+  const gone = r.auto_removed || [];
+  if (!gone.length) return '';
+  return `<div class="msg" id="removed"><b>Taken out as not items at ${esc(r.merchant || 'this store')}:</b> `
+    + gone.map(x => `<span style="white-space:nowrap">“${esc(x.name)}” ${money(x.price)} <button class="putback" data-name="${esc(x.name)}"
+      title="It is an item after all: put it back, and stop taking it out at this store">Put back</button></span>`).join(' ')
+    + '</div>';
+}
 function twiceAlert() {
   // the total is short by exactly the price of a line read: most often the same item bought twice, read once
   const c = (r.checks || []).find(c => c.fix && c.fix.add);
