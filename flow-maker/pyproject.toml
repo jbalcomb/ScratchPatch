@@ -1,0 +1,14 @@
+[project]
+name = "flow-maker"
+version = "0.1.0"
+description = "Pipelines across the tailnet's machines: Chromers flows, Home Runner jobs and services, with the files passed along."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

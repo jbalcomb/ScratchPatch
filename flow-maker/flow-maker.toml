@@ -1,0 +1,30 @@
+# Flow Maker: where to look, and the pipelines it runs.
+# Addresses only; tokens live in files outside the repo (token_file).
+
+# --- Hosts: machines whose flows and jobs `flow_maker list` asks about ---------------------------
+
+[hosts.chromers]
+kind = "chromers"
+title = "Chromers Odyssey (lahuacadeltwee): browser flows"
+url = "http://lahuacadeltwee.tailc54221.ts.net:7700"
+token_file = "~/.config/flow-maker/chromers-token"
+
+[hosts.home-runner]
+kind = "home-runner"
+title = "Home Runner (imustai): fixed jobs"
+url = "https://imustai.tailc54221.ts.net:8765"
+token_file = "~/.config/home-runner/key"
+
+[hosts.budget]
+kind = "budget"
+title = "Budget service (imustai): bank exports in, transactions feed out"
+url = "https://budget.tailc54221.ts.net"
+
+# --- Pipelines ----------------------------------------------------------------------------------
+
+[pipelines.bofa-to-budget]
+title = "Bank of America exports into the budget service"
+delivers = "the 3 accounts' new transactions stored in the budget service"
+flow = "bofa-transactions"
+# The flow's account names (its --only choices) -> the budget service's accounts
+accounts = { "BofA CH Daily" = "checking", "BofA CH Bills" = "bills", "BofA SV2" = "savings" }
