@@ -18,6 +18,8 @@ Transfer = Transfer
 VERIZON = Phone Payment
 EXETERFINA = Car Payment
 PROG DIRECT INS = Car Insurance
+# The yearly fee reads like the monthly one: told apart by its amount
+PLANET FITNESS $52.31 = Planet Fitness Annual Fee
 PLANET FITNESS = Planet Fitness
 GOOGLE *GOOGLE = Google Gemini
 # Same plan, billed under a new name from October 2026

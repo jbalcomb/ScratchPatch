@@ -75,7 +75,8 @@ the previous store in `backups/` first. To force a file in from the command line
 
 `rules.txt` lines look like `SUNOCO = Motor Fuel`: if the pattern appears anywhere in the description (any case),
 the transaction gets that category. The first matching line wins, so put specific patterns above general ones.
-`[bills] PATTERN = Category` only applies to that account. Categories for budget lines are named exactly like the
+`[bills] PATTERN = Category` only applies to that account, and `PATTERN $52.31 = Category` only to that amount (a
+yearly fee whose bank text is the same as the monthly one's). Categories for budget lines are named exactly like the
 Expense column of the budget sheet's SnapShot tab: that's how the TaskDeck budget jobs match them
 ([taskdeck/docs/jobs/budget.md](../taskdeck/docs/jobs/budget.md)). After editing:
 

@@ -415,6 +415,7 @@ def load_rules(path):
     """Lines of `PATTERN = Category`. Case-insensitive substring match; first match wins.
 
     `[bills] PATTERN = Category` only applies to that account (the same fee text appears in all three).
+    `PATTERN $52.31 = Category` only applies to that amount, in or out (a yearly fee billed like the monthly one).
     Lines starting with # are comments (patterns may contain #, as in 'GIANT EAGLE #4').
     """
     rules = []
@@ -426,27 +427,31 @@ def load_rules(path):
         if "=" not in line:
             raise ValueError(f"{path}:{n}: expected 'PATTERN = Category', got {line!r}")
         pattern, category = (s.strip() for s in line.split("=", 1))
-        account = None
+        account = amount = None
         m = re.fullmatch(r"\[(\w+)\]\s*(.+)", pattern)
         if m:
             account, pattern = m.groups()
-        rules.append((pattern.upper(), category, account))
+        m = re.fullmatch(r"(.+?)\s+\$([\d,]+(?:\.\d\d)?)", pattern)
+        if m:
+            pattern, amount = m[1], round(float(m[2].replace(",", "")) * 100)
+        rules.append((pattern.upper(), category, account, amount))
     return rules
 
 
-def match(rules, description, account=None):
+def match(rules, description, account=None, amount=None):
     d = description.upper()
-    for pattern, category, only in rules:
-        if pattern in d and (only is None or only == account):
+    for pattern, category, only, cents_only in rules:
+        if pattern in d and (only is None or only == account) and (
+                cents_only is None or (amount is not None and abs(amount) == cents_only)):
             return category
     return None
 
 
 def categorize(db, rules):
     """Re-apply the rules to every row, so edits to rules.txt take effect. Returns the uncategorized count."""
-    rows = db.execute("SELECT id, description, account FROM transactions").fetchall()
+    rows = db.execute("SELECT id, description, account, amount FROM transactions").fetchall()
     db.executemany("UPDATE transactions SET category = ? WHERE id = ?",
-                   [(match(rules, d, a), i) for i, d, a in rows])
+                   [(match(rules, d, a, n), i) for i, d, a, n in rows])
     db.commit()
     return db.execute("SELECT COUNT(*) FROM transactions WHERE category IS NULL").fetchone()[0]
 
@@ -524,7 +529,7 @@ def suggest(db, rules, suggestions_path, llm_url=None, llm_key=None, llm_model=N
     for desc, amount in rows:
         groups.setdefault(merchant(desc).upper(), []).append(f"{desc}  {amount / 100:.2f}")
     already = load_suggested(suggestions_path)
-    categories = {c for _, c, _ in rules}
+    categories = {r[1] for r in rules}
     lines = []
     for name, examples in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         if name in already:

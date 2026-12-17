@@ -324,6 +324,16 @@ def test_account_rules_apply_to_their_account_only(tmp_path):
     assert budget.match(rules, "EXETERFINA DES:LOAN PMNT ID:1", "bills") == "Car Payment"  # colons are fine
 
 
+def test_a_rule_can_be_limited_to_one_amount(tmp_path):
+    rules_file = tmp_path / "r.txt"
+    rules_file.write_text("PLANET FITNESS $52.31 = Planet Fitness Annual Fee\nPLANET FITNESS = Planet Fitness\n")
+    rules = budget.load_rules(rules_file)
+    d = "PLANET FITNESS A DES:IClub Fees ID:PR2633400370454"
+    assert budget.match(rules, d, "bills", -5231) == "Planet Fitness Annual Fee"
+    assert budget.match(rules, d, "bills", -1601) == "Planet Fitness"
+    assert budget.match(rules, d, "bills") == "Planet Fitness"  # no amount given: the amount rule can't apply
+
+
 # ---------- batch upload (TaskDeck): which account, all or nothing ----------
 
 EMPTY = b"Your account had no transactions during this period.\r\n"
