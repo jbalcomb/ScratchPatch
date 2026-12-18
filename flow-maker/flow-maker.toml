@@ -28,3 +28,10 @@ delivers = "the 3 accounts' new transactions stored in the budget service"
 flow = "bofa-transactions"
 # The flow's account names (its --only choices) -> the budget service's accounts
 accounts = { "BofA CH Daily" = "checking", "BofA CH Bills" = "bills", "BofA SV2" = "savings" }
+# The budget sheet step: "preview" works it out and writes nothing; "write" also does Write to sheet; "skip".
+sheet = "preview"
+
+# --- The budget sheet (TaskDeck's Update budget job, run without the app) -----------------------
+# Its defaults (sheet ID, tab names) are TaskDeck's; set sheet_id or any *_tab here to change them.
+[sheet]
+key_file = "~/.config/flow-maker/google-service-account.json"

@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,7 +24,7 @@ class Fake:
 
     def __init__(self):
         self.flow_status = "done"
-        self.budget_ok = True
+        self.refuse = set()  # accounts the budget service refuses
         self.uploads = []
         self.polls = 0
         self.stopped = False
@@ -59,10 +60,13 @@ class Fake:
                 if self.path == "/api/upload":
                     fake.uploads.append(body)
                     results = [{"name": f["name"], "account": f["account"],
-                                "status": ("ok" if body.get("dry_run") else "stored") if fake.budget_ok else "error",
-                                "message": "stored as #1" if fake.budget_ok else "doesn't carry on from the balance",
+                                "status": "error" if f["account"] in fake.refuse else
+                                          ("ok" if body.get("dry_run") else "stored"),
+                                "message": "doesn't carry on from the balance" if f["account"] in fake.refuse
+                                           else "stored as #1",
                                 "rows": 3, "new": 2} for f in body["files"]]
-                    return self.send(200 if fake.budget_ok else 409, {"ok": fake.budget_ok, "results": results})
+                    ok = all(r["status"] != "error" for r in results)
+                    return self.send(200 if ok else 409, {"ok": ok, "results": results})
                 if not self.authed():
                     return
                 cmd = self.path.rsplit("/", 1)[1]
@@ -103,7 +107,7 @@ class FlowMakerTest(unittest.TestCase):
                       "budget": {"kind": "budget", "url": self.fake.url},
                       "home-runner": {"kind": "home-runner", "url": "http://127.0.0.1:9", "token_file": str(tok)}},
             "pipelines": {"bofa-to-budget": {"flow": "bofa-transactions", "accounts": ACCOUNTS,
-                                             "title": "BofA into budget"}},
+                                             "title": "BofA into budget", "sheet": "skip"}},
         }
 
     def tearDown(self):
@@ -118,11 +122,11 @@ class FlowMakerTest(unittest.TestCase):
         self.assertEqual(account_of("2026-12-17-BofA-SV2.csv", ACCOUNTS), "savings")
         self.assertIsNone(account_of("statement.csv", ACCOUNTS))
 
-    def test_runs_flow_fetches_and_uploads_one_batch(self):
+    def test_runs_flow_fetches_and_uploads_each_account(self):
         r = self.run_it()
         self.assertTrue(r["ok"], r)
-        self.assertEqual(len(self.fake.uploads), 1)
-        sent = {f["account"]: base64.b64decode(f["data"]) for f in self.fake.uploads[0]["files"]}
+        self.assertEqual(len(self.fake.uploads), 3)
+        sent = {f["account"]: base64.b64decode(f["data"]) for u in self.fake.uploads for f in u["files"]}
         self.assertEqual(sent, {"checking": b"daily", "bills": b"bills", "savings": b"save"})
         self.assertEqual(set(r["result"]["accounts"]), {"checking", "bills", "savings"})
         kept = sorted(p.name for p in (runs.HOME / "runs" / r["id"]).iterdir())
@@ -142,12 +146,43 @@ class FlowMakerTest(unittest.TestCase):
         self.assertIn("/screenshot", r["error"])
         self.assertEqual(self.fake.uploads, [])
 
-    def test_budget_refusal_is_reported(self):
-        self.fake.budget_ok = False
-        r = self.run_it()
+    def test_refused_account_diverts_but_others_are_stored(self):
+        self.fake.refuse = {"savings"}
+        called = []
+        with mock.patch.object(pipelines.sheet, "update_budget", lambda *a: called.append(a) or {}):
+            r = self.run_it(sheet_mode="write")
         self.assertFalse(r["ok"])
-        self.assertIn("stored nothing", r["error"])
-        self.assertIn("balance", r["error"])
+        self.assertEqual(r["status"], "needs-attention")
+        self.assertIn("savings refused", r["error"])
+        self.assertIn(f"flow_maker retry {r['id']}", r["error"])
+        self.assertEqual({a for a, x in r["result"]["accounts"].items() if x["ok"]}, {"checking", "bills"})
+        self.assertEqual(called, [])  # no sheet while it needs attention
+        self.assertEqual([x["id"] for x in runs.open_issues("bofa-to-budget")], [r["id"]])
+
+        # Still open: the next run that doesn't store savings isn't clean either
+        r2 = self.run_it(only=["Daily"])
+        self.assertEqual(r2["status"], "needs-attention")
+        self.assertIn(f"{r['id']} still needs attention (savings)", r2["error"])
+
+        # The gap is filled: retry sends only the refused file, resolves the run, then does the sheet
+        self.fake.refuse = set()
+        n = len(self.fake.uploads)
+        with mock.patch.object(pipelines.sheet, "update_budget", lambda *a: called.append(a) or {"written": True}):
+            r3 = pipelines.run_pipeline(self.cfg, None, echo=lambda *_: None, retry_of=r["id"], sheet_mode="write")
+        self.assertTrue(r3["ok"], r3)
+        self.assertEqual([f["account"] for u in self.fake.uploads[n:] for f in u["files"]], ["savings"])
+        self.assertEqual(len(called), 1)
+        self.assertEqual(runs.open_issues("bofa-to-budget"), [])
+        old = next(x for x in runs.history() if x["id"] == r["id"])
+        self.assertEqual((old["status"], old["resolved_by"]), ("resolved", r3["id"]))
+
+    def test_later_run_storing_the_account_resolves_it(self):
+        self.fake.refuse = {"bills"}
+        r = self.run_it()
+        self.fake.refuse = set()
+        r2 = self.run_it()
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(next(x for x in runs.history() if x["id"] == r["id"])["status"], "resolved")
 
     def test_unknown_file_name_stops(self):
         cfg = dict(self.cfg, pipelines={"bofa-to-budget": {**self.cfg["pipelines"]["bofa-to-budget"],

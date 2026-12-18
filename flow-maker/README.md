@@ -9,7 +9,8 @@ flow_maker run bofa-to-budget
   ├─ Chromers (lahuacadeltwee): flow.start bofa-transactions ─ signs in with the browser's saved password
   │                              run.get … until done        ─ downloads one CSV per account
   ├─ fetch each CSV the run delivered (GET /api/runs/<id>/files/<name>)
-  └─ budget service (imustai): POST /api/upload, one batch: stored all together, or none
+  ├─ budget service (imustai): POST /api/upload, one account at a time
+  └─ budget sheet: TaskDeck's Update budget job, run here without the app (preview, or Write to sheet)
 ```
 
 ## Before building an automation: look first
@@ -29,6 +30,9 @@ python -m flow_maker run bofa-to-budget                 # the browser runs the f
 python -m flow_maker run bofa-to-budget --dry-run       # the budget service only checks the files
 python -m flow_maker run bofa-to-budget --only Daily    # one account
 python -m flow_maker run bofa-to-budget --from-run bofa-transactions-20261217-092126   # reuse a flow run's files
+python -m flow_maker run bofa-to-budget --sheet write   # and write the sheet (default: flow-maker.toml's `sheet`)
+python -m flow_maker retry RUN_ID                       # a refused account, again, once its gap is filled
+python -m flow_maker sheet                              # only the sheet step; --write to write it
 python -m flow_maker runs                               # history; show RUN_ID for one, as JSON
 ```
 
@@ -40,8 +44,19 @@ Each run is recorded in `~/flow-maker/runs/<pipeline>-<YYYYMMDD-HHMMSS>/` (`FLOW
 handled. Bank exports: the folder is private to you.
 
 It stops, saying why, when: the flow fails (with the address of its failure screenshot), a file's name
-matches none of the accounts in `flow-maker.toml`, two files are for one account, or the budget service
-refuses one (balance check). The budget service then stores nothing; Flow Maker never forces a file in.
+matches none of the accounts in `flow-maker.toml`, or two files are for one account.
+
+**A refused account** (the budget service's balance check: usually days missing between two downloads)
+doesn't hold back the others: they're stored. But the run ends **needs attention**, the sheet step is
+skipped, and the pipeline isn't clean until that account is stored: fill the gap (e.g. upload the
+earlier period), then `retry RUN_ID`, which sends the kept file again and carries on to the sheet. A
+later run that stores the account resolves it too (the balance check accepting it means nothing is
+missing). Until then every run of the pipeline ends needs attention, and `list` shows the open ones.
+Flow Maker never forces a file in.
+
+**The sheet step** is TaskDeck's own Update budget (and Write to sheet) from `taskdeck/src`, so the
+sheet comes out exactly as the phone's button makes it. `sheet = "preview"` in `flow-maker.toml` works
+it out and writes nothing (`budget-preview.txt` in the run's folder); `"write"` also writes the tabs.
 
 ## Setup on a machine
 

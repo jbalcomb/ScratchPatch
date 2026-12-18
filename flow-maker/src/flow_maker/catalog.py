@@ -7,7 +7,7 @@ editing anything here. A host that doesn't answer is listed with the reason.
 from __future__ import annotations
 
 from .hosts import HostError, client
-from .runs import history
+from .runs import history, open_issues
 
 
 def catalog(cfg: dict) -> list[dict]:
@@ -16,7 +16,8 @@ def catalog(cfg: dict) -> list[dict]:
         last = (history(name, 1) or [None])[0]
         out.append({"kind": "pipeline", "name": name, "host": "flow-maker", "title": spec.get("title", name),
                     "delivers": spec.get("delivers"), "uses": [spec["flow"]] if spec.get("flow") else [],
-                    "last_run": last and {"id": last["id"], "status": last["status"], "started": last["started"]}})
+                    "last_run": last and {"id": last["id"], "status": last["status"], "started": last["started"]},
+                    "needs_attention": [r["id"] for r in open_issues(name)] or None})
     for hname, host in cfg.get("hosts", {}).items():
         try:
             c = client(hname, host)
