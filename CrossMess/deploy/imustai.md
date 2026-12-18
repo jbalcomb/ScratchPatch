@@ -50,13 +50,12 @@ docker exec crossmess-gateway python -m crossmess remove-device NAME
 
 ## Update after a code change
 
-The folder is a copy of the CrossMess branch (not yet a git worktree, because the branch hadn't been
-pushed). Once it is pushed, replace the folder with a worktree:
-`git -C ~/develai/ScratchPatch worktree add ~/develai/ScratchPatch-CrossMess CrossMess`, keeping
-`~/crossmess` untouched. Then:
+The folder is a git worktree of `~/develai/ScratchPatch` on branch `crossmess-imustai` (switch it to `main` once
+that branch is merged). Keys and data live outside it, in `~/crossmess`, so the checkout can change freely:
 
 ```bash
-cd ~/develai/ScratchPatch-CrossMess/CrossMess && docker compose up -d --build
+cd ~/develai/ScratchPatch-CrossMess && git pull --ff-only
+cd CrossMess && docker compose up -d --build
 ```
 
 Senders and devices notice nothing but a few seconds of 502s or reconnects.
