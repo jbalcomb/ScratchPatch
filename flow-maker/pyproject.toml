@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Pipelines across the tailnet's machines: Chromers flows, Home Runner jobs and services, with the files passed along."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "rsa>=4.9",  # TaskDeck's Google sign-in (taskdeck/src/taskdeck/shared/google.py), for the sheet step.
+                 # TaskDeck lists it too, but Flow Maker runs TaskDeck's code from source, so nothing installs it.
+]
 
 [dependency-groups]
 dev = ["pytest>=8"]

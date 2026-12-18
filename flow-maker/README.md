@@ -2,7 +2,7 @@
 
 Strings jobs on different machines into one **pipeline** that runs without you, keeps the files each step
 handed over, and answers "what automation is there already?" for people and agents alike.
-Python 3.11+, standard library only. Plan and next steps: [PLAN.md](PLAN.md).
+Python 3.11+. Plan and next steps: [PLAN.md](PLAN.md).
 
 ```
 flow_maker run bofa-to-budget
@@ -49,8 +49,11 @@ refuses one (balance check). The budget service then stores nothing; Flow Maker 
 |---|---|
 | Chromers token (its own client, `scripts/token.sh new flow-maker` on lahuacadeltwee) | `~/.config/flow-maker/chromers-token`, mode 600 |
 | Home Runner key (when it's installed) | `~/.config/home-runner/key` |
+| Google service account key (the one TaskDeck uses), for the sheet step | `~/.config/flow-maker/google-service-account.json`, mode 600 |
+| `rsa`, for that key: TaskDeck's Google sign-in needs it, and Flow Maker runs TaskDeck's code from source, so its own requirements never get installed | `sudo apt install python3-rsa` (system Python), or `pip install rsa` in a venv |
 
-Done on Velociraptor and imustai (2026-12-17). Revoke with `scripts/token.sh revoke flow-maker` on
+Chromers token: done on Velociraptor and imustai (2026-12-17). Google key and `rsa` (in
+`~/flow-maker/.venv`): done on imustai. To revoke the Chromers token: `scripts/token.sh revoke flow-maker` on
 lahuacadeltwee.
 
 ## Tests
