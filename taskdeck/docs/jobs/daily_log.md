@@ -93,8 +93,11 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   * Date already there with different values: the differences are listed and a **Replace row N** button
     overwrites that row. Nothing is replaced without that tap.
   * Date there more than once: the save is refused until the sheet is reconciled.
+  * A split day is matched by date and session. Its session 1 replaces a one-row day (after the tap), and a
+    one-row save of a day that's already split is refused.
+  * Active Hours (column P) is never written, so saving leaves whatever was typed there.
 * **Reconcile Daily Log sheet** (a second job, using the same settings) checks the tab and previews the fixes:
-  removes blank rows, keeps one row per date (identical copies: the first; differing copies: the most
+  removes blank rows, keeps one row per date (per session on a split day; identical copies: the first; differing copies: the most
   complete, listing what differs), rewrites dates typed as text in another form (e.g. 2026-10-18) as M/D/YYYY, and sorts by date. Rows without a readable
   date are kept at the end and pointed out.
 * **Empty cells**: "-" means the value is known to be missing, which is fine. An empty calculated column
@@ -160,4 +163,12 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   saves the rest.
 * **A day off:** just the date and `Off` (e.g. `12/3 Off`). That's decided without a model: the date, and
   `-` in every other column.
+* **A split day** (went offline, then back online later): log `Offline at` / `Offline mileage`, then
+  `Back online at` / `Back online mileage`, and carry on as usual. It's saved as one row per session, numbered
+  in the **Session** column (Q); a normal day leaves it empty. What happened during the break doesn't count:
+  session 1 ends at its offline time and range (Arrival Time `-`), and session 2 starts at its back-online
+  time and range (Departure Time `-`). Onclock Hours and Miles Driven cover each session's own span.
+  Instacart reports batches, orders and earnings for the whole day, so they go on the last session's row,
+  with `-` on the others. The Estimated tab never fills in the `-` at a break, and the Report counts a split
+  day as one day.
 * After a successful save the log is cleared, ready for the next one.

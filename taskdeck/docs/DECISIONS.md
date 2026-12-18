@@ -241,9 +241,17 @@ fallback looked broken. `gemini-flash-lite-latest`, tried next, answers in about
 
 **Revisit:** if Flash-Lite's parses turn out worse than Flash's on real logs.
 
-### Still open: more than one session in a day
-Some days have two shifts (split-day sessions). How to record them (one row per session, a session number)
-is not decided yet.
+### A split day is one row per session, and the break doesn't count
+*2026-12-18*
+
+**Decision:** a day with a break (offline, then back online later) is saved as one row per session,
+numbered in a Session column (Q). The break is left out: session 1 ends at its offline time and range, and
+session 2 starts at its back-online time and range; the times at the break are `-`. Batches, orders and
+earnings go on the last session's row, `-` on the others. The Report counts a split day as one day.
+
+**Why:** what happens during a break could be anything, anywhere, so its miles and time say nothing about
+the work. Instacart's report is for the whole day and doesn't split by session, and splitting the totals by
+hand isn't going to happen.
 
 ---
 

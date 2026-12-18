@@ -43,6 +43,8 @@ COLUMNS: tuple[Column, ...] = (
     Column(13, "Gas At Mileage", "gas_at", "Gas at mileage", optional=True, short="Gas at"),
     Column(14, "Post-Gas Mileage", "gas_after", "Post-gas mileage", optional=True, short="Gas after"),
     Column(15, "Miles Driven", "miles_driven", "Miles driven", short="Miles"),
+    # Column 16 (Active Hours) is typed in by hand: never written here, so saving a row leaves it as it is.
+    Column(17, "Session", "session", "Session", optional=True, short="Session"),
 )
 
 
@@ -140,7 +142,7 @@ def day_off_record(text: str, today: date | None = None) -> dict[str, Any] | Non
     rest = " ".join(re.sub(r"[^a-z' ]+", " ", rest).split())
     if rest not in DAY_OFF_WORDS:
         return None
-    return {c.field: ("-" if c.field != "date" else when) for c in COLUMNS}
+    return {**{c.field: "-" for c in COLUMNS}, "date": when, "session": None}
 
 
 def hours_between(start: str | None, end: str | None) -> float | None:
@@ -197,14 +199,18 @@ def sheet_gas_fills(at: Any, after: Any) -> list[dict] | None:
     return [{"at": a, "after": b} for a, b in zip(ats, afters)]
 
 
-def gas_fills(raw: Any) -> list[dict]:
+def gas_fills(raw: Any, session: int | None = None) -> list[dict]:
+    """The model's fill-ups; with ``session``, only those in that session (a fill-up without one is in the first)."""
     fills = []
     for f in raw or []:
         if not isinstance(f, dict):
             continue
         at, after = num(f.get("at")), num(f.get("after"))
-        if at is not None and after is not None:
-            fills.append({"at": at, "after": after})
+        if at is None or after is None:
+            continue
+        if session is not None and (num(f.get("session")) or 1) != session:
+            continue
+        fills.append({"at": at, "after": after})
     return fills
 
 
@@ -231,6 +237,61 @@ def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
         "gas_after": ", ".join(str(f["after"]) for f in fills) or None,
         "miles_driven": miles_driven(dep_m, arr_m, fills),
     }
+
+
+def breaks(raw: dict) -> list[dict]:
+    """The times the driver went offline and came back online later the same day, in order."""
+    out = []
+    for b in raw.get("breaks") or []:
+        if isinstance(b, dict):
+            out.append({"offline_time": norm_time(b.get("offline_time")), "offline_mileage": num(b.get("offline_mileage")),
+                        "online_time": norm_time(b.get("online_time")), "online_mileage": num(b.get("online_mileage"))})
+    return out
+
+
+def build_records(raw: dict, today: date | None = None) -> list[dict[str, Any]]:
+    """One record for a normal day; one per session for a split day (the log went offline and back online).
+
+    A split day's break is left out: a session that ends at a break has its offline time and range as its end
+    ("-" for arrival time), and one that starts after a break has its back-online time and range as its start
+    ("-" for departure time). Onclock hours and miles driven cover each session's own span. Instacart reports
+    batches, orders and earnings for the whole day, so they go on the last session's row, "-" on the others."""
+    gaps = breaks(raw)
+    if not gaps:
+        return [build_record(raw, today)]
+    day = build_record(raw, today)
+    n = len(gaps) + 1
+    out = []
+    for k in range(1, n + 1):
+        first, last = k == 1, k == n
+        before, after = (None if first else gaps[k - 2]), (None if last else gaps[k - 1])
+        on_t = day["online_time"] if first else before["online_time"]
+        off_t = day["offline_time"] if last else after["offline_time"]
+        start_m = day["departure_mileage"] if first else before["online_mileage"]
+        end_m = day["arrival_mileage"] if last else after["offline_mileage"]
+        dep_t = day["departure_time"] if first else "-"
+        arr_t = day["arrival_time"] if last else "-"
+        fills = gas_fills(raw.get("gas_fills"), k)
+        out.append({
+            "date": day["date"],
+            "departure_time": dep_t,
+            "departure_mileage": start_m,
+            "online_time": on_t,
+            "offline_time": off_t,
+            "arrival_time": arr_t,
+            "arrival_mileage": end_m,
+            "batches": day["batches"] if last else "-",
+            "orders": day["orders"] if last else "-",
+            "earnings": day["earnings"] if last else "-",
+            "online_hours": hours_between(on_t, off_t),
+            "onclock_hours": hours_between(day["departure_time"] if first else on_t,
+                                           day["arrival_time"] if last else off_t),
+            "gas_at": ", ".join(str(f["at"]) for f in fills) or None,
+            "gas_after": ", ".join(str(f["after"]) for f in fills) or None,
+            "miles_driven": miles_driven(start_m, end_m, fills),
+            "session": k,
+        })
+    return out
 
 
 def mileage_warnings(record: dict) -> list[str]:
@@ -284,9 +345,9 @@ def header_problems(actual: list[Any]) -> list[str]:
 
 
 def build_row(record: dict) -> list[Any]:
-    row: list[Any] = [""] * max(c.number for c in COLUMNS)
+    """The sheet row; None in a column that isn't in :data:`COLUMNS` (Active Hours), which writing leaves alone."""
+    row: list[Any] = [None] * max(c.number for c in COLUMNS)
     for c in COLUMNS:
         value = record.get(c.field)
-        if value is not None:
-            row[c.number - 1] = value
+        row[c.number - 1] = "" if value is None else value
     return row

@@ -13,20 +13,24 @@ Keys (use null when a value is missing):
   day: number
   departure_time: "HH:MM" 24-hour
   departure_mileage: number
-  online_time: "HH:MM" 24-hour
-  offline_time: "HH:MM" 24-hour
+  online_time: "HH:MM" 24-hour, the first "Online at"
+  offline_time: "HH:MM" 24-hour, the last "Offline at"
   arrival_time: "HH:MM" 24-hour
   arrival_mileage: number
   batches: integer
   orders: integer
   earnings: number, no currency symbol
-  gas_fills: list of {"at": number, "after": number}, one per fill-up
+  gas_fills: list of {"at": number, "after": number, "session": integer}, one per fill-up
+  breaks: list of {"offline_time": "HH:MM", "offline_mileage": number, "online_time": "HH:MM", "online_mileage": number},
+    one per time the driver went offline and later came back online; [] when they didn't
 Labels in the log:
   "Start time" = departure_time (leaving home). It is NOT online_time.
   "Online at" = online_time; "Offline at" = offline_time (the delivery app's on/off times).
   "Arrival time" = arrival_time (back home).
   "Starting mileage" = departure_mileage; "Ending mileage" = arrival_mileage.
   "N orders for $X" = orders N and earnings X.
+  A break: an "Offline at" (and "Offline mileage") followed later by "Back online at" (and "Back online
+  mileage"). A gas fill-up's session is 1 before the first break, 2 after it, and so on.
 Only fill a key from its own label; if that label is absent, use null.
 Notes: times like 2146 mean 21:46. Mileage values are fuel range shown on the dash, not odometer readings.
 For a fill-up, "at" is the range when gas was bought and "after" is the range after filling."""

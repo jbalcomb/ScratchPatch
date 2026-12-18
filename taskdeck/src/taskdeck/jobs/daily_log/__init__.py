@@ -10,7 +10,7 @@ from taskdeck.shared import steps
 
 from . import extract, reconcile, reconcile_job, sheets
 from .config import SETTINGS
-from .record import (COLUMNS, build_record, day_off_record, display_value, header_problems, mileage_warnings, missing_fields,
+from .record import (COLUMNS, build_records, day_off_record, display_value, header_problems, mileage_warnings, missing_fields,
                      split_logs)
 
 
@@ -42,11 +42,23 @@ def extract_values(ctx):
 
 @step(Stage.EXECUTE)
 def calculate(ctx):
-    ctx["records"] = [off or build_record(raw) for off, raw in zip(ctx["day_off"], ctx["raw"])]
+    records, by = [], []  # a split day gives one record per session
+    for off, raw, parsed_by in zip(ctx["day_off"], ctx["raw"], ctx["parsed_by"]):
+        day = [off] if off else build_records(raw)
+        records += day
+        by += [parsed_by] * len(day)
+    ctx["records"], ctx["parsed_by"] = records, by
 
 
 def _rows(record: dict) -> list[tuple[str, str]]:
-    return [(c.label, display_value(c.field, record.get(c.field))) for c in COLUMNS]
+    return [(c.label, display_value(c.field, record.get(c.field))) for c in COLUMNS
+            if c.field != "session" or record.get("session")]
+
+
+def _name(record: dict) -> str:
+    """``10/16/2026``, or ``12/13/2026 session 2`` on a split day."""
+    name = record.get("date") or "no date"
+    return f"{name} session {record['session']}" if record.get("session") else name
 
 
 @step(Stage.PRESENT)
@@ -65,11 +77,11 @@ def preview(ctx):
         return
     rows, warnings = [], []
     for i, (record, parsed_by) in enumerate(zip(records, by), 1):
-        rows.append((f"— Row {i}: {record.get('date') or 'no date'} —", f"parsed by {parsed_by}"))
+        rows.append((f"— Row {i}: {_name(record)} —", f"parsed by {parsed_by}"))
         rows += _rows(record)
         missing = missing_fields(record)
         if missing:
-            warnings.append(f"Row {i} ({record.get('date') or 'no date'}) not found: {', '.join(missing)}.")
+            warnings.append(f"Row {i} ({_name(record)}) not found: {', '.join(missing)}.")
         warnings += [f"Row {i}: {w}" for w in mileage_warnings(record)]
     ctx.result = Result(title=f"{len(records)} rows, saved in this order", rows=rows,
                         warning=" ".join(warnings) or None, payload=records)
@@ -157,7 +169,7 @@ class DailyLog(JobPlugin):
                                         i < len(records) - 1 else ""), [ask.payload, *records[i + 1:]]) from None
             except StepError as exc:
                 before = f"Saved so far: {'; '.join(done)}. " if done else ""
-                raise StepError(f"{before}{record.get('date')}: {exc}") from None
+                raise StepError(f"{before}{_name(record)}: {exc}") from None
         return "; ".join(done)
 
 

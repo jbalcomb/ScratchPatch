@@ -19,7 +19,7 @@ from taskdeck.shared.google import (
     GoogleError, ServiceAccountCredentials, ServiceAccountKey, SheetsClient, a1_range, key_problems,
 )
 
-from .reconcile import differences, find_date, last_filled_row, parse_date
+from .reconcile import differences, find_date, last_filled_row, parse_date, session_of
 from .record import build_row, column_letter, header_problems
 
 RECONCILE_TITLE = "Reconcile Daily Log sheet"
@@ -120,10 +120,12 @@ def read_checked(backend: SheetBackend) -> list[list[Any]]:
 
 
 def save_record(record: dict, backend: SheetBackend) -> str:
-    """Write the day's row below the last filled row, never a second row for the same date.
+    """Write the day's row below the last filled row, never a second row for the same date (or, on a split
+    day, the same date and session).
 
-    If the date is already there with the same values nothing is written; with different
-    values the user is asked before that row is replaced. Writes nothing if headers don't match.
+    If the row is already there with the same values nothing is written; with different
+    values the user is asked before that row is replaced. A split day's session 1 replaces a normal row for
+    that date. Writes nothing if headers don't match.
     """
     try:
         values = read_checked(backend)
@@ -131,25 +133,35 @@ def save_record(record: dict, backend: SheetBackend) -> str:
         if day is None:
             raise StepError("The row has no date, so it can't be checked against the sheet. Parse the log again.")
         row = build_row(record)
+        session = record.get("session") or None
         same = find_date(values, day)
+        if session:  # the same session, or a normal row for the day (saved before it was split)
+            same = [n for n in same if session_of(values[n - 1]) == session
+                    or (session == 1 and session_of(values[n - 1]) is None)]
+        elif any(session_of(values[n - 1]) for n in same):
+            raise StepError(f"{record['date']} is in the sheet as a split day (rows {', '.join(map(str, same))}). "
+                            "Delete those rows to save it as one row.")
+        name = record["date"] + (f" session {session}" if session else "")
         replace = record.get("_replace_row")
         if replace:
             if same != [replace]:
                 raise StepError(f"Row {replace} changed since you were asked. Tap Save to sheet again.")
             backend.write(replace, [row])
-            return f"Replaced row {replace} ({record['date']})"
+            return f"Replaced row {replace} ({name})"
         if len(same) > 1:
-            raise StepError(f"The sheet already has {len(same)} rows for {record['date']} (rows "
+            raise StepError(f"The sheet already has {len(same)} rows for {name} (rows "
                             f"{', '.join(map(str, same))}). Run “{RECONCILE_TITLE}” to clean them up, then save again.")
         if same:
             n = same[0]
-            diff = differences(values[n - 1][:len(row)], row)
+            old = values[n - 1][:len(row)]
+            # Active Hours (None) isn't written, so it isn't compared
+            diff = differences(old, [old[i] if v is None and i < len(old) else v for i, v in enumerate(row)])
             if not diff:
                 return f"Already in the sheet (row {n}); nothing changed"
-            raise NeedsConfirmation(f"Row {n} already has {record['date']}, with different values: "
+            raise NeedsConfirmation(f"Row {n} already has {name}, with different values: "
                                     + "; ".join(diff) + ".", f"Replace row {n}", {**record, "_replace_row": n})
         n = last_filled_row(values) + 1
         backend.write(n, [row])
-        return f"Saved row for {record['date']} (row {n})"
+        return f"Saved row for {name} (row {n})"
     except GoogleError as exc:
         raise StepError(str(exc)) from None

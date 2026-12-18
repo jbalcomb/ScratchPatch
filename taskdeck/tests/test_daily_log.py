@@ -4,11 +4,11 @@ from datetime import date
 
 import pytest
 
-from taskdeck.core import StepError
+from taskdeck.core import NeedsConfirmation, StepError
 from taskdeck.jobs import daily_log
 from taskdeck.jobs.daily_log import extract, sheets
 from taskdeck.jobs.daily_log.record import (
-    COLUMNS, build_record, build_row, header_problems, hours_between, mileage_warnings, miles_driven, missing_fields,
+    COLUMNS, build_record, build_records, build_row, header_problems, hours_between, mileage_warnings, miles_driven, missing_fields,
     norm_time, num,
     resolve_date,
 )
@@ -31,7 +31,10 @@ SAMPLE_RAW = {
     "offline_time": "2146", "arrival_time": "22:09", "arrival_mileage": 303, "batches": None, "orders": 13,
     "earnings": "$187.82", "gas_fills": [{"at": 32, "after": 540}],
 }
-HEADERS = [c.header or "" for c in COLUMNS]
+HEADERS = [""] * 17
+for _c in COLUMNS:
+    HEADERS[_c.number - 1] = _c.header or ""
+HEADERS[15] = "Active Hours"  # typed in by hand; not in COLUMNS
 
 
 # ---- normalization ------------------------------------------------------------
@@ -73,7 +76,7 @@ def test_worked_example_record_and_row():  # acceptance 1 (§8)
         "miles_driven": 257,
     }
     assert build_row(rec) == ["10/16/2026", "10:38", 52, "11:00", "21:46", "22:09", 303, "", 13, 187.82, 10.77,
-                              11.52, "32", "540", 257]
+                              11.52, "32", "540", 257, None, ""]
 
 
 def test_no_gas_stop():  # acceptance 2
@@ -117,6 +120,7 @@ def test_headers_missing_and_swapped():  # acceptance 6
         "M1 should be “Gas At Mileage” but is “”",
         "N1 should be “Post-Gas Mileage” but is “”",
         "O1 should be “Miles Driven” but is “”",
+        "Q1 should be “Session” but is “”",
     ]
     swapped = HEADERS.copy()
     swapped[1], swapped[2] = swapped[2], swapped[1]
@@ -140,8 +144,10 @@ class FakeBackend:
         self.writes.append((first_row, len(rows)))
         while len(self.values) < first_row - 1 + len(rows):
             self.values.append([])
-        for i, row in enumerate(rows):
-            self.values[first_row - 1 + i] = list(row)
+        for i, row in enumerate(rows):  # None leaves a cell as it is, as the Sheets API does
+            old = self.values[first_row - 1 + i]
+            self.values[first_row - 1 + i] = [old[j] if v is None and j < len(old) else ("" if v is None else v)
+                                              for j, v in enumerate(row)]
 
     def backup(self, title):
         self.backups.append(title)
@@ -208,6 +214,10 @@ def test_save_refuses_when_date_already_twice():
 
 from taskdeck.jobs.daily_log import reconcile, reconcile_job  # noqa: E402
 
+def pad(cells):
+    return list(cells) + [""] * (17 - len(cells))
+
+
 DAY15 = ["10/15/2026", "11:13", 191, "11:29", "21:01", "21:28", 53, 6, 10, 115.34, 9.53, 10.25, "-", "-", 138]
 MESSY = [HEADERS, DAY15] + [[]] * 39 + [["2026-10-18", "8:37", 303, "8:54"], DAY15[:12] + ["", "", 138], ROW]
 
@@ -221,7 +231,7 @@ def test_plan_for_the_messy_sheet():
         "Put the rows in date order.",
     ]
     assert [r[0] for r in plan.rows] == ["10/15/2026", "10/16/2026", "10/18/2026"]
-    assert plan.rows[0] == DAY15  # the hand-typed copy is kept
+    assert plan.rows[0] == pad(DAY15)  # the hand-typed copy is kept
     assert plan.span == 44
     assert plan.remarks == [
         "Row 42 (10/18) Missing: Offline, Arr time, Arr mi, Batches, +2 more",
@@ -238,7 +248,7 @@ def test_plan_keeps_the_more_complete_of_two_different_rows():
 
 def test_plan_tidy_sheet_has_no_changes():
     plan = reconcile.plan([HEADERS, DAY15, ROW])
-    assert not plan.changed and plan.rows == [DAY15, ROW]
+    assert not plan.changed and plan.rows == [pad(DAY15), ROW]
 
 
 def test_plan_keeps_rows_without_a_date_at_the_end():
@@ -256,7 +266,7 @@ def test_reconcile_job_previews_then_applies_with_backup(monkeypatch):
     ok, msg = reconcile_job.PLUGIN.try_commit(report.result.payload, SETTINGS)
     assert ok, msg
     assert len(backend.backups) == 1 and backend.backups[0] in msg
-    assert backend.rows() == [HEADERS, DAY15, ROW, ["10/18/2026", "8:37", 303, "8:54"] + [""] * 11]
+    assert backend.rows() == [HEADERS, pad(DAY15), pad(ROW[:15]), pad(["10/18/2026", "8:37", 303, "8:54"])]
     assert "Estimated" in backend.tabs and "Estimated tab updated" in msg
     again = reconcile_job.PLUGIN.run({}, settings=SETTINGS).result
     assert again.title == "The Database tab is tidy" and again.payload["rows"] is None  # only the Estimated tab
@@ -291,7 +301,7 @@ SETTINGS = {"llm_url": "http://ws:8080/v1/chat/completions", "service_account_js
 
 def test_parse_is_side_effect_free_and_previews(monkeypatch):
     monkeypatch.setattr(extract, "ask_model", lambda text, settings: (dict(SAMPLE_RAW), "Gemini"))
-    monkeypatch.setattr(daily_log, "build_record", lambda raw: build_record(raw, TODAY))
+    monkeypatch.setattr(daily_log, "build_records", lambda raw: build_records(raw, TODAY))
     monkeypatch.setattr(sheets, "make_backend", lambda s: pytest.fail("parse must not touch the sheet"))
     report = daily_log.PLUGIN.run({"log": SAMPLE_LOG}, settings=SETTINGS)
     assert report.ok, report.error
@@ -406,7 +416,8 @@ def test_service_account_backend_writes_exact_range():
     backend.client, backend.tab = FakeClient([HEADERS]), "Sheet1"
     assert backend.rows() == [HEADERS]
     backend.write(5, [ROW, ["x"]])
-    assert backend.client.writes == [("'Sheet1'!A5:O6", [ROW, ["x"] + [""] * 14])]
+    assert backend.client.writes == [("'Sheet1'!A5:Q6", [ROW, ["x"] + [""] * 16])]
+    assert ROW[15] is None  # sent as null: the API leaves Active Hours as it is
 
 
 def test_workstation_api_key_is_sent():
@@ -424,7 +435,7 @@ def test_plan_accepts_dates_without_leading_zeros():
 
 def row(**cells):
     """A sheet row from record fields, everything else empty."""
-    out = [""] * 15
+    out = [""] * 17
     for c in COLUMNS:
         if c.field in cells:
             out[c.number - 1] = cells[c.field]
@@ -498,7 +509,8 @@ def test_day_off_rule():
     for text in ("12/3 Off", "12/3/2026 OFF", "Dec 3 off", "Wednesday, December 3rd - off", "12-3 Off."):
         record = day_off_record(text, today)
         assert record and record["date"] == "12/03/2026", text
-        assert all(record[c.field] == "-" for c in COLUMNS if c.field != "date")
+        assert all(record[c.field] == "-" for c in COLUMNS if c.field not in ("date", "session"))
+        assert record["session"] is None
     for text in ("12/3 off\nOnline at 10:00", "12/3", "off", "12/3 offline at 9", "Friday October 16th\n13 orders",
                  "12/3 day off", "12/3 didn't work"):  # just "Off"
         assert day_off_record(text, today) is None, text
@@ -555,7 +567,7 @@ def test_day_off_row_saves_as_hyphens():
     backend = FakeBackend(HEADERS)
     assert sheets.save_record(day_off_record("12/3 off", date(2026, 12, 5)), backend).endswith("(row 2)")
     row = backend.values[1]
-    assert row[0] in ("12/3/2026", "12/03/2026") and set(row[1:len(HEADERS)]) == {"-"}
+    assert row[0] in ("12/3/2026", "12/03/2026") and set(row[1:15]) == {"-"} and row[16] == ""
     assert not reconcile.plan(backend.rows()).changed  # the sheet check is happy with it
 
 
@@ -661,8 +673,9 @@ def test_days_off_and_counts_are_never_estimated():
 
 
 def test_active_hours_is_copied_and_checked():
-    headers = HEADERS + ["Active Hours"]
-    day = worked_day("9/18/2026", "16:09", "16:19", "21:06", "", online_hours=4.78) + [4.78]
+    headers = HEADERS
+    day = worked_day("9/18/2026", "16:09", "16:19", "21:06", "", online_hours=4.78)
+    day[15] = 4.78
     assert estimate.build(headers, [day]).rows[1][15] == 4.78
     (remark,) = estimate.suspect_active_hours(headers, [day])
     assert "Row 2" in remark and "same as Online Hours" in remark
@@ -698,3 +711,105 @@ def test_negative_miles_are_not_calculated_and_warned_about():
 
 def test_old_tab_name_means_the_database_tab():
     assert sheets.tab_name({"sheet_tab": "Sheet1"}) == sheets.tab_name({}) == "Database"
+
+
+# ---- a split day: two sessions ----------------------------------------------------------------------------
+
+SPLIT_LOG = """Sunday December 13th
+Start time 0846
+Starting mileage $395 MI
+Online at 9:09
+Offline at 1614
+Offline mileage 312 mi
+Back online at 1852
+Back online mileage 266 MI
+Offline at 2223
+11 orders for $127.19
+Six batches for 8 hours and 24 minutes
+Arrival time 2252
+Ending mileage 183 mi"""
+SPLIT_RAW = {
+    "month": 12, "day": 13, "departure_time": "0846", "departure_mileage": 395, "online_time": "9:09",
+    "offline_time": "2223", "arrival_time": "2252", "arrival_mileage": 183, "batches": 6, "orders": 11,
+    "earnings": 127.19, "gas_fills": [],
+    "breaks": [{"offline_time": "1614", "offline_mileage": 312, "online_time": "1852", "online_mileage": 266}],
+}
+SPLIT_TODAY = date(2026, 12, 18)
+
+
+def test_a_split_day_is_one_row_per_session_without_the_break():
+    one, two = build_records(SPLIT_RAW, SPLIT_TODAY)
+    assert one == {
+        "date": "12/13/2026", "departure_time": "08:46", "departure_mileage": 395, "online_time": "09:09",
+        "offline_time": "16:14", "arrival_time": "-", "arrival_mileage": 312, "batches": "-", "orders": "-",
+        "earnings": "-", "online_hours": 7.08, "onclock_hours": 7.47, "gas_at": None, "gas_after": None,
+        "miles_driven": 83, "session": 1,
+    }
+    assert two == {
+        "date": "12/13/2026", "departure_time": "-", "departure_mileage": 266, "online_time": "18:52",
+        "offline_time": "22:23", "arrival_time": "22:52", "arrival_mileage": 183, "batches": 6, "orders": 11,
+        "earnings": 127.19, "online_hours": 3.52, "onclock_hours": 4.0, "gas_at": None, "gas_after": None,
+        "miles_driven": 83, "session": 2,
+    }
+    assert missing_fields(one) == missing_fields(two) == []
+    assert build_records({**SPLIT_RAW, "breaks": []}, SPLIT_TODAY)[0].get("session") is None
+
+
+def test_split_day_gas_stops_go_to_their_session():
+    raw = {**SPLIT_RAW, "gas_fills": [{"at": 300, "after": 590, "session": 2}]}
+    one, two = build_records({**raw, "breaks": [{**raw["breaks"][0], "online_mileage": 300}]}, SPLIT_TODAY)
+    assert one["gas_at"] is None and two["gas_at"] == "300" and two["miles_driven"] == 407
+
+
+def test_a_split_day_parses_and_saves_two_rows(monkeypatch):
+    monkeypatch.setattr(extract, "ask_model", lambda text, settings: (dict(SPLIT_RAW), "Gemini"))
+    monkeypatch.setattr(daily_log, "build_records", lambda raw: build_records(raw, SPLIT_TODAY))
+    report = daily_log.PLUGIN.run({"log": SPLIT_LOG}, settings=SETTINGS)
+    assert report.ok, report.error
+    assert report.result.title == "2 rows, saved in this order"
+    assert report.result.rows[0][0] == "— Row 1: 12/13/2026 session 1 —"
+    backend = FakeBackend(HEADERS, ROW)
+    backend.values[1][15] = "11:00"  # Active Hours typed in by hand
+    monkeypatch.setattr(sheets, "make_backend", lambda settings: backend)
+    message = daily_log.PLUGIN.commit(report.result.payload, {})
+    assert message == ("Saved row for 12/13/2026 session 1 (row 3); Saved row for 12/13/2026 session 2 (row 4)")
+    assert [r[16] for r in backend.values[2:]] == [1, 2] and backend.values[1][15] == "11:00"
+    # Saving it again changes nothing; the sheet check is happy with two rows for the day.
+    assert daily_log.PLUGIN.commit(report.result.payload, {}).count("nothing changed") == 2
+    assert not reconcile.plan(backend.rows()).changed
+
+
+def test_saving_a_row_leaves_active_hours_alone():
+    backend = FakeBackend(HEADERS, ROW)
+    backend.values[1][15] = "8:24"
+    assert sheets.save_record(build_record(SAMPLE_RAW, TODAY), backend).startswith("Already in the sheet")
+    with pytest.raises(NeedsConfirmation) as info:
+        sheets.save_record({**build_record(SAMPLE_RAW, TODAY), "orders": 14}, backend)
+    assert "Active" not in str(info.value)
+    sheets.save_record(info.value.payload, backend)
+    assert backend.values[1][15] == "8:24" and backend.values[1][8] == 14
+
+
+def test_session_one_replaces_a_one_row_day_and_a_one_row_save_refuses_a_split_day():
+    one, two = build_records(SPLIT_RAW, SPLIT_TODAY)
+    backend = FakeBackend(HEADERS, build_row({**two, "session": None}))
+    with pytest.raises(NeedsConfirmation, match="Row 2 already has 12/13/2026 session 1"):
+        sheets.save_record(one, backend)
+    backend = FakeBackend(HEADERS, build_row(one), build_row(two))
+    with pytest.raises(StepError, match="split day"):
+        sheets.save_record({**two, "session": None}, backend)
+
+
+def test_reconcile_keeps_one_row_per_session():
+    one, two = build_records(SPLIT_RAW, SPLIT_TODAY)
+    plan = reconcile.plan([HEADERS, build_row(two), build_row(one), build_row(two)])
+    assert plan.changes == ["Remove row 4: a duplicate of row 2 (12/13/2026 session 2).", "Put the rows in date order."]
+    assert [r[16] for r in plan.rows] == [1, 2]
+
+
+def test_a_split_days_break_is_not_estimated():
+    one, two = build_records(SPLIT_RAW, SPLIT_TODAY)
+    rows = [build_row(one), build_row(two)]
+    sheet = estimate.build(HEADERS, TYPICAL + rows)
+    est_one, est_two = sheet.rows[-2], sheet.rows[-1]
+    assert est_one[5] == "-" and est_two[1] == "-" and est_one[-1] == est_two[-1] == ""

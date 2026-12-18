@@ -13,7 +13,7 @@ How a gap is filled, from the Database's own recorded values only:
 * a gas stop the log missed (the range went up, with no gas stop recorded): filled up to the typical
   post-gas range, at the range that makes the day's miles typical for its on-clock hours (no more than
   the departure range).
-Odometer/range readings, counts and earnings are never estimated.
+Odometer/range readings, counts and earnings are never estimated, nor a split day's "-" at a break.
 
 Everything here is pure (no I/O).
 """
@@ -133,8 +133,11 @@ def fill(row: list[Any], width: int, how: Typical) -> tuple[list[Any], list[str]
     if not worked(row):
         return row, []
     estimated: list[str] = []
+    split = bool(num(_cell(row, "session")))  # a split day's "-" times mark the break: never estimated
 
     def put(f: str, value: Any) -> None:
+        if split and _text(row[_I[f]]) in ("-", "—"):
+            return
         row[_I[f]] = value
         estimated.append(f)
 

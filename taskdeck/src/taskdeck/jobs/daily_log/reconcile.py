@@ -1,4 +1,4 @@
-"""Keeping the sheet tidy: one row per date, no blank rows, in date order, complete rows.
+"""Keeping the sheet tidy: one row per date (per session on a split day), no blank rows, in date order, complete rows.
 
 Pure functions over the sheet's values (row 1 = headers). :func:`find_date` is used
 when saving a new row; :func:`plan` works out what "Reconcile sheet" would change.
@@ -159,6 +159,18 @@ def last_filled_row(values: list[list[Any]]) -> int:
     return 1
 
 
+_SESSION = _INDEX["session"]
+
+
+def session_of(cells: list[Any]) -> int | None:
+    """The row's session number on a split day; None on a normal day."""
+    value = cells[_SESSION] if _SESSION < len(cells) else ""
+    try:
+        return int(float(str(value).strip()))
+    except ValueError:
+        return None
+
+
 def find_date(values: list[list[Any]], d: date) -> list[int]:
     """Row numbers (1-based) of the data rows dated ``d``."""
     return [i + 1 for i, row in enumerate(values[1:], start=1) if row and parse_date(row[0]) == d]
@@ -190,7 +202,7 @@ def plan(values: list[list[Any]]) -> Plan:
     if blank:
         notes.append(f"Remove {len(blank)} blank row{'s' * (len(blank) != 1)} ({_ranges(blank)}).")
 
-    by_date: dict[date, list[tuple[int, list[Any]]]] = {}
+    by_date: dict[tuple[date, int], list[tuple[int, list[Any]]]] = {}
     undated: list[tuple[int, list[Any]]] = []
     for n, cells in data:
         if is_blank(cells):
@@ -198,11 +210,12 @@ def plan(values: list[list[Any]]) -> Plan:
         d = parse_date(cells[0])
         if d is None:
             undated.append((n, cells))
-        else:
-            by_date.setdefault(d, []).append((n, cells))
+        else:  # a split day has one row per session
+            by_date.setdefault((d, session_of(cells) or 0), []).append((n, cells))
 
     kept: list[tuple[date, int, list[Any]]] = []
-    for d, group in by_date.items():
+    for (d, session), group in by_date.items():
+        day = format_date(d) + (f" session {session}" if session else "")
         best_n, best = max(group, key=lambda item: (filled(item[1]), item[0]))
         # Of identical copies keep the first, which is usually the one typed in by hand.
         best_n, best = next((n, cells) for n, cells in group if same_values(cells, best))
@@ -210,9 +223,9 @@ def plan(values: list[list[Any]]) -> Plan:
             if n == best_n:
                 continue
             if same_values(cells, best):
-                notes.append(f"Remove row {n}: a duplicate of row {best_n} ({format_date(d)}).")
+                notes.append(f"Remove row {n}: a duplicate of row {best_n} ({day}).")
             else:
-                notes.append(f"Remove row {n}: another row for {format_date(d)} that differs from row {best_n}, "
+                notes.append(f"Remove row {n}: another row for {day} that differs from row {best_n}, "
                              f"which is kept as the more complete one ({'; '.join(differences(cells, best))}).")
         if not is_sheet_date(best[0]):
             notes.append(f"Row {best_n}: write the date “{str(best[0]).strip()}” as {format_date(d)}.")
@@ -229,7 +242,7 @@ def plan(values: list[list[Any]]) -> Plan:
         kept[idx] = (d, n, completed)
 
     in_order = [n for _, n, _ in sorted(kept, key=lambda k: k[1])]
-    kept.sort(key=lambda k: (k[0], k[1]))
+    kept.sort(key=lambda k: (k[0], session_of(k[2]) or 0, k[1]))
     if [n for _, n, _ in kept] != in_order:
         notes.append("Put the rows in date order.")
     if undated and kept and notes:
