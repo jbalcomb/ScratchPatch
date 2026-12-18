@@ -1,6 +1,7 @@
 """`python -m crossmess <command>`.
 
-  serve           start the gateway (default 127.0.0.1:8766; put `tailscale serve` in front of it)
+  serve           start the gateway (default 127.0.0.1:8766; put `tailscale serve` in front of it);
+                  with <config>/phone.toml it also posts readable copies of chosen channels to a phone's ntfy
   gateway-key     print the gateway's public key, creating the key first if needed
   ntfy-setup      write ntfy's server.yml and the gateway (write) and device (read) tokens
   nats-setup      Phase B: the gateway's NATS key and nats-server.conf (JetStream, per-device permissions)
@@ -37,6 +38,7 @@ from crossmess.device import ConfigError, DeviceAgent, DeviceConfig, subscribe
 from crossmess.gateway import ORIGIN_KINDS
 from crossmess.ntfy import all_of, publisher
 from crossmess.ntfy_setup import ntfy_hasher, write_config
+from crossmess.phone import PhoneConfig, PhoneConfigError, phone_publisher
 from crossmess.screen import Ruleset
 from crossmess.server import RateLimit, Service, make_server
 from crossmess.store import CONFIG_DIR, Senders, load_gateway_key, public_key_text, write_private
@@ -254,6 +256,18 @@ def main(argv=None) -> int:
     else:
         token = args.ntfy_token_file.read_text(encoding="utf-8").strip() if args.ntfy_token_file else None
         publish, broker, max_envelope = publisher(args.ntfy, token), args.ntfy, args.max_envelope or 4096
+    phone_path = args.config / "phone.toml"
+    if phone_path.is_file():
+        try:
+            phone = PhoneConfig.load(phone_path)
+        except PhoneConfigError as error:
+            logging.error("%s", error)
+            return 2
+        close = getattr(publish, "close", None)
+        publish = all_of(publish, phone_publisher(phone))
+        if close:
+            publish.close = close
+        broker += f"; phone copies of {', '.join(sorted(phone.routes))} -> {phone.ntfy}"
     service = Service(
         rules, load_gateway_key(args.config / "gateway.key"), senders, publish,
         args.data, rate=RateLimit(args.rate, 60), max_envelope=max_envelope,

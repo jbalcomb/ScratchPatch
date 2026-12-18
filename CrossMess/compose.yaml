@@ -1,0 +1,41 @@
+# CrossMess on the AI Workstation: the gateway and its NATS broker. From this folder: docker compose up -d --build
+# Keys and settings live in ~/crossmess/config, logs and the audit trail in ~/crossmess/data.
+# The ts-crossmess sidecar in ~/develai/docker-compose.yml publishes both on the tailnet:
+#   https://crossmess.tailc54221.ts.net       -> gateway, 127.0.0.1:8103
+#   nats://crossmess.tailc54221.ts.net:4222   -> NATS, 127.0.0.1:4222
+# Manage it with `docker exec crossmess-gateway python -m crossmess <command>` (add-sender, add-device, ...).
+x-crossmess: &crossmess
+  build: .
+  image: crossmess:local
+  restart: unless-stopped
+  # Host networking: both listen on the workstation's localhost only, and the gateway reaches
+  # NATS and the phone's ntfy (develai-ntfy, 127.0.0.1:8180) there.
+  network_mode: host
+  # Files it writes belong to you, not root (1000 = the first user on Ubuntu).
+  user: "${UID:-1000}:${GID:-1000}"
+  volumes:
+    - ${HOME}/crossmess/config:/config   # gateway.key, senders.json, devices.json, nats/, phone.toml
+    - ${HOME}/crossmess/data:/data       # audit.jsonl, nats.log
+    - /etc/localtime:/etc/localtime:ro
+
+services:
+  crossmess-nats:
+    <<: *crossmess
+    container_name: crossmess-nats
+    # nats-run reloads nats-server when add-device or remove-device changes its config.
+    command: ["python", "-m", "crossmess", "nats-run", "--nats-exe", "/usr/local/bin/nats-server",
+              "--log-file", "/data/nats.log"]
+
+  crossmess-gateway:
+    <<: *crossmess
+    container_name: crossmess-gateway
+    command: ["python", "-m", "crossmess", "serve", "--host", "127.0.0.1", "--port", "8103",
+              "--nats", "nats://127.0.0.1:4222", "--data", "/data"]
+    depends_on:
+      - crossmess-nats
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8103/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 20s

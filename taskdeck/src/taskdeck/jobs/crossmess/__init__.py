@@ -75,7 +75,7 @@ class SendToDevices(JobPlugin):
                    help="On the gateway machine: python -m crossmess add-sender phone --kind human "
                         "--channels clip,agent-inbox --paste-string. Paste the line it prints."),
         Field.text("gateway_url", "Gateway URL",
-                   help="e.g. https://workstation.your-tailnet.ts.net:8766. Blank uses the one in the credentials."),
+                   help="e.g. https://crossmess.your-tailnet.ts.net. Blank uses the one in the credentials."),
     )
     settings_actions = (SettingsAction("Test connection", client.test_connection, icon="NETWORK_CHECK"),)
     run_label = "Send"
