@@ -8,7 +8,8 @@ from taskdeck.core import StepError
 from taskdeck.jobs import daily_log
 from taskdeck.jobs.daily_log import extract, sheets
 from taskdeck.jobs.daily_log.record import (
-    COLUMNS, build_record, build_row, header_problems, hours_between, miles_driven, missing_fields, norm_time, num,
+    COLUMNS, build_record, build_row, header_problems, hours_between, mileage_warnings, miles_driven, missing_fields,
+    norm_time, num,
     resolve_date,
 )
 
@@ -76,8 +77,8 @@ def test_worked_example_record_and_row():  # acceptance 1 (§8)
 
 
 def test_no_gas_stop():  # acceptance 2
-    rec = build_record({**SAMPLE_RAW, "gas_fills": []}, TODAY)
-    assert rec["miles_driven"] == 52 - 303
+    rec = build_record({**SAMPLE_RAW, "departure_mileage": 303, "arrival_mileage": 52, "gas_fills": []}, TODAY)
+    assert rec["miles_driven"] == 303 - 52
     assert rec["gas_at"] is None and rec["gas_after"] is None
     row = build_row(rec)
     assert row[12] == "" and row[13] == ""
@@ -94,7 +95,7 @@ def test_two_gas_stops():  # acceptance 3
 
 
 def test_missing_fields_listed_but_gas_optional():  # acceptance 5
-    rec = build_record({**SAMPLE_RAW, "gas_fills": None, "orders": None}, TODAY)
+    rec = build_record({**SAMPLE_RAW, "arrival_mileage": 20, "gas_fills": None, "orders": None}, TODAY)
     assert missing_fields(rec) == ["Batch count", "Order count"]
 
 
@@ -144,6 +145,10 @@ class FakeBackend:
 
     def backup(self, title):
         self.backups.append(title)
+
+    def replace_tab(self, title, rows, marks, note):
+        self.tabs = getattr(self, "tabs", {})
+        self.tabs[title] = (rows, marks)
 
 
 ROW = build_row(build_record(SAMPLE_RAW, TODAY))
@@ -252,7 +257,12 @@ def test_reconcile_job_previews_then_applies_with_backup(monkeypatch):
     assert ok, msg
     assert len(backend.backups) == 1 and backend.backups[0] in msg
     assert backend.rows() == [HEADERS, DAY15, ROW, ["10/18/2026", "8:37", 303, "8:54"] + [""] * 11]
-    assert not reconcile_job.PLUGIN.run({}, settings=SETTINGS).result.payload  # now tidy: nothing to apply
+    assert "Estimated" in backend.tabs and "Estimated tab updated" in msg
+    again = reconcile_job.PLUGIN.run({}, settings=SETTINGS).result
+    assert again.title == "The Database tab is tidy" and again.payload["rows"] is None  # only the Estimated tab
+    backend.backups.clear()
+    ok, msg = reconcile_job.PLUGIN.try_commit(again.payload, SETTINGS)
+    assert ok and backend.backups == [] and msg == "Estimated tab updated"
 
 
 def test_reconcile_refuses_if_the_sheet_changed(monkeypatch):
@@ -475,3 +485,216 @@ def test_missing_line_fits_two_phone_lines():
     assert len(textwrap.wrap("• " + line, reconcile.LINE_CHARS)) <= 2 and line.endswith("more")
     assert line.startswith("Row 123 (12/31) Missing: Dep time, ")  # column order kept
     assert reconcile.missing_line(2, date(2026, 9, 10), ["Online", "Arr time"]) == "Row 2 (9/10) Missing: Online, Arr time"
+
+
+# ---- day off: "12/3 off" is a row of hyphens, no model involved --------------------------------------
+
+def test_day_off_rule():
+    from datetime import date
+
+    from taskdeck.jobs.daily_log.record import COLUMNS, day_off_record
+
+    today = date(2026, 12, 5)
+    for text in ("12/3 Off", "12/3/2026 OFF", "Dec 3 off", "Wednesday, December 3rd - off", "12-3 Off."):
+        record = day_off_record(text, today)
+        assert record and record["date"] == "12/03/2026", text
+        assert all(record[c.field] == "-" for c in COLUMNS if c.field != "date")
+    for text in ("12/3 off\nOnline at 10:00", "12/3", "off", "12/3 offline at 9", "Friday October 16th\n13 orders",
+                 "12/3 day off", "12/3 didn't work"):  # just "Off"
+        assert day_off_record(text, today) is None, text
+
+
+def test_day_off_needs_no_model():
+    from taskdeck.jobs.daily_log import PLUGIN
+
+    report = PLUGIN.run({"log": "12/3 off"}, settings={})  # no AI Workstation, no Gemini key
+    assert report.ok, report.error
+    assert "day-off rule" in report.result.title
+    assert dict(report.result.rows)["Earnings"] == "-"
+
+
+# ---- a busy model doesn't hold up the next one -----------------------------------------------------------
+
+def test_busy_model_moves_on_to_the_next_at_once(monkeypatch):
+    from taskdeck.shared import llm
+    from taskdeck.shared.http import HttpError
+
+    slept, asked = [], []
+    monkeypatch.setattr(llm.time, "sleep", slept.append)
+    monkeypatch.setattr(llm, "reachable", lambda url, timeout: True)
+
+    def post_json(url, payload, headers=None, timeout=0):
+        asked.append(payload["model"])
+        if payload["model"] == "busy":
+            raise HttpError("HTTP 503: high demand", 503, '{"error": {"message": "high demand"}}')
+        return {"choices": [{"message": {"content": '{"ok": true}'}}]}
+    monkeypatch.setattr(llm, "post_json", post_json)
+    first = llm.ModelEndpoint("Gemini", "https://g", "busy", "k")
+    second = llm.ModelEndpoint("Gemini (lite)", "https://g", "lite", "k")
+    answer, used = llm.chat_json_with_fallback([first, second], "sys", "user")
+    assert used is second and asked == ["busy", "lite"] and slept == []  # no retry pauses on the busy one
+
+    asked.clear()
+    with pytest.raises(StepError):
+        llm.chat_json_with_fallback([first], "sys", "user")  # the last model still retries
+    assert asked == ["busy"] * 3 and slept == [2.0, 5.0]
+
+
+def test_gemini_models_with_a_fallback_get_less_time():
+    from taskdeck.jobs.daily_log import extract
+
+    eps = extract.endpoints({"fallback_api_key": "k", "fallback_model": "gemini-flash-latest"})
+    assert [(e.model, e.timeout) for e in eps[1:]] == [("gemini-flash-latest", extract.BUSY_GEMINI_TIMEOUT),
+                                                       ("gemini-flash-lite-latest", 30)]
+
+
+def test_day_off_row_saves_as_hyphens():
+    from taskdeck.jobs.daily_log.record import day_off_record
+    from taskdeck.jobs.daily_log import reconcile
+
+    backend = FakeBackend(HEADERS)
+    assert sheets.save_record(day_off_record("12/3 off", date(2026, 12, 5)), backend).endswith("(row 2)")
+    row = backend.values[1]
+    assert row[0] in ("12/3/2026", "12/03/2026") and set(row[1:len(HEADERS)]) == {"-"}
+    assert not reconcile.plan(backend.rows()).changed  # the sheet check is happy with it
+
+
+# ---- several days in one paste ----------------------------------------------------------------------------
+
+MULTI = "Friday October 16th\nStart time 10:38\n\n13 orders for $187.82\n\n12/3 Off\n\nWed Dec 4\nOnline at 0945"
+
+
+def test_split_logs_on_a_blank_line_before_a_date():
+    from taskdeck.jobs.daily_log.record import split_logs
+
+    assert split_logs(MULTI) == ["Friday October 16th\nStart time 10:38\n\n13 orders for $187.82", "12/3 Off",
+                                 "Wed Dec 4\nOnline at 0945"]  # the blank line inside the first log stays
+    assert split_logs("Friday October 16th\n13 orders\n") == ["Friday October 16th\n13 orders"]
+
+
+def test_several_days_parse_and_save_in_order(monkeypatch):
+    from taskdeck.jobs.daily_log import PLUGIN
+
+    asked = []
+
+    def ask_model(log, settings):
+        asked.append(log.splitlines()[0])
+        month, day = (10, 16) if "October" in log else (12, 4)
+        return {**SAMPLE_RAW, "month": month, "day": day}, "AI Workstation"
+    monkeypatch.setattr(extract, "ask_model", ask_model)
+    report = PLUGIN.run({"log": MULTI}, settings={"llm_url": "http://ws:8080/v1"})
+    assert report.ok, report.error
+    assert asked == ["Friday October 16th", "Wed Dec 4"]  # the day off needs no model
+    records = report.result.payload
+    assert [r["date"][:5] for r in records] == ["10/16", "12/03", "12/04"]
+    assert report.result.title == "3 rows, saved in this order"
+    assert report.result.rows[0][0].startswith("— Row 1: 10/16")
+
+    backend = FakeBackend(HEADERS)
+    monkeypatch.setattr(sheets, "make_backend", lambda settings: backend)
+    message = PLUGIN.commit(records, {})
+    assert message.count("Saved row") == 3 and len(backend.rows()) == 4  # headers + the 3 days, in order
+    assert message.index("10/16") < message.index("12/03") < message.index("12/04")
+
+
+def test_several_days_stop_at_a_row_that_needs_an_ok(monkeypatch):
+    from taskdeck.core import NeedsConfirmation
+    from taskdeck.jobs.daily_log import PLUGIN
+    from taskdeck.jobs.daily_log.record import day_off_record
+
+    first = build_record({**SAMPLE_RAW, "month": 10, "day": 16}, TODAY)
+    second = {**first, "date": "10/17/2026"}
+    third = day_off_record("10/18 Off", TODAY)
+    backend = FakeBackend(HEADERS)
+    monkeypatch.setattr(sheets, "make_backend", lambda settings: backend)
+    sheets.save_record({**second, "earnings": 1.0}, backend)  # 10/17 is already there, different
+    with pytest.raises(NeedsConfirmation) as ask:
+        PLUGIN.commit([first, second, third], {})
+    assert str(ask.value).startswith("Saved so far: Saved row for 10/16")
+    assert ask.value.confirm_label.endswith("and save the rest")
+    message = PLUGIN.commit(ask.value.payload, {})  # the button: replace 10/17, then the rest
+    assert message.startswith("Replaced row 2") and "10/18" in message
+    assert len(backend.rows()) == 4  # headers + 3 days, no duplicates
+
+
+# ---- the Estimated tab ---------------------------------------------------------------
+
+from taskdeck.jobs.daily_log import estimate  # noqa: E402
+
+
+def worked_day(d, dep, on, off, arr, **cells):
+    return row(date=d, departure_time=dep, online_time=on, offline_time=off, arrival_time=arr, earnings=100, **cells)
+
+
+TYPICAL = [worked_day(f"11/{d}/2026", "9:00", f"9:{15 + d % 5}", "20:00", f"20:{25 + d % 5}") for d in range(1, 8)]
+
+
+def test_typical_gaps_come_from_recorded_pairs_only():
+    how = estimate.typical(TYPICAL + [worked_day("11/9/2026", "9:00", "", "20:00", "-"),
+                                      worked_day("11/10/2026", "9:00", "17:00", "20:00", "")])  # 8 h: a typo
+    assert how.gaps[("departure_time", "online_time")] == (17, 7)
+    assert how.gaps[("offline_time", "arrival_time")] == (27, 7)
+    assert estimate.typical(TYPICAL[:4]).gaps == {}  # too few days to say
+
+
+def test_estimates_fill_times_and_their_calculated_columns():
+    rows = TYPICAL + [worked_day("12/1/2026", "8:39", "", "21:00", "-")]
+    sheet = estimate.build(HEADERS, rows)
+    last = sheet.rows[-1]
+    assert last[3] == "8:56" and last[5] == "21:27"  # online = departure + 17, arrival = offline + 27
+    assert last[10] == 12.07 and last[11] == 12.8  # online and on-clock hours from them
+    assert last[-1] == "Online, Arr time, Online hrs, Onclock hrs"
+    assert {(len(sheet.rows) - 1, c) for c in (3, 5, 10, 11)} <= set(sheet.marks)
+    assert sheet.rows[0][-1] == "Estimated"
+    assert rows[-1][3] == ""  # the Database row itself is untouched
+
+
+def test_recorded_hours_beat_the_typical_gap():
+    sheet = estimate.build(HEADERS, TYPICAL + [worked_day("12/2/2026", "8:00", "", "20:00", "", online_hours=10.5)])
+    assert sheet.rows[-1][3] == "9:30"
+
+
+def test_days_off_and_counts_are_never_estimated():
+    off = row(**{c.field: "-" for c in COLUMNS if c.field != "date"}, date="12/3/2026")
+    sheet = estimate.build(HEADERS, TYPICAL + [off])
+    assert sheet.rows[-1][:-1] == off and sheet.rows[-1][-1] == ""
+
+
+def test_active_hours_is_copied_and_checked():
+    headers = HEADERS + ["Active Hours"]
+    day = worked_day("9/18/2026", "16:09", "16:19", "21:06", "", online_hours=4.78) + [4.78]
+    assert estimate.build(headers, [day]).rows[1][15] == 4.78
+    (remark,) = estimate.suspect_active_hours(headers, [day])
+    assert "Row 2" in remark and "same as Online Hours" in remark
+
+
+def test_impossible_miles_are_flagged():
+    reading, miles = estimate.suspect_miles([row(date="11/12/2026", departure_mileage=4002, arrival_mileage=259,
+                                                 miles_driven=3743)])
+    assert "Dep mi 4002" in reading and "3743" in miles and "4002 → 259" in miles
+
+
+def test_a_missed_gas_stop_is_flagged_then_estimated():
+    day = worked_day("11/4/2026", "16:25", "16:46", "21:37", "22:27", departure_mileage=92, arrival_mileage=470,
+                     onclock_hours=6.03)
+    (remark,) = estimate.suspect_miles([day])
+    assert "no gas stop" in remark
+    day[12:15] = ["-", "-", "-"]  # gas stop not known: no longer flagged...
+    assert estimate.suspect_miles([day]) == []
+    history = [worked_day(f"10/{d}/2026", "9:00", "9:19", "17:00", "17:25", departure_mileage=300,
+                          arrival_mileage=200 + d, gas_at=150, gas_after=580 + d % 3, onclock_hours=8,
+                          miles_driven=124) for d in range(1, 8)]  # 15.5 miles per on-clock hour
+    est = estimate.build(HEADERS, history + [day]).rows[-1]  # ...and estimated
+    assert est[12:15] == [92, 581, 111] and "Gas at, Gas after, Miles" in est[-1]
+
+
+def test_negative_miles_are_not_calculated_and_warned_about():
+    record = build_record({**SAMPLE_RAW, "departure_mileage": 92, "arrival_mileage": 470, "gas_fills": []}, TODAY)
+    assert record["miles_driven"] is None
+    assert "no gas stop" in " ".join(mileage_warnings(record))
+    record = build_record({**SAMPLE_RAW, "departure_mileage": 4002}, TODAY)
+    assert "4002" in " ".join(mileage_warnings(record))
+
+
+def test_old_tab_name_means_the_database_tab():
+    assert sheets.tab_name({"sheet_tab": "Sheet1"}) == sheets.tab_name({}) == "Database"

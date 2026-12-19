@@ -1,0 +1,9 @@
+[project]
+name = "taskdeck-keys"
+version = "0.1.0"
+description = "One copy of every TaskDeck credential, on the AI Workstation."
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

@@ -71,11 +71,11 @@ class SendToDevices(JobPlugin):
         QuickAction("Send to agent inbox", {"channel": "agent-inbox"}),
     )
     settings = (
-        Field.text("credentials", "Sender credentials", secret=True, required=True,
+        Field.text("credentials", "Sender credentials", secret=True, required=True, credential="crossmess_sender",
                    help="On the gateway machine: python -m crossmess add-sender phone --kind human "
                         "--channels clip,agent-inbox --paste-string. Paste the line it prints."),
         Field.text("gateway_url", "Gateway URL",
-                   help="e.g. https://workstation.your-tailnet.ts.net:8766. Blank uses the one in the credentials."),
+                   help="e.g. https://crossmess.your-tailnet.ts.net. Blank uses the one in the credentials."),
     )
     settings_actions = (SettingsAction("Test connection", client.test_connection, icon="NETWORK_CHECK"),)
     run_label = "Send"

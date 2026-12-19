@@ -35,6 +35,10 @@ class SheetBackend(Protocol):
     def backup(self, title: str) -> None:
         """Copy the tab to a new tab called ``title``."""
 
+    def replace_tab(self, title: str, rows: list[list[Any]], marks: list[tuple[int, int]], note: str) -> None:
+        """Make tab ``title`` hold exactly ``rows`` (creating it if needed), the cells in ``marks``
+        ((row, column), 0-based) in grey italics, and ``note`` on A1."""
+
 
 class ServiceAccountBackend:
     def __init__(self, key_json: str, sheet_id: str, tab: str, timeout: float = 30):
@@ -55,6 +59,41 @@ class ServiceAccountBackend:
     def backup(self, title: str) -> None:
         self.client.duplicate_tab(self.tab, title)
 
+    def replace_tab(self, title: str, rows: list[list[Any]], marks: list[tuple[int, int]], note: str) -> None:
+        self.client.add_tab(title)
+        self.client.clear(a1_range(title))
+        width = max(len(r) for r in rows)
+        self.client.write_rows(a1_range(title, f"A1:{column_letter(width)}{len(rows)}"),
+                               [list(r) + [""] * (width - len(r)) for r in rows])
+        sheet = self.client.tab_id(title)
+        fields = "userEnteredFormat.textFormat.italic,userEnteredFormat.textFormat.foregroundColor"
+        plain = {"italic": False, "foregroundColor": {"red": 0, "green": 0, "blue": 0}}
+        grey = {"italic": True, "foregroundColor": {"red": 0.45, "green": 0.45, "blue": 0.45}}
+
+        def cells(r0: int, r1: int, c0: int, c1: int) -> dict[str, int]:
+            return {"sheetId": sheet, "startRowIndex": r0, "endRowIndex": r1, "startColumnIndex": c0, "endColumnIndex": c1}
+
+        requests: list[dict[str, Any]] = [
+            {"repeatCell": {"range": {"sheetId": sheet}, "cell": {"userEnteredFormat": {"textFormat": plain}},
+                            "fields": fields}},
+            {"repeatCell": {"range": cells(0, 1, 0, width), "fields": "userEnteredFormat.textFormat.bold",
+                            "cell": {"userEnteredFormat": {"textFormat": {"bold": True}}}}},
+            {"updateSheetProperties": {"properties": {"sheetId": sheet, "gridProperties": {"frozenRowCount": 1}},
+                                       "fields": "gridProperties.frozenRowCount"}},
+            {"updateCells": {"range": cells(0, 1, 0, 1), "rows": [{"values": [{"note": note}]}], "fields": "note"}},
+        ]
+        requests += [{"repeatCell": {"range": cells(r, r + 1, c, c + 1), "fields": fields,
+                                     "cell": {"userEnteredFormat": {"textFormat": grey}}}} for r, c in marks]
+        self.client.batch_update(requests)
+
+
+TAB = "Database"
+RENAMED = {"Sheet1": TAB}  # the tab was renamed on 2026-12-05; a phone may still have the old name saved
+
+
+def tab_name(settings: dict[str, Any]) -> str:
+    return RENAMED.get(name := (settings.get("sheet_tab") or TAB).strip(), name)
+
 
 def make_backend(settings: dict[str, Any], timeout: float = 30) -> SheetBackend:
     if not (settings.get("service_account_json") or "").strip():
@@ -63,7 +102,7 @@ def make_backend(settings: dict[str, Any], timeout: float = 30) -> SheetBackend:
         raise StepError("Set the Sheet ID in this job's settings.")
     try:
         return ServiceAccountBackend(settings["service_account_json"], settings["sheet_id"].strip(),
-                                     (settings.get("sheet_tab") or "Sheet1").strip(), timeout=timeout)
+                                     tab_name(settings), timeout=timeout)
     except GoogleError as exc:
         raise StepError(str(exc)) from None
 

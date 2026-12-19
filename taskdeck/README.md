@@ -16,6 +16,10 @@ easy-to-navigate interface. Each job is a **plugin**, each plugin runs as a **pi
 | **History** | Every run with its outcome. Tap one to reopen the job with the same inputs. |
 | **Settings** | Theme (system/light/dark) and the list of keyboard shortcuts. |
 
+On Android, TaskDeck requires **All files access**. Without it, Android hides the files other apps saved, like a
+PDF your browser downloaded, from every job's Browse. When it's off, at startup or when you come back to the
+app, a screen covers TaskDeck with an **Allow file access** button until it's on.
+
 Every job screen has the same layout: a form generated from the plugin's fields, **Run**, live step-by-step
 progress, the result with **Copy**, and an expandable **Pipeline** panel that shows each step, its stage and
 its timing.
@@ -56,10 +60,12 @@ stored as JSON in the app's private storage (`FLET_APP_STORAGE_DATA`).
 | **Save web page** | Save a page as it looks (MHTML/PDF) into a folder on your storage machine, through its chromers daemon over Tailscale. Setup: [docs/jobs/save_page.md](docs/jobs/save_page.md). |
 | **Daily Log to Sheet** | Paste a delivery log → local AI extracts it → preview → append to Google Sheets. Needs setup: [docs/jobs/daily_log.md](docs/jobs/daily_log.md). |
 | **Home Jobs**, **Discord: Capture Channel** | Start jobs on the workstation and follow them: pick a Discord channel by name, see how much is captured, start a full-history or new-messages capture, then watch its log or cancel it. Needs [Home Runner](../home-runner/) on the workstation, reachable over Tailscale. |
-| **Send to Devices** | Send text to your other devices through [Courier](../CrossMess/): `clip` puts it on their clipboards, `agent-inbox` notifies; each device's own policy decides. Signed on the phone (pure-Python Ed25519), never kept in run history. Setup: on the gateway machine, `python -m crossmess add-sender phone --kind human --channels clip,agent-inbox --paste-string`, then paste the line it prints into the job's settings. |
+| **Send to Devices** | Send text to your other devices through [Courier](../CrossMess/): `clip` puts it on their clipboards, `agent-inbox` notifies; each device's own policy decides. Signed on the phone (pure-Python Ed25519), never kept in run history. Setup: the gateway runs on imustai (https://crossmess.tailc54221.ts.net); there, `docker exec crossmess-gateway python -m crossmess add-sender phone --kind human --channels clip,agent-inbox --gateway https://crossmess.tailc54221.ts.net --out /config/phone.sender.json --paste-string`, then paste the line it prints into the job's settings and delete `~/crossmess/config/phone.sender.json`. Notifications *to* the phone come through the ntfy app instead (topic `flows` and others on https://ntfy.tailc54221.ts.net). |
 | **Update budget** | The budget sheet's SnapShot tab against the bank transactions from the budget service, in one run: TimeLine and Projected (day-by-day balances through next month), ThisWeek, and every month reconciled (bills paid or missing, spending week by week and not on the list). [docs/jobs/budget.md](docs/jobs/budget.md). |
+| **Upload bank exports** | Bank of America CSV downloads to the budget service: each file's account worked out from its running balance, all stored or none, then an **Update budget** button. [docs/jobs/budget.md](docs/jobs/budget.md). |
 | **Photo OCR**: Receipt capture, Review queue, Unmatched items, Product photo, Shopping list, Reconciliation | Phone side of the photo OCR service on the AI Workstation, over Tailscale: send receipt and product photos, see what needs checking, accept product matches, the shopping list, and bank reconciliation against the budget store. Needs the service URL: [docs/jobs/photo_ocr.md](docs/jobs/photo_ocr.md). |
 | **PDF Parser**, PDF Parser jobs | Send a PDF to the PDF parser service on the AI Workstation; get its text, tables, images and OCR as a folder with a manifest, and a summary (pages, tables, images kept and to review), with links to the files, the review page and the .zip. **PDF Parser jobs** lists the latest jobs with the same links. Needs the service: [docs/jobs/pdf_parser.md](docs/jobs/pdf_parser.md). |
+| **Playlist recording** | Send a screen recording of a Spotify or YouTube list to the recommender on the AI Workstation, which reads the songs off it (ffmpeg, tesseract); the list comes back, with a TSV saved beside the video and in Google Drive. No upload limit to fit. Needs the screens service: [docs/jobs/playlist_recording.md](docs/jobs/playlist_recording.md). |
 | Text Statistics, Case Converter, Hash / Checksum, JSON Formatter, Unit Converter, Tip & Split | Offline examples of the plugin pattern. |
 
 Jobs can have **settings** (tune icon on the job screen, or *Settings → Job settings*) and a **two-step run**:
@@ -75,14 +81,16 @@ This creates `src/taskdeck/jobs/word_freq/__init__.py`. Fill in the fields and s
 `python -m taskdeck.review`. The job appears in All jobs and the palette automatically. See
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the plugin contract.
 
-Planned work: [TODO.md](TODO.md).
+Planned work: [TODO.md](TODO.md). Decisions about the platform, its plug-ins and their workstation services, with
+the reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
 
 Saving to Google Drive needs a one-time setup: [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md).
 Jobs that copy files are either a one-time copy of a fixed snapshot or an ongoing sync, and that decides what
 happens to files already there: [docs/JOB_KINDS.md](docs/JOB_KINDS.md).
 
 Credentials (settings marked `secret=True`) are kept in a vault your fingerprint unlocks: see
-[docs/CREDENTIALS.md](docs/CREDENTIALS.md).
+[docs/CREDENTIALS.md](docs/CREDENTIALS.md). The keys in use now are temporary: they'll all be replaced once the
+keys service on the workstation takes over, so never copy one into code, docs or tests, or rely on its value.
 
 ## Layout
 

@@ -15,7 +15,6 @@ character error rates, and how many [?] marks were right anyway (``measure``).
 """
 from __future__ import annotations
 
-import hashlib
 import io
 import logging
 import re
@@ -25,6 +24,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import parsing
+import photohash
 
 log = logging.getLogger("photo-ocr.notes")
 
@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS note_photos (
     width      INT,
     height     INT,
     taken_at   TIMESTAMP,
-    sha256     TEXT NOT NULL UNIQUE,
+    sha256     TEXT NOT NULL UNIQUE,      -- photohash.content_hash (named before it ignored metadata)
     turn       INT NOT NULL DEFAULT 0     -- degrees clockwise to make the writing upright (set on the review page)
 );
 CREATE INDEX IF NOT EXISTS note_photos_note ON note_photos(note_id, position);
@@ -286,7 +286,7 @@ class Notes:
         with self._conn() as c, c.transaction():
             for filename, data in photos:
                 dup = c.execute("SELECT note_id FROM note_photos WHERE sha256 = %s",
-                                (hashlib.sha256(data).hexdigest(),)).fetchone()
+                                (photohash.content_hash(data),)).fetchone()
                 if dup:
                     raise ValueError(f"{filename} is already stored (note {dup['note_id']})")
             nid = c.execute("INSERT INTO notes (kind, board, event, written_on) VALUES (%s, %s, %s, %s) RETURNING id",
@@ -295,7 +295,7 @@ class Notes:
                 c.execute("INSERT INTO note_photos (note_id, position, filename, mime, data, bytes, width, height, taken_at, "
                           "sha256) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                           (nid, n, filename, mime_of(filename), data, len(data), f["width"], f["height"], f["taken_at"],
-                           hashlib.sha256(data).hexdigest()))
+                           photohash.content_hash(data)))
         return nid
 
     # ---- reading
@@ -305,11 +305,11 @@ class Notes:
         out = []
         for p in self.q("SELECT id, mime, sha256, turn FROM note_photos WHERE note_id = %s ORDER BY position", nid):
             if p["turn"]:  # turned upright by hand: the model gets it upright (full size, JPEG)
-                path = self.cache / f"{p['sha256']}-turn{p['turn']}.jpg"
+                path = self.cache / f"{p['sha256'].replace(':', '-')}-turn{p['turn']}.jpg"
                 if not path.exists():
                     self._write_turned(p["id"], p["turn"], path)
             else:
-                path = self.cache / f"{p['sha256']}{'.png' if p['mime'] == 'image/png' else '.jpg'}"
+                path = self.cache / f"{p['sha256'].replace(':', '-')}{'.png' if p['mime'] == 'image/png' else '.jpg'}"
                 if not path.exists():
                     data = self.one("SELECT data FROM note_photos WHERE id = %s", p["id"])["data"]
                     tmp = path.with_suffix(".part")
@@ -372,6 +372,11 @@ class Notes:
                              run["seconds"], len(words(run["transcript"])), len(UNCERTAIN.findall(run["transcript"])))
                 done += 1
         return done
+
+    def note_with_photo(self, content_hash):
+        """The note holding this photo (photohash.content_hash), or None."""
+        row = self.one("SELECT note_id FROM note_photos WHERE sha256 = %s", content_hash)
+        return row["note_id"] if row else None
 
     def reparse(self, nid):
         self._row(nid)
@@ -478,7 +483,7 @@ class Notes:
         if not width:  # the original, exactly as it came
             return bytes(self.one("SELECT data FROM note_photos WHERE id = %s", p["id"])["data"]), p["mime"]
         w = next((s for s in self.SIZES if s >= int(width)), self.SIZES[-1])
-        sized = self.cache / "sized" / f"{p['sha256']}-{w}-turn{p['turn']}.jpg"
+        sized = self.cache / "sized" / f"{p['sha256'].replace(':', '-')}-{w}-turn{p['turn']}.jpg"
         if not sized.exists():
             self._write_turned(p["id"], p["turn"], sized, w)
         return sized.read_bytes(), "image/jpeg"

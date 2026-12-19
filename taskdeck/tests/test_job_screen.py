@@ -50,7 +50,8 @@ def run_screen(screen, report):
     """Drive JobScreen.run with a canned report and no Flet page."""
     import asyncio
 
-    screen.plugin = SimpleNamespace(**{k: getattr(daily_log.PLUGIN, k) for k in ("id", "has_commit", "commit_label", "history_inputs")},
+    screen.plugin = SimpleNamespace(**{k: getattr(daily_log.PLUGIN, k)
+                                       for k in ("id", "has_commit", "commit_label", "history_inputs", "clear_after_commit")},
                                     run=lambda *a, **k: report)
     screen.view.update = lambda: None
     screen._show_report = lambda r: None
@@ -90,7 +91,35 @@ def test_draft_kept_until_the_row_is_saved(tmp_path):
     assert app.drafts.get("daily_log") == {"log": LOG}  # save failed: still there
     commit_screen(screen, ok=True)
     assert app.drafts.get("daily_log") == {}  # saved: dropped
-    assert screen.fields["log"].value == LOG  # the text box itself is untouched
+    assert screen.fields["log"].value == ""  # Daily Log clears itself, ready for the next day's log
+    assert screen.payload is None and screen.status.value == "Saved row"
+
+
+def test_jobs_keep_their_inputs_after_saving_unless_they_ask(tmp_path):
+    app = fake_app(tmp_path)
+    screen = JobScreen(app, daily_log.PLUGIN)
+    screen.fields["log"].input.value = LOG
+    run_screen(screen, RunReport(True, None, []))
+    screen.plugin.clear_after_commit = False  # the default for jobs
+    commit_screen(screen, ok=True)
+    assert screen.fields["log"].value == LOG
+
+
+def test_a_job_can_offer_the_next_job_after_saving(tmp_path):
+    app = fake_app(tmp_path)
+    screen = JobScreen(app, daily_log.PLUGIN)
+    run_screen(screen, RunReport(True, None, []))
+    screen.plugin.clear_after_commit = False
+    screen.plugin.after_commit_job = "budget_reconcile"
+    nxt = SimpleNamespace(id="budget_reconcile", title="Update budget", icon="FACT_CHECK_OUTLINED")
+    app.registry = SimpleNamespace(get=lambda job_id: nxt if job_id == "budget_reconcile" else None)
+    opened = []
+    app.open_job = lambda job_id, run=False: opened.append((job_id, run))
+    commit_screen(screen, ok=True)
+    button = screen.commit_error.controls[0]
+    assert button.content == "Update budget"
+    button.on_click(None)
+    assert opened == [("budget_reconcile", True)]
 
 
 def test_run_is_blocked_until_the_job_is_ready(tmp_path):
@@ -115,6 +144,16 @@ def test_online_check_runs_after_offline_checks_pass(tmp_path, monkeypatch):
     screen = JobScreen(app, daily_log.PLUGIN)
     screen.check_ready()
     assert not screen.checking and screen.blocked
+
+
+def test_run_can_be_used_while_the_online_check_runs(tmp_path, monkeypatch):
+    app = fake_app(tmp_path)
+    app.job_settings = lambda job_id: {}
+    app.page = SimpleNamespace(run_thread=lambda fn: None)  # the background check never finishes
+    monkeypatch.setattr(type(daily_log.PLUGIN), "check_ready", lambda self, s: [])
+    screen = JobScreen(app, daily_log.PLUGIN)
+    screen.check_ready()
+    assert screen.checking and not screen.blocked and not screen.run_button.disabled
 
 
 def test_settings_the_online_check_fixed_are_saved(tmp_path, monkeypatch):
@@ -354,7 +393,7 @@ def test_take_photos_opens_the_camera_and_adds_its_photos(tmp_path, monkeypatch)
     opened["on_done"]([tmp_path / "1.jpg", tmp_path / "2.jpg"])
     assert fc.value.splitlines() == [str(tmp_path / "1.jpg"), str(tmp_path / "2.jpg")]
     product = JobScreen(app, photos.PRODUCT).fields["photos"]
-    assert [b.content for b in product.control.controls[1].controls] == ["Add…"]
+    assert [b.content for b in product.control.controls[1].controls] == ["Take photos", "Add…"]  # products too
 
 
 def test_web_addresses_in_results_are_links(tmp_path):
@@ -424,3 +463,29 @@ def test_a_network_failure_offers_only_retry(tmp_path):
                        retry_label="Retry upload")
     buttons = screen.task_box.controls[0].content.controls[1].controls
     assert [b.content for b in buttons] == ["Retry upload", "Close"]
+
+
+def test_grouped_fields_share_a_box_and_the_run_sorts_files_into_it(tmp_path):
+    import flet as ft
+
+    from taskdeck.core import Result
+    from taskdeck.jobs.budget import upload
+
+    screen = JobScreen(fake_app(tmp_path), upload.UploadExports())
+    page = screen.view.controls[0].content.content.controls  # SafeArea > Container > Column
+    boxes = [c for c in page if isinstance(c, ft.Container) and isinstance(c.content, ft.Column)
+             and c.content.controls and getattr(c.content.controls[0], "value", None) == upload.GROUP]
+    assert len(boxes) == 1
+    inside = boxes[0].content.controls[1].controls
+    assert [fc.control in inside for fc in screen.fields.values()] == [True, True, True, True, False]
+    more = screen.fields["more"]
+    assert not more.input.visible  # the box's unsorted list shows once it has files
+    more.value = "C:/dl/stmt.csv"
+    assert more.input.visible
+
+    screen.view.update = lambda: None
+    screen._show_report(RunReport(ok=True, steps=[], result=Result(title="Ready", payload={"files": []},
+                                                         inputs={"daily": "C:/dl/stmt.csv", "more": ""})))
+    assert screen.fields["daily"].value == "C:/dl/stmt.csv" and not more.input.visible
+    assert screen.app.drafts.get("budget_upload")["daily"] == "C:/dl/stmt.csv"
+    assert screen.payload == {"files": []}  # sorting the files doesn't make the preview stale

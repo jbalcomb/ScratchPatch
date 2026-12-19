@@ -55,7 +55,11 @@ def model_pick(engine, raw_text, price, candidates):
 
 def match_receipt_items(store, receipt_id, text_engine=None):
     """Alias matches apply at once; everything else gets a suggestion (text, else the model) for the
-    unmatched queue. Returns the number matched by alias."""
+    unmatched queue. Returns the number matched by alias.
+
+    The model is asked once per line (``model_asked``), and only with ``text_engine``: requests (Save, Approve)
+    pass none, so they never wait on the model; the background worker asks for the lines left
+    (``suggest_with_model``)."""
     matched = 0
     for it in store.q("SELECT * FROM receipt_items WHERE receipt_id = ? AND match IS NULL", receipt_id):
         found, pid = alias_for(store, it["raw_text"])
@@ -68,16 +72,36 @@ def match_receipt_items(store, receipt_id, text_engine=None):
         sugg, by, score = None, None, None
         if cands and cands[0][0] >= SUGGEST_AT:
             score, sugg, by = round(cands[0][0], 2), cands[0][1]["id"], "text"
-        if (not cands or cands[0][0] < MODEL_BELOW) and text_engine:
+        if not cands or cands[0][0] < MODEL_BELOW:
+            if it["model_asked"]:  # asked before: keep its answer
+                continue
+            if not text_engine:  # the worker asks later
+                if sugg is not None or it["suggested_product_id"] is not None:
+                    store.x("UPDATE receipt_items SET suggested_product_id = ?, suggested_by = ?, suggestion_score = ? "
+                            "WHERE id = ?", sugg, by, score, it["id"])
+                continue
             try:
                 pid = model_pick(text_engine, it["raw_text"], it["line_total"], cands)
                 if pid:
                     sugg, by, score = pid, "model", 0.7
             except Exception:  # noqa: BLE001 - a suggestion is optional
                 pass
+            store.x("UPDATE receipt_items SET model_asked = ? WHERE id = ?", now(), it["id"])
         store.x("UPDATE receipt_items SET suggested_product_id = ?, suggested_by = ?, suggestion_score = ? WHERE id = ?",
                 sugg, by, score, it["id"])
     return matched
+
+
+def suggest_with_model(store, text_engine, limit=10):
+    """Background work: the model's suggestions for receipt lines it hasn't been asked about. -> receipts done."""
+    if not text_engine:
+        return 0
+    rids = [r["receipt_id"] for r in store.q(
+        "SELECT DISTINCT receipt_id FROM receipt_items WHERE match IS NULL AND model_asked IS NULL ORDER BY receipt_id "
+        "LIMIT ?", limit)]
+    for rid in rids:
+        match_receipt_items(store, rid, text_engine)
+    return len(rids)
 
 
 def confirm_match(store, item_id, product_id=None, new_product=None, skip=False):
@@ -142,11 +166,12 @@ def shopping_list(store, today=None):
 
 def product_summary(store, p):
     h = history(store, p["id"])
-    img = store.one("SELECT id FROM images WHERE product_id = ? ORDER BY id LIMIT 1", p["id"])
+    img = store.one("SELECT id, turn FROM images WHERE product_id = ? ORDER BY position, id LIMIT 1", p["id"])  # main photo
     conf = json.loads(p["confidence"]) if p.get("confidence") else {}
     return {"id": p["id"], "name": p["name"], "brand": p["brand"], "size": p["size"], "status": p["status"],
             "bucket": p.get("bucket"), "suspect": [f for f in ("name", "brand", "size") if conf.get(f, 1) < 0.9]
             if p["status"] == "review" else [],
-            "image_url": f"/api/images/{img['id']}" if img else None, "purchases": len(h),
+            "image_url": f"/api/images/{img['id']}" if img else None, "image_id": img["id"] if img else None,
+            "image_turn": img["turn"] if img else 0, "purchases": len(h),
             "last_bought": h[0]["date"] if h else None, "last_price": h[0]["line_total"] if h else None,
             "last_store": h[0]["merchant"] if h else None, "url": f"/products/{p['id']}"}

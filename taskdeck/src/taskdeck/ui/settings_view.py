@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 import flet as ft
@@ -20,7 +21,8 @@ class JobSettingsScreen:
         self.app = app
         self.plugin = plugin
         values = plugin.resolve_settings(app.job_settings(plugin.id))
-        self.fields = {f.name: FieldControl(f, values.get(f.name)) for f in plugin.settings}
+        self.saved_keys = {f.name: str(values.get(f.name) or "") for f in plugin.settings if f.credential}
+        self.fields = {f.name: FieldControl(self._shared_help(f), values.get(f.name)) for f in plugin.settings}
         # What Test settings / Save found: what works, what doesn't and why.
         self.report = ft.Column(spacing=6)
         self.test_button = ft.OutlinedButton("Test settings", icon=ft.Icons.FACT_CHECK_OUTLINED, height=48,
@@ -34,7 +36,9 @@ class JobSettingsScreen:
             ),
             spacing=16,
             controls=[
-                ft.Text("Stored only on this device.", color=ft.Colors.ON_SURFACE_VARIANT),
+                ft.Text("Stored only on this device. A key is stored once and shared by every job that uses it.",
+                        color=ft.Colors.ON_SURFACE_VARIANT),
+                *self._conflict_notes(),
                 *[fc.control for fc in self.fields.values()],
                 *self._actions(),
                 self.test_button,
@@ -47,6 +51,37 @@ class JobSettingsScreen:
                 ),
             ],
         )
+
+    def _others(self, field) -> list[str]:
+        """Titles of the other jobs that use this setting's credential."""
+        if not field.credential or not getattr(self.app, "vault", None):
+            return []
+        vault, sid = self.app.vault, self.plugin.settings_id
+        titles = []
+        for other in vault.users(vault.credential(sid, field.name)):
+            if other != sid:
+                p = self.app.registry.get(other)
+                titles.append(p.title if p else other)
+        return titles
+
+    def _shared_help(self, field):
+        others = self._others(field)
+        if not others:
+            return field
+        note = f"Shared with {', '.join(others)}: changing it here changes it there too."
+        return dataclasses.replace(field, help=f"{field.help} {note}".strip())
+
+    def _conflict_notes(self) -> list[ft.Control]:
+        if not any(f.credential for f in self.plugin.settings) or not getattr(self.app, "vault", None):
+            return []
+        vault, sid, out = self.app.vault, self.plugin.settings_id, []
+        for f in self.plugin.settings:
+            name = vault.credential(sid, f.name) if f.credential else ""
+            if name in vault.conflicts:
+                titles = [self.app.registry.get(s).title if self.app.registry.get(s) else s for s in vault.conflicts[name]]
+                out.append(ft.Text(f"{f.label}: {', '.join(titles)} have different ones. Each keeps its own until you "
+                                   "save one here, which then becomes the one they all use.", color=ft.Colors.ERROR))
+        return out
 
     def current_values(self) -> dict:
         return {name: (fc.value.strip() if isinstance(fc.value, str) else fc.value) for name, fc in self.fields.items()}
@@ -95,6 +130,38 @@ class JobSettingsScreen:
         self._store(self.plugin.clean_settings(self.current_values()), "Settings saved (not working yet)")
 
     def _store(self, values: dict, message: str) -> None:
+        cleared = [f for f in self.plugin.settings
+                   if f.credential and self.saved_keys.get(f.name) and not str(values.get(f.name) or "").strip()]
+        if cleared:
+            self._ask_remove(cleared, values, message)
+            return
+        self._save(values, message)
+
+    def _ask_remove(self, cleared, values: dict, message: str) -> None:
+        """A blank key field keeps the saved key; removing one is asked for, since other jobs may use it."""
+        vault, sid = self.app.vault, self.plugin.settings_id
+        lines = []
+        for f in cleared:
+            others = self._others(f)
+            lines.append(f"• {f.label}" + (f" (also used by {', '.join(others)})" if others else ""))
+
+        def keep(e=None):
+            self.app.page.pop_dialog()
+            self._save(values, message)
+
+        def remove(e=None):
+            self.app.page.pop_dialog()
+            for f in cleared:
+                self.app.remove_credential(vault.credential(sid, f.name))
+            self._save(values, message)
+
+        self.app.page.show_dialog(ft.AlertDialog(
+            title=ft.Text("Remove the saved key?"),
+            content=ft.Text("You emptied:\n" + "\n".join(lines) + "\n\nKeep it, or remove it from this device?"),
+            actions=[ft.TextButton("Remove", on_click=remove), ft.FilledButton("Keep it", on_click=keep)],
+        ))
+
+    def _save(self, values: dict, message: str) -> None:
         self.app.save_job_settings(self.plugin.id, values)
         self.app.toast(message)
         self.app.back()
@@ -142,5 +209,6 @@ class JobSettingsScreen:
 
     def reset(self, e=None) -> None:
         for fc in self.fields.values():
-            fc.value = fc.field.default
+            if not fc.field.secret:  # never clears a key
+                fc.value = fc.field.default
         self.view.update()

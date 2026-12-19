@@ -44,17 +44,24 @@ class FieldControl:
                 spacing=4,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             )
+        # A FILES field in a group takes the files for the whole box: its list shows only once it has some.
+        self._intake = field.kind == FieldKind.FILES and bool(getattr(field, "group", ""))
         if field.kind in (FieldKind.FILE, FieldKind.FILES):
-            button = "Add…" if field.kind == FieldKind.FILES else "Browse…"
+            button = "Add files…" if self._intake else "Add…" if field.kind == FieldKind.FILES else "Browse…"
             buttons = [ft.TextButton(button, icon=ft.Icons.FOLDER_OPEN, on_click=self._browse)]
             if field.camera and camera:
                 buttons.insert(0, ft.FilledTonalButton("Take photos", icon=ft.Icons.PHOTO_CAMERA_OUTLINED,
                                                        on_click=lambda e: self._camera_with(self)))
+            extra: list[ft.Control] = [self.thumbs] if field.preview else []
+            if self._intake and field.help:  # the box's help, shown while the list is hidden too
+                self.input.helper = None
+                extra.append(ft.Text(field.help, size=12, color=ft.Colors.ON_SURFACE_VARIANT))
             self.control = ft.Column(
-                [self.input, ft.Row(buttons)] + ([self.thumbs] if field.preview else []),
+                [self.input, ft.Row(buttons)] + extra,
                 spacing=4,
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             )
+            self._show_intake()
             if field.preview:
                 self.refresh_thumbnails()
         if field.importable:
@@ -67,6 +74,10 @@ class FieldControl:
                 horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             )
         self._on_change = on_change
+
+    def _show_intake(self) -> None:
+        if getattr(self, "_intake", False):
+            self.input.visible = bool(str(self.input.value or "").strip())
 
     def refresh_thumbnails(self) -> None:
         """Redraw the thumbnails when the chosen files changed (preview fields only)."""
@@ -90,6 +101,7 @@ class FieldControl:
     @value.setter
     def value(self, v: Any) -> None:
         self.input.value = v if isinstance(self.input, ft.Switch) else display(v)
+        self._show_intake()
         self.refresh_thumbnails()
 
     async def _paste(self, e) -> None:
@@ -108,6 +120,7 @@ class FieldControl:
                 lines.append(path)
             path = "\n".join(lines)
         self.input.value = path
+        self._show_intake()
         self.input.update()
         self.refresh_thumbnails()
         if self._on_change:
@@ -128,6 +141,7 @@ class FieldControl:
             lines = [line for line in str(self.input.value or "").splitlines() if line.strip()]
             lines += [p for p in paths if p not in lines]
             self.input.value = "\n".join(lines)
+        self._show_intake()
         self.input.update()
         self.refresh_thumbnails()
         if self._on_change:

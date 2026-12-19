@@ -4,7 +4,8 @@
     python budget/web.py --port 8091
 
 GET /api/transactions?since=YYYY-MM-DD is a read-only JSON feed of balances and transactions, for the
-TaskDeck budget jobs.
+TaskDeck budget jobs. POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
+checked, its account worked out when not given, and they're all stored or none.
 
 An upload is checked (a Bank of America export whose running balance fits the account), archived and
 stored right away; categorizing follows in the background. The watcher still handles files saved into the
@@ -12,6 +13,7 @@ drop folder. No login: keep it on the home network / Tailscale.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -27,13 +29,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import budget  # noqa: E402
 
 MAX_BYTES = 10 * 1024 * 1024
-ACCOUNTS = ["checking", "bills", "savings"]
-# Words in a file name that say which account it is (lowercase). Used to warn before a mismatched upload.
-ACCOUNT_HINTS = {
-    "checking": ["daily", "checking", "chk"],
-    "bills": ["bill"],
-    "savings": ["sav"],
-}
+ACCOUNTS = budget.ACCOUNTS
+ACCOUNT_HINTS = budget.ACCOUNT_HINTS  # file-name words per account: the page warns before a mismatched upload
+MAX_BATCH_BYTES = 3 * MAX_BYTES * 4 // 3 + 4096  # three exports, base64 in JSON
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -168,6 +166,8 @@ def make_handler(opts):
 
         def do_POST(self):
             url = urlparse(self.path)
+            if url.path == "/api/upload":
+                return self.api_upload()
             if url.path != "/upload":
                 return self.message(404, "not found")
             q = parse_qs(url.query)
@@ -178,6 +178,8 @@ def make_handler(opts):
             if not 0 < size <= MAX_BYTES:
                 return self.message(400, "empty file, or larger than 10 MB")
             data = self.rfile.read(size)
+            if budget.is_empty_export(data):
+                return self.message(200, "no transactions in this download: nothing to store")
 
             name = re.sub(r"[^A-Za-z0-9._-]", "_", Path(q.get("name", ["upload"])[0]).stem)[:60] + ".csv"
             force = q.get("force", [""])[0] == "1"
@@ -200,6 +202,40 @@ def make_handler(opts):
                   flush=True)
             threading.Thread(target=refresh, daemon=True).start()
             self.message(200, f"stored as {budget.describe(imp)}")
+
+        def api_upload(self):
+            """A batch of exports, all stored or none (TaskDeck's Upload bank exports job). JSON body:
+            {"files": [{"name", "data" (base64), "account" (or null: work it out)}], "force", "dry_run"}."""
+            size = int(self.headers.get("Content-Length") or 0)
+            if not 0 < size <= MAX_BATCH_BYTES:
+                return self.message(400, "empty request, or larger than three 10 MB files")
+            try:
+                body = json.loads(self.rfile.read(size))
+                files = [{"name": Path(str(f.get("name") or "upload.csv")).name,
+                          "account": f.get("account") or None,
+                          "data": base64.b64decode(f["data"])} for f in body["files"]]
+            except (ValueError, KeyError, TypeError) as e:
+                return self.message(400, f"bad request: {e}")
+            if not files:
+                return self.message(400, "no files")
+            bad = [f["account"] for f in files if f["account"] and f["account"] not in ACCOUNTS]
+            if bad:
+                return self.message(400, f"unknown account {bad[0]!r}")
+            dry_run = bool(body.get("dry_run"))
+            db = budget.connect(opts.db)
+            try:
+                with budget.LOCK:
+                    ok, results = budget.upload_batch(db, files, force=bool(body.get("force")), dry_run=dry_run)
+            except Exception as e:
+                return self.message(500, f"not saved: {e}")
+            finally:
+                db.close()
+            stored = [r for r in results if r["status"] == "stored"]
+            for r in stored:
+                print(f"upload: {r['name']}: {r['message']}", flush=True)
+            if stored:
+                threading.Thread(target=refresh, daemon=True).start()
+            self.reply(200 if ok else 409, json.dumps({"ok": ok, "dry_run": dry_run, "results": results}))
 
         def log_message(self, *a):
             pass

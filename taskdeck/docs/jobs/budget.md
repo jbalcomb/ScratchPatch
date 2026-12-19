@@ -1,6 +1,6 @@
 # Budget job
 
-One job, **Update budget** (in the **Money** category), that brings together:
+**Update budget** (in the **Money** category) brings together:
 
 * the budget sheet's tabs you edit in Google Sheets: **SnapShot** (income and expense lines), **Exceptions**
   (charges set aside or disputed), **Cash** (cash the bank can't see) and the rows you type on **TimeLine**, and
@@ -32,7 +32,8 @@ from its account into it, an ATM deposit moves it back, and the **Cash** tab rec
 The Cash side is dated the day it was made, from the date in the bank's description ("ATM 11/04"), while the
 bank side keeps its posting date so it stays in step with the bank's running balance. (No date there, or one
 after the posting date or more than 10 days before it: the posting date.) Within a day, cash comes in before
-it goes out, so cash withdrawn and spent the same day never shows as negative.
+it goes out, so cash withdrawn and spent the same day never shows as negative. Pending rows typed on TimeLine
+are ordered the same way (a pending deposit before the transfers it pays for).
 Rent's money is kept in **Bills** and its cash comes out of **Daily** (its ATM card): on each rent day the
 projection moves it from Bills to Daily and withdraws it, unless an ATM withdrawal for it (at least the rent)
 already happened in the week before.
@@ -40,8 +41,10 @@ already happened in the week before.
 **Cash tab** (hand-entered): Date, Description, Amount (+ in, − out), Line, Note. Line is the SnapShot line it
 counts against (Rent, Groceries…), or blank. Its first row is the cash on hand when you start it; from that day on,
 Cash is that plus every entry and every ATM withdrawal (minus deposits). With no entries Cash starts at $0.
-A cash bill (rent) counts as paid only when the Cash tab has it on its line; one that's due and not entered shows
-as *not paid* and isn't projected (it's a debt: the **Debts** tab, which the code doesn't read). Entries count
+A cash bill (rent) counts as paid only when the Cash tab has it on its line (Rent, or Back Rent). A Note that names a
+month ("October's") says which month it pays, whenever it was paid; without one, the month it's dated in. A month
+paid after its day (plus 3 days) shows *paid late*; one not paid shows *late: not paid* and isn't projected (it's a
+debt: the **Debts** tab, which the code doesn't read). Entries count
 everywhere bank transactions do: against their line, in the weekly targets, and as actual rows on the timeline.
 
 ## How a transaction is tied to a budget line
@@ -52,8 +55,10 @@ By name. A SnapShot line's name is also a **category** in the budget service's `
 exactly the same name, then `categorize` on the workstation (or upload anything). A rule can be limited to one
 account, e.g. `[bills] Monthly Maintenance Fee = BofA Fee - Bills`.
 
-SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills) and **Bills funding**:
-the weekly transfer from Daily to Bills, typed in the Weekly column. The code reads only Bills funding.
+SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills), **Bills funding** (the
+weekly transfer from Daily to Bills) and any other weekly transfer, such as **Savings** (`Daily → Save`, `Weekly`,
+`Fri`, amount in the Weekly column). A top row is a transfer when its Account cell names two accounts with an arrow
+(`→` or `->`); its Day of Period is the weekday (Wednesday when blank). The totals rows are ignored.
 
 SnapShot: an **Income** section, then an **Expense** section, each starting with a header row whose first cell is
 "Income" or "Expense". Columns used, found by their header: **Status**, **Account**, **Periodicity**,
@@ -107,18 +112,28 @@ from three places, and the more official one replaces the other:
 
 A row is replaced when a more official one is in the same account for the same amount, dated the same day or
 later (a purchase posts a day or two after it's made). The rows the job wrote last time match their own bank
-transactions, so they're replaced too; whatever is left over is yours and stays. A typed row's balance carries on
+transactions, so they're replaced too; whatever is left over is yours and stays. A Cash row on TimeLine with the
+same date and description as a Cash tab entry but another amount is that entry from before its amount was
+changed, so it's dropped too.
+
+**Write to sheet checks TimeLine first.** It reads TimeLine again and writes nothing if TimeLine has changed since
+the preview was made (run Update budget again), and the run itself stops if a row typed there that nothing
+replaced would be missing from what it writes. A typed row's balance carries on
 top of the bank's running balance, so the balances match the bank's screen rather than the export. A typed row
 counts like any other transaction: against its SnapShot line (its Category, or a Description that is a line's
-name) and in the weekly targets. Rows older than the window drop off.
+name) and in the weekly targets. Dated after the bank data ends, it also stands in for what would be expected that
+week: a pending Instacart deposit for the baseline, a pending transfer from Daily to Bills for Bills funding (Daily to Save for Savings), and
+pending spending comes off the week's target. On Projected and ThisWeek it's marked **Pending** (not Actual) until
+the bank posts it. Rows older than the window drop off.
 
 **Projected**: the same history, then the expected rows through the end of next month (newest first), with an
 **Actual / Expected** column:
 * bills on their day, unless already paid (or disputed) that month; yearly lines on their date; a cash bill due
   and not paid isn't projected (it's a debt);
 * income lines on their weekday at the baseline;
-* **Bills funding** every Wednesday: a row out of Daily and a row into Bills (this week's only when no transfer from
-  Daily to Bills is in yet);
+* **Bills funding**, **Savings** and any other transfer line on its weekday: a row out of one account and a row
+  into the other (a week's only when no transfer between those accounts is in that week yet, from the bank or typed
+  as pending);
 * spending: each week's target on its Wednesday, and for the current week only what's left of it;
 * rent: its money is kept in Bills, so it's moved from Bills to Daily, withdrawn at the ATM (Daily's card) into
   Cash, then paid from Cash (unless an ATM withdrawal for it already happened that week);
@@ -127,11 +142,53 @@ name) and in the weekly targets. Rows older than the window drop off.
 The result on the phone says each account's lowest point, and for one that goes negative, the day and how much to move in (or
 take out in cash) before then.
 
+## Upload bank exports
+
+A second job in **Money**, using the same settings (only the budget service address). The downloads go in one
+**Bank exports** box with a row each for **Daily**, **Bills** and **Save**:
+
+* **Add files…** (on the box) takes any number of downloads (`stmt.csv`, `stmt 2.csv`, ...). They're listed under
+  the rows as *Not sorted yet* until **Check files**, which has the service work out each one's account from its
+  running balance (the file name only deciding a tie) and moves it to its row.
+* **Browse…** on a row picks that account's file yourself (checked against its running balance).
+* **Skip the balance check**: for a file in Daily, Bills or Save that doesn't carry on from what's stored (days
+  missing between downloads).
+
+Check files stores nothing; it shows what each file is. If any file is refused, nothing is uploaded and the files
+it could place are still moved to their rows. A download with no transactions is shown as such and stores
+nothing. **Upload** stores the checked files; then the **Update budget** button opens Update budget and runs it.
+Every match is logged on the service ([budget/README.md](../../../budget/README.md), Upload from TaskDeck).
+
+On TaskDeck Desktop, drag the downloads from Explorer onto the box: it lights up while they're over it, and the
+drop runs Check files and, when every file fits, Upload, with no button to press (`on_drop = "commit"`). A file
+dropped right on a row is that account's.
+
 ## ThisWeek
 
-Run the job after the Wednesday-morning update (exports uploaded). This budget week, Wednesday to Tuesday: each income,
+Run the job after the Wednesday-morning update (exports uploaded with **Upload bank exports**). This budget week, Wednesday to Tuesday: each income,
 expense and transfer with every account's balance (actual where the bank has it, expected otherwise), then the
 three weeks after: income, expenses and the balances at the end of each week. It is a slice of the same projection as Projected.
+
+## Savings
+
+What has been saved toward the weekly goal, week by week. The goal is SnapShot's transfer line into Save
+(Savings, `Daily → Save`). Columns A to J are written by the job; the rest of the tab is yours:
+
+| L | M | N | O |
+|---|---|---|---|
+| Stretch goal | $200.00 | | |
+| Started | 11/25/2026 | | |
+| Date | Amount | Used for | Note |
+| 12/16/2026 | $450.00 | Back rent | November's |
+
+* **Money into Save** counts as saved. **Money out of Save** counts against it (borrowed: owed back), unless it's
+  listed under Date/Amount as a **qualified use** (back rent catch-up; the new cell phone on 11/30). A listed use is matched to a withdrawal
+  from Save of the same amount within a week of its date; one with no withdrawal yet shows as "not in Save yet".
+* **Started** is the first budget week counted (blank: the earliest week with Save data). **Stretch goal** is
+  optional.
+* Each week (newest first): Saved (since Started), Goal (the weekly goal times the weeks), Ahead / behind,
+  Deposited, Borrowed, Qualified uses, Saved that week, then the stretch goal's columns.
+* Pending transfers typed on TimeLine count, like everywhere else.
 
 ## One-time setup
 

@@ -21,7 +21,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from crossmess.gateway import ORIGIN_KINDS, Token
 
-CONFIG_DIR = Path.home() / ".config" / "courier"
+# CROSSMESS_CONFIG moves it, e.g. to /config inside the container.
+CONFIG_DIR = Path(os.environ.get("CROSSMESS_CONFIG") or Path.home() / ".config" / "courier")
 NAME = r"[a-z0-9][a-z0-9_-]{0,47}"
 
 

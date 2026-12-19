@@ -12,7 +12,7 @@ from taskdeck.core import WIFI_ONLY, Field, JobPlugin, Pipeline, Problem, Result
 from taskdeck.shared import service, steps
 
 DEFAULT_URL = "https://pdf-parser.tailc54221.ts.net"  # the Tailscale Service "pdf-parser" on the AI Workstation
-MAX_MB = 200
+MAX_MB = 512  # only for a service too old to report its own limit (max_upload_mb in /api/health)
 UPLOAD_TIMEOUT = 300
 POLL_SECONDS = 3
 WAIT_SECONDS = 20 * 60  # then the result says it's still parsing and links the job page
@@ -28,19 +28,43 @@ def service_configured(ctx):
     SERVICE.check_url(ctx.settings)
 
 
+_limits: dict[str, int] = {}  # service address -> the largest upload it takes, in MB (from its health check)
+
+
+def _remember_limit(settings: dict, health: dict | None) -> int | None:
+    mb = (health or {}).get("max_upload_mb")
+    if isinstance(mb, int) and not isinstance(mb, bool) and mb > 0:
+        _limits[base_url(settings)] = mb
+        return mb
+    return None
+
+
+def upload_limit_mb(settings: dict) -> int:
+    """The service's own upload limit: as its health check reported it when the job opened, or asked for now;
+    MAX_MB if it can't be found out (an older service, or no answer in time)."""
+    known = _limits.get(base_url(settings))
+    if known:
+        return known
+    health, _ = SERVICE.health(settings)
+    return _remember_limit(settings, health) or MAX_MB
+
+
 @step(Stage.VALIDATE)
 def read_pdf(ctx):
     path = Path(str(ctx["pdf"])).expanduser()
     if path.suffix.lower() != ".pdf":
         raise StepError(f"{path.name} isn't a .pdf file.")
     try:
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            if not f.read(4).startswith(b"%PDF"):
+                raise StepError(f"{path.name} doesn't look like a PDF.")
+        limit = upload_limit_mb(ctx.settings)
+        if size > limit * 2**20:  # checked before reading it all into memory, and before sending anything
+            raise StepError(f"{path.name} is {size / 2**20:.0f} MB; the PDF parser service takes at most {limit} MB.")
         data = path.read_bytes()
     except OSError as exc:
         raise StepError(f"Can't read {path}: {exc.strerror or exc}") from None
-    if not data.startswith(b"%PDF"):
-        raise StepError(f"{path.name} doesn't look like a PDF.")
-    if len(data) > MAX_MB * 2**20:
-        raise StepError(f"{path.name} is {len(data) / 2**20:.0f} MB; the service takes at most {MAX_MB} MB.")
     ctx["upload"] = [("pdf", path.name, data)]
 
 
@@ -169,6 +193,7 @@ class PdfParserJob(JobPlugin):
         health, problems = SERVICE.health(settings)
         if problems:
             return problems
+        _remember_limit(settings, health)
         vision = health.get("vision") or {}
         if vision.get("state") == "unavailable":
             problems.append(Problem(f"The vision model isn't available ({vision.get('message') or 'no answer'}); "

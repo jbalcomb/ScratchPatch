@@ -18,6 +18,8 @@ Transfer = Transfer
 VERIZON = Phone Payment
 EXETERFINA = Car Payment
 PROG DIRECT INS = Car Insurance
+# The yearly fee reads like the monthly one: told apart by its amount
+PLANET FITNESS $52.31 = Planet Fitness Annual Fee
 PLANET FITNESS = Planet Fitness
 GOOGLE *GOOGLE = Google Gemini
 # Same plan, billed under a new name from October 2026
@@ -65,7 +67,7 @@ WM SUPERCENTER = Groceries
 # Entertainment
 SHARON SPEEDW = Entertainment
 WORLD RACING = Entertainment
-SKYWORKAI = Entertainment
+SKYWORKAI = Skywork AI
 
 # Dining Out
 CHIPOTLE = Dining Out
@@ -90,7 +92,11 @@ AUTOZONE = Car
 ADVANCE AUTO = Car
 
 # Shopping and health
+# The phone itself (bought 11/30/2026), not the monthly bill
+CELLULAR SALES = Cell Phone Device
 AMAZON PRIME = Amazon Prime
+# Crunchyroll's yearly charge (through Amazon) is "AMAZON DIGITAL" on Bills; on Daily it stays Shopping
+[bills] AMAZON DIGITAL = Crunchy Roll
 AMAZON = Shopping
 CVS = Pharmacy
 WALGREENS = Pharmacy

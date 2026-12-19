@@ -11,7 +11,7 @@ import urllib.parse
 import pytest
 
 from taskdeck.jobs import photo_ocr
-from taskdeck.jobs.photo_ocr import api, items, lists, notes, photos, reconcile
+from taskdeck.jobs.photo_ocr import api, find, items, lists, notes, photos, reconcile
 from taskdeck.shared import http
 
 RECEIPT = {"id": 17, "status": "parsed", "bucket": "review", "merchant": "Giant Eagle", "purchase_date": "2026-10-12",
@@ -65,6 +65,8 @@ class FakeService:
         self.health = {"ok": True, "immich": True, "engines": ["qwen3-vl-8b"], "version": 1}
         self.readings = {"/api/receipts/17": READ_RECEIPT, "/api/products/26": READ_PRODUCT}
         self.pending_polls, self.polls = 2, {}
+        self.known = {}  # content hash -> where the service has the photo (POST /api/photos/known)
+        self.known_requests = []
         fake = self
 
         class Handler(http_server.BaseHTTPRequestHandler):
@@ -79,7 +81,8 @@ class FakeService:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 req = {"method": method, "path": parts.path, "query": dict(urllib.parse.parse_qsl(parts.query)),
                        "content_type": self.headers.get("Content-Type", ""), "body": body}
-                fake.requests.append(req)
+                # the "which do you have?" question is kept apart, so tests see the uploads first
+                (fake.known_requests if parts.path == "/api/photos/known" else fake.requests).append(req)
                 status, answer = fake.errors.get(f"{method} {parts.path}") or fake.answer(req)
                 data = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
                 self.send_response(status)
@@ -99,6 +102,9 @@ class FakeService:
         path, method = req["path"], req["method"]
         if path == "/api/health":
             return 200, self.health
+        if path == "/api/photos/known":
+            asked = json.loads(req["body"])["hashes"]
+            return 200, {"known": {h: w for h, w in self.known.items() if h in asked}}
         if path == "/api/summary":
             return 200, SUMMARY
         if path == "/api/receipts" and method == "GET":
@@ -169,7 +175,8 @@ def run(plugin, settings, **inputs):
 def test_plugins_share_one_settings_set_and_category():
     ids = [p.id for p in photo_ocr.PLUGINS]
     assert ids == ["photo_ocr_capture", "photo_ocr_review", "photo_ocr_unmatched", "photo_ocr_product_photo",
-                   "photo_ocr_shopping", "photo_ocr_reconcile", "photo_ocr_handwritten_note", "photo_ocr_cork_board"]
+                   "photo_ocr_find_product", "photo_ocr_shopping", "photo_ocr_reconcile", "photo_ocr_handwritten_note",
+                   "photo_ocr_cork_board"]
     assert {p.settings_id for p in photo_ocr.PLUGINS} == {"photo_ocr_capture"}
     assert {p.category for p in photo_ocr.PLUGINS} == {"Photo OCR"}
     assert all(p.settings == api.SETTINGS for p in photo_ocr.PLUGINS)
@@ -506,7 +513,7 @@ def test_receipt_field_offers_the_camera():
     [field] = [f for f in photos.CAPTURE.fields if f.name == "photos"]
     assert field.camera == "receipt" and field.preview
     [product_field] = photos.PRODUCT.fields
-    assert product_field.camera == ""  # products: the camera later
+    assert product_field.camera == "page"  # products: the plain camera
 
 
 def test_receipt_result_says_why_and_lists_the_items(service, settings, tmp_path):
@@ -629,3 +636,117 @@ def test_note_fields_offer_the_plain_camera():
     assert by_name["photos"].camera == "page" and by_name["photos"].grouped == "note"
     board = {f.name: f for f in notes.BOARD.fields}
     assert board["photos"].camera == "page" and not board["photos"].grouped and board["board"].required
+
+
+
+# ---- photos already sent are not uploaded again --------------------------------------------------------
+
+def known_as(service, path, kind, id_, url):
+    from taskdeck.shared import photos as shared
+    with open(path, "rb") as f:
+        service.known[shared.content_hash(f.read())] = {"kind": kind, "id": id_, "url": url}
+
+
+def uploads(service):
+    return [r["path"] for r in service.requests if r["method"] == "POST" and r["path"] != "/api/photos/known"]
+
+
+def test_a_receipt_photo_already_sent_is_not_uploaded(service, settings, tmp_path):
+    a, b = photo_files(tmp_path, "a.jpg", "b.jpg").splitlines()
+    known_as(service, a, "receipt", 12, "/review/12")
+    report = run(photos.CAPTURE, settings, photos=f"{a}\n{b}")
+    assert not report.ok and uploads(service) == []
+    assert report.error == f"a.jpg was already sent: receipt #12 ({service.url}/review/12). Nothing was uploaded."
+
+
+def test_products_already_sent_are_skipped_and_the_rest_go(service, settings, tmp_path, monkeypatch):
+    monkeypatch.setattr(photos, "READ_TIMEOUT_SECONDS", 0.2)
+    service.pending_polls = 0
+    a, b = photo_files(tmp_path, "milk.jpg", "eggs.jpg").splitlines()
+    known_as(service, b, "product", 5, "/products/5")
+    report = run(photos.PRODUCT, settings, photos=f"{a}\n\n{b}")
+    assert report.ok, report.error
+    assert uploads(service) == ["/api/products"]  # milk only
+    assert ("Product 2", f"not sent: eggs.jpg was already sent: product #5 ({service.url}/products/5)") in report.result.rows
+
+
+def test_a_note_already_sent_is_said_and_not_uploaded(service, settings, tmp_path):
+    [a] = photo_files(tmp_path, "page.jpg").splitlines()
+    known_as(service, a, "note", 40, "/notes/40")
+    report = run(notes.NOTE, settings, photos=a)
+    assert not report.ok and uploads(service) == []
+    assert report.error == f"page.jpg was already sent: note #40 ({service.url}/notes/40)"
+
+
+def test_an_older_service_without_the_question_still_gets_the_photos(service, settings, tmp_path):
+    service.errors["POST /api/photos/known"] = (404, {"error": "nothing at /api/photos/known"})
+    report = run(photos.CAPTURE, settings, photos=photo_files(tmp_path, "r.jpg"))
+    assert report.ok, report.error
+    assert uploads(service) == ["/api/receipts"] and len(service.known_requests) == 1
+
+
+def test_the_checksum_matches_the_service():
+    """The same bytes as photo-ocr's tests (photohash.TEST_JPEG): the phone and the service agree."""
+    from taskdeck.shared import photos as shared
+    assert shared.content_hash(shared.TEST_JPEG) == shared.TEST_JPEG_HASH == \
+        "jpeg:f77063059e61274863b1f2d6d3cb2a43d4160d8bcf9cc3230d0e16d18a6ca5d0"
+    assert shared.content_hash(b"not a jpeg").startswith("file:")
+
+
+
+# ---- find product --------------------------------------------------------------------------------------
+
+CATALOG = [{"id": 5, "name": "Whole milk", "brand": "Great Value", "size": "1 gal", "upc": "036000291452", "purchases": 3,
+            "status": "ready", "image_url": "/api/images/50", "image_turn": 90, "url": "/products/5"},
+           {"id": 7, "name": "Jeans", "brand": "Levi's", "size": "34W 32L", "upc": None, "purchases": 0,
+            "status": "review", "image_url": None, "url": "/products/7"}]
+
+
+def catalog_service(service, products):
+    plain = service.answer
+
+    def answer(req):
+        if req["path"] == "/api/products" and req["method"] == "GET":
+            return 200, {"products": products}
+        if req["path"].startswith("/api/images/"):
+            return 200, b"\xff\xd8 thumbnail of " + req["path"].encode() + b" " + json.dumps(req["query"]).encode()
+        return plain(req)
+
+    service.answer = answer
+
+
+def test_find_product_shows_matches_by_their_main_photo(service, settings):
+    catalog_service(service, CATALOG)
+    report = run(find.PLUGIN, settings, query="milk")
+    assert report.ok, report.error
+    assert service.requests[0]["query"] == {"q": "milk"}
+    r = report.result
+    assert r.title == "2 products match “milk”"
+    assert r.rows == [("#5 Great Value Whole milk 1 gal", f"UPC 036000291452 · bought 3× · {service.url}/products/5"),
+                      ("#7 Levi's Jeans 34W 32L", f"to check · {service.url}/products/7")]
+    assert r.images == [b'\xff\xd8 thumbnail of /api/images/50 {"w": "400", "t": "90"}']  # upright, small
+
+
+def test_find_product_when_nothing_matches(service, settings):
+    catalog_service(service, [])
+    report = run(find.PLUGIN, settings, query="caviar")
+    assert report.ok and report.result.title == "No product matches “caviar”"
+    assert report.result.text == "Not in the catalog yet: add it with Product photo."
+
+
+def test_a_missing_thumbnail_still_lists_the_product(service, settings):
+    catalog_service(service, CATALOG[:1])
+    service.errors["GET /api/images/50"] = (404, {"error": "no image 50"})
+    report = run(find.PLUGIN, settings, query="")
+    assert report.ok and report.result.title == "1 product in the catalog" and report.result.images == []
+
+
+def test_product_camera_photos_go_once_sent(service, settings, tmp_path, monkeypatch):
+    from taskdeck.shared import files as storage
+    monkeypatch.setenv("TASKDECK_DATA_DIR", str(tmp_path / "app"))
+    monkeypatch.setattr(photos, "READ_TIMEOUT_SECONDS", 0.2)
+    shot = storage.camera_dir() / "product-1.jpg"
+    shot.write_bytes(b"camera product photo")
+    report = run(photos.PRODUCT, settings, photos=str(shot))
+    assert report.ok, report.error
+    assert not shot.exists()

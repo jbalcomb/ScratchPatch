@@ -554,7 +554,7 @@ def test_pages_get_smaller_copies_of_photos(api):
 
     gallery = api("GET", "/products")[1].decode()
     assert '${p.image_url}?w=400' in gallery and 'loading="lazy"' in gallery
-    assert '?w=1200' in api("GET", "/review/1")[1].decode()
+    assert '?w=${width || 1200}' in api("GET", "/review/1")[1].decode()
 
 
 def test_load_times_are_logged_and_summarized(api, caplog):
@@ -753,6 +753,10 @@ def reading(**changes):
     return r
 
 
+def plain(found):
+    return [{k: e[k] for k in ("category", "detail")} for e in found]
+
+
 def cats(found):
     return [e["category"] for e in found]
 
@@ -765,7 +769,7 @@ def test_a_right_reading_has_no_errors():
 def test_a_summary_line_read_as_an_item():
     import errors
     savings = reading(items=reading()["items"] + [{"name": "SAVINGS TOTAL", "price": -2.00}])
-    assert errors.classify(savings, TRUTH, "mdy") == [{"category": "summary_line", "detail": "'SAVINGS TOTAL' -2.00"}]
+    assert plain(errors.classify(savings, TRUTH, "mdy")) == [{"category": "summary_line", "detail": "'SAVINGS TOTAL' -2.00"}]
     subtotal = reading(items=reading()["items"] + [{"name": "SUBTTL", "price": 5.77}])  # its amount says so
     assert cats(errors.classify(subtotal, TRUTH, "mdy")) == ["summary_line"]
     unnamed = reading(items=reading()["items"] + [{"name": "MPERKS", "price": -2.00}])  # the discounts' total
@@ -783,11 +787,11 @@ def test_line_errors_by_category():
     extra = reading(items=items + [{"name": "GUM", "price": 1.00}], total=7.19)  # its own sum balances with it
     assert cats(errors.classify(extra, TRUTH, "mdy")) == ["extra_line", "misread_total"]
     extra = reading(items=items + [{"name": "GUM", "price": 1.00}])
-    assert errors.classify(extra, TRUTH, "mdy") == [{"category": "extra_line", "detail": "'GUM' 1.00"}]
+    assert plain(errors.classify(extra, TRUTH, "mdy")) == [{"category": "extra_line", "detail": "'GUM' 1.00"}]
     missed = reading(items=items[:3])
     assert cats(errors.classify(missed, TRUTH, "mdy")) == ["missed_line"]
     price = reading(items=[{"name": "BANANAS", "price": 1.92}] + items[1:])
-    assert errors.classify(price, TRUTH, "mdy") == [{"category": "misread_price", "detail": "BANANAS: read 1.92, is 1.29"}]
+    assert plain(errors.classify(price, TRUTH, "mdy")) == [{"category": "misread_price", "detail": "BANANAS: read 1.92, is 1.29"}]
     text = reading(items=[{"name": "BANAMAS", "price": 1.29}] + items[1:])
     assert cats(errors.classify(text, TRUTH, "mdy")) == ["misread_text"]
 
@@ -863,3 +867,378 @@ def test_receipts_approved_before_the_error_log_are_compared(api, model):
     assert api.svc.log_reviewed_errors() == 1
     assert [x["receipt_id"] for x in api.svc.store.q("SELECT receipt_id FROM reading_reviews")] == [1]
     assert "error log" in api.svc.work_once()
+
+
+def test_the_prompt_keeps_lines_printed_twice():
+    import parsing
+    assert "the same text on two lines is two items" in parsing.PROMPT
+    assert "a line that appears in two photos is still one line" not in parsing.PROMPT
+
+
+def test_a_line_printed_twice_and_read_once():
+    import errors
+    known = {"meijer": "mdy"}
+    once = reading(total=7.48)  # BANANAS printed twice (the total counts both), read once
+    [s] = [c for c in checks.assess(once, {}, known)["checks"] if c["name"] == "sum"]
+    assert not s["ok"] and s["fix"]["add"] == [{"name": "BANANAS", "price": 129}] and "remove" not in s["fix"]
+    twice = dict(TRUTH, total=748, items=TRUTH["items"] + [TRUTH["items"][0]])
+    assert errors.classify(once, twice, "mdy") == [
+        {"category": "repeat_merged", "detail": "'BANANAS' 1.29"}]
+    other = dict(TRUTH, total=748, items=TRUTH["items"] + [{"name": "GUM", "quantity": None, "price": 129}])
+    assert [e["category"] for e in errors.classify(once, other, "mdy")] == ["missed_line"]
+
+
+def test_saving_runs_the_checks_again_on_the_receipt_as_edited(api, model):
+    short = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
+    model.receipt = short
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    r = api("GET", "/api/receipts/1")[1]
+    sum_check = next(c for c in r["checks"] if c["name"] == "sum")
+    assert not sum_check["ok"] and sum_check["fix"]["add"] == [{"name": "BANANAS", "price": 129}]
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]} for i in r["items"]]
+    items.append({"raw_text": "BANANAS", "quantity": 1, "line_total": 129})
+    r = api("POST", "/api/receipts/1", {"items": items})[1]
+    assert next(c for c in r["checks"] if c["name"] == "sum") == {
+        "name": "sum", "ok": True, "detail": "items + tax = 8.48, total = 8.48"}
+    assert r["bucket"] == "review" and r["status"] == "parsed"  # how the reading went is kept
+    api("POST", "/api/receipts/1", {"approve": True, "used_fixes": [{"name": "BANANAS", "price": 129}]})
+    [e] = api.svc.store.q("SELECT category, detail, found_by FROM reading_errors")
+    assert e == {"category": "repeat_merged", "detail": "'BANANAS' 1.29", "found_by": "sum check suggestion"}
+
+
+def picks_asked(model):
+    return sum(1 for r in model.requests if "Which of these catalog products" in r[2].decode())
+
+
+def test_approve_never_waits_on_the_model_and_each_line_is_asked_once(tmp_path, model):
+    import timing
+    svc = make_service(tmp_path, model)
+    milk = svc.create_product([("milk.jpg", png(50))])
+    svc.parse_pending_products()
+    model.pick = milk
+    model.receipt = dict(RECEIPT, items=[{"name": "GV WHL MLK GAL", "price": 3.29}], tax=0, total=3.29)
+    rid = capture(svc, 10)
+    svc.parse_pending()
+    assert picks_asked(model) == 1  # reading the receipt (in the background) asks the model once
+    [item] = svc.unmatched_items()
+    assert item["suggestion"]["by"] == "model"
+
+    timing.start()
+    svc.edit(rid, {"approve": True})
+    assert picks_asked(model) == 1  # approving asks nothing: the line was asked about already
+    assert {"checks", "error log", "item matches"} <= {w for w, _ in timing.parts()}
+    assert svc.unmatched_items()[0]["suggestion"]["by"] == "model"  # and its suggestion is kept
+
+    # An edit that changes the lines: new lines are left to the worker, not asked while you wait.
+    svc.edit(rid, {"items": [{"raw_text": "GV 2% MLK GAL", "quantity": 1, "line_total": 329}]})
+    assert picks_asked(model) == 1
+    assert svc.work_once()["item suggestions"] == 1 and picks_asked(model) == 2
+    assert svc.work_once()["item suggestions"] == 0 and picks_asked(model) == 2  # once per line
+    assert svc.unmatched_items()[0]["suggestion"] == {"product_id": milk, "name": "Great Value Whole milk 1 gal", "by": "model",
+                                                       "score": 0.7}
+
+
+def test_the_review_page_says_it_is_working(api):
+    page = api("GET", "/review/1")[1].decode()
+    assert "busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…')" in page
+
+
+def test_a_line_printed_twice_is_said_plainly_everywhere(api, model):
+    import parsing
+    assert "Never merge or skip a repeated line" in parsing.PROMPT
+    model.receipt = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    s = next(c for c in api("GET", "/api/receipts/1")[1]["checks"] if c["name"] == "sum")
+    # the detail is what TaskDeck's result and the review page show
+    assert s["detail"] == ("items + tax = 7.19, total = 8.48; short by exactly the price of BANANAS (1.29): "
+                           "printed twice, read once?")
+    page = api("GET", "/review/1")[1].decode()
+    assert "function twiceAlert()" in page and "A line may be missing:" in page
+
+
+def test_every_spelling_of_a_store_learns_its_date_order(api, model):
+    svc = api.svc
+    # Two spellings already known as Walmart (approved before; neither knows its date order)
+    svc.store.x("INSERT INTO stores (norm_name, name) VALUES ('walmart', 'Walmart'), ('walmartsupercenter', 'Walmart')")
+    model.receipt = dict(RECEIPT, store="WAL-MART #1234", date_printed="10/04/26")
+    svc.create_receipt([("r.png", png(1))])
+    svc.parse_pending()
+    svc.edit(1, {"merchant": "Walmart", "purchase_date": "2026-10-04", "approve": True})
+    assert {k: v for k, v in svc.known_stores().items() if k.startswith("wal")} == {
+        "walmart": "mdy", "walmartsupercenter": "mdy", "walmart1234": "mdy"}
+    model.receipt = dict(RECEIPT, store="Walmart Supercenter", date_printed="10/05/26")  # another spelling
+    svc.create_receipt([("s.png", png(2))])
+    svc.parse_pending()
+    assert svc.receipt(2)["purchase_date"] == "2026-10-05"
+
+
+def test_receipts_approved_before_teach_their_store_and_waiting_ones_get_their_date(api, model):
+    svc = api.svc
+    model.receipt = dict(RECEIPT, store="Meijer", date_printed="10/25/26")  # reads one way only: month first
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    model.receipt = dict(RECEIPT, store="Meijer", date_printed="10/04/26")  # two ways: waits for review
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    svc.store.x("INSERT INTO stores (norm_name, name) VALUES ('meijer', 'Meijer')")  # as if approved before
+    svc.store.x("UPDATE receipts SET status = 'approved', merchant = 'Meijer' WHERE id = 1")
+    svc.store.x("UPDATE receipts SET merchant = 'Meijer' WHERE id = 2")
+    assert svc.receipt(2)["purchase_date"] is None
+    done = svc.work_once()
+    assert done["date orders"] == 1
+    assert svc.known_stores()["meijer"] == "mdy"
+    r = svc.receipt(2)
+    assert r["purchase_date"] == "2026-10-04"
+    assert next(c for c in r["checks"] if c["name"] == "date")["ok"]
+    assert svc.work_once()["date orders"] == 0  # nothing left to learn
+
+
+# ------------------------------------------------------------ photos: checksums, turning, products' tags and UPC
+
+def jpeg_photo(orientation=1, taken=None, shade=90, size=(40, 20), extra=b""):
+    import io
+    from PIL import Image
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    if taken:
+        exif[0x0132] = taken
+    b = io.BytesIO()
+    Image.new("RGB", size, (shade, 30, 200)).save(b, "JPEG", exif=exif)
+    return b.getvalue() + extra
+
+
+def test_the_checksum_ignores_metadata():
+    import photohash
+    assert photohash.content_hash(photohash.TEST_JPEG) == photohash.TEST_JPEG_HASH  # TaskDeck checks the same
+    a = jpeg_photo()
+    re_tagged = jpeg_photo(orientation=6, taken="2026:01:02 03:04:05")
+    assert a != re_tagged and photohash.content_hash(a) == photohash.content_hash(re_tagged)
+    assert photohash.content_hash(a + b"motion photo video") == photohash.content_hash(a)
+    assert photohash.content_hash(a) != photohash.content_hash(jpeg_photo(shade=91))
+    assert photohash.content_hash(png(1)).startswith("file:")
+
+
+def test_a_re_tagged_photo_is_refused_before_it_is_uploaded(api, model):
+    import photohash
+    svc = api.svc
+    svc.create_receipt([("a.jpg", jpeg_photo())])
+    uploads = len(list((svc.home / "photos").rglob("*.*")))
+    with pytest.raises(ValueError, match=r"a2.jpg is already stored \(receipt #1\)"):
+        svc.create_product([("a2.jpg", jpeg_photo(orientation=8))])
+    assert len(list((svc.home / "photos").rglob("*.*"))) == uploads  # nothing uploaded
+    h = photohash.content_hash(jpeg_photo())
+    status, r = api("POST", "/api/photos/known", {"hashes": [h, "jpeg:unknown"]})
+    assert status == 200 and r == {"known": {h: {"kind": "receipt", "id": 1, "url": "/review/1"}}}
+
+
+def test_photos_stored_before_get_their_checksum(api, model):
+    import photohash
+    svc = api.svc
+    svc.create_receipt([("a.jpg", jpeg_photo())])
+    svc.store.x("UPDATE images SET content_hash = NULL")
+    assert svc.work_once()["photo checksums"] == 1
+    assert svc.store.one("SELECT content_hash FROM images")["content_hash"] == photohash.content_hash(jpeg_photo())
+
+
+def test_turning_a_photo_for_pages_and_readings(api, model):
+    from PIL import Image
+    import io
+    svc = api.svc
+    svc.create_receipt([("a.jpg", jpeg_photo(size=(40, 20)))])
+    before = svc.store.one("SELECT content_hash, cache_path FROM images")
+    assert api("POST", "/api/images/1", {"turn": 90})[1] == {"id": 1, "turn": 90, "receipt_id": 1, "product_id": None}
+    raw = api("GET", "/api/images/1?w=400")[1]
+    assert Image.open(io.BytesIO(raw)).size == (20, 40)
+    assert Image.open(svc.receipt_photos(1)[0]).size == (20, 40)  # the model gets it upright too
+    after = svc.store.one("SELECT content_hash, cache_path FROM images")
+    assert after == before and Image.open(after["cache_path"]).size == (40, 20)  # the photo itself is unchanged
+    assert api("GET", "/api/receipts/1")[1]["images"][0]["turn"] == 90
+    assert api("POST", "/api/images/1", {"turn": 45})[1] == {"error": "turn must be 0, 90, 180 or 270"}
+
+
+def test_a_tag_photo_added_to_a_product_reads_it_again(api, model):
+    svc = api.svc
+    pid = svc.create_product([("front.jpg", jpeg_photo(shade=10))])
+    svc.parse_pending_products()
+    body, ctype = form([("photo", "tag.jpg", jpeg_photo(shade=20))])
+    assert api("POST", f"/api/products/{pid}/photos", body, ctype)[1] == {"id": pid, "photos": 2, "status": "pending"}
+    svc.parse_pending_products()
+    request = json.loads(model.requests[-1][2])
+    assert sum(c["type"] == "image_url" for c in request["messages"][0]["content"]) == 2
+    assert "its tag (a clothing" in request["messages"][0]["content"][-1]["text"]
+
+
+def test_clothing_sizes_and_the_upc(api, model):
+    svc = api.svc
+    model.product = {"kind": "clothing", "name": "Jeans", "brand": "Levi's", "size": "34W 32L", "upc": "036000291452"}
+    jeans = svc.create_product([("tag.jpg", jpeg_photo(shade=110))])
+    svc.parse_pending_products()
+    p = svc.product(jeans)
+    assert (p["kind"], p["size"], p["upc"], p["status"]) == ("clothing", "34W 32L", "036000291452", "ready")
+
+    model.product = {"kind": "packaged", "name": "Jeans", "brand": "Levi's", "size": "XL", "upc": "036000291453"}
+    other = svc.create_product([("tag2.jpg", jpeg_photo(shade=150))])
+    svc.parse_pending_products()
+    p = svc.product(other)
+    assert p["upc"] is None  # a wrong check digit: dropped, not stored
+    assert p["status"] == "review" and any(c["name"] == "size" and not c["ok"] for c in p["checks"])  # packaged: unit
+
+    model.product = {"kind": "clothing", "name": "Jeans", "brand": "Levi's", "size": "34W 32L", "upc": "0036000291452"}
+    twin = svc.create_product([("tag3.jpg", jpeg_photo(shade=190))])
+    svc.parse_pending_products()
+    p = svc.product(twin)
+    upc_check = next(c for c in p["checks"] if c["name"] == "upc")
+    assert not upc_check["ok"] and f"same UPC as product #{jeans}" in upc_check["detail"] and p["status"] == "review"
+
+    status, err = api("POST", f"/api/products/{other}", {"upc": "036000291453"})
+    assert status == 400 and "check digit" in err["error"]
+    assert api("POST", f"/api/products/{other}", {"upc": "4006381333931", "kind": "other"})[1]["upc"] == "4006381333931"
+    svc.merge_products(other, twin)
+    assert svc.product(twin)["upc"] == "0036000291452"  # the product kept keeps its own
+
+
+def test_a_barcode_that_decodes_beats_the_digits_read(api, model, monkeypatch):
+    import upc
+    monkeypatch.setattr(upc, "decode", lambda paths: "4006381333931")
+    model.product = {"kind": "packaged", "name": "Pencils", "brand": "Faber", "size": "12 ct", "upc": "036000291452"}
+    pid = api.svc.create_product([("p.jpg", jpeg_photo(shade=40))])
+    api.svc.parse_pending_products()
+    assert api.svc.product(pid)["upc"] == "4006381333931"
+
+
+def test_check_digits():
+    import upc
+    assert upc.check_digit_ok("036000291452") and upc.check_digit_ok("4006381333931") and upc.check_digit_ok("96385074")
+    assert not upc.check_digit_ok("036000291453") and not upc.check_digit_ok("12345") and not upc.check_digit_ok("abc")
+    assert upc.clean("0 36000 29145 2") == "036000291452" and upc.clean(None) is None
+    assert upc.gtin("036000291452") == upc.gtin("0036000291452")
+
+
+def test_a_real_barcode_decodes(tmp_path):
+    """With zbar installed (as in the Docker image): the barcode's own number, check digit and all."""
+    pytest.importorskip("pyzbar.pyzbar")
+    barcode = pytest.importorskip("barcode")
+    from barcode.writer import ImageWriter
+    import upc
+    path = barcode.get("upca", "03600029145", writer=ImageWriter()).save(str(tmp_path / "upc"))
+    from pathlib import Path
+    assert upc.decode([Path(path)]) == "036000291452"
+    assert upc.decode([tmp_path / "missing.jpg"]) is None
+
+
+def test_the_main_photo_shows_the_product(api, model):
+    svc = api.svc
+    pid = svc.create_product([("label.jpg", jpeg_photo(shade=60)), ("front.jpg", jpeg_photo(shade=120)),
+                              ("tag.jpg", jpeg_photo(shade=180))])
+    first, front, tag = [i["id"] for i in svc.product(pid)["images"]]
+    assert svc.products()[0]["image_id"] == first
+    p = api("POST", f"/api/products/{pid}/main", {"image_id": front})[1]
+    assert [i["id"] for i in p["images"]] == [front, first, tag]  # the others keep their order, and stay
+    assert svc.products()[0]["image_id"] == front and svc.products()[0]["image_url"] == f"/api/images/{front}"
+    assert api("POST", f"/api/products/{pid}/main", {"image_id": 999})[0] == 400
+
+
+def test_search_the_catalog_by_barcode_number(api, model):
+    svc = api.svc
+    model.product = {"kind": "packaged", "name": "Cola", "brand": "Coke", "size": "12 fl oz", "upc": "049000006346"}
+    cola = svc.create_product([("c.jpg", jpeg_photo(shade=70))])
+    svc.parse_pending_products()
+    assert [p["id"] for p in api("GET", "/api/products?q=0049000006346")[1]["products"]] == [cola]  # EAN-13 form
+    assert [p["id"] for p in api("GET", "/api/products?q=coke%20cola")[1]["products"]] == [cola]
+    assert api("GET", "/api/products?q=036000291452")[1]["products"] == []
+
+
+# ------------------------------------------------------------ lines a store prints that aren't items
+
+MEIJER = dict(RECEIPT, store="Meijer", date_printed="10/25/26", total=7.19,
+              items=RECEIPT["items"] + [{"name": "SPECIALS", "price": 2.00}, {"name": "MEIJER SAVINGS", "price": -2.00}])
+
+
+def approve_without(api, rid, *names, **extra):
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]}
+             for i in api("GET", f"/api/receipts/{rid}")[1]["items"] if i["raw_text"] not in names]
+    return api("POST", f"/api/receipts/{rid}", {"items": items, "approve": True, **extra})[1]
+
+
+def test_lines_taken_out_in_review_are_taken_out_next_time(api, model):
+    svc = api.svc
+    model.receipt = MEIJER
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    approve_without(api, 1, "SPECIALS", "MEIJER SAVINGS", merchant="Meijer")
+    assert svc.nonitems("meijer") == {"specials", "meijer savings"}
+
+    model.receipt = dict(MEIJER, store="MEIJER #262")  # another spelling of the same store
+    svc.store.x("INSERT OR IGNORE INTO stores (norm_name, name) VALUES ('meijer262', 'Meijer')")
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    r = api("GET", "/api/receipts/2")[1]
+    assert [i["raw_text"] for i in r["items"]] == ["BANANAS", "MILK 2% GAL", "BREAD WHT", "BONUS SAVINGS"]
+    assert r["auto_removed"] == [{"name": "SPECIALS", "price": 200}, {"name": "MEIJER SAVINGS", "price": -200}]
+    assert next(c for c in r["checks"] if c["name"] == "sum")["ok"]
+    stored = json.loads(svc.store.one("SELECT parsed_json FROM engine_runs WHERE receipt_id = 2")["parsed_json"])
+    assert len(stored["items"]) == 6  # the model's reading is kept as it came
+    api("POST", "/api/receipts/2", {"approve": True})
+    cats_ = [e["category"] for e in svc.store.q("SELECT category FROM reading_errors WHERE receipt_id = 2")]
+    assert sorted(cats_) == ["store_nonitem", "store_nonitem"]  # still counted as the model's mistakes
+
+
+def test_put_back_a_line_taken_out(api, model):
+    svc = api.svc
+    model.receipt = MEIJER
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    approve_without(api, 1, "SPECIALS", "MEIJER SAVINGS", merchant="Meijer")
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    r = api("POST", "/api/receipts/2/put-back", {"name": "SPECIALS"})[1]
+    assert r["items"][-1]["raw_text"] == "SPECIALS" and r["items"][-1]["line_total"] == 200
+    assert r["auto_removed"] == [{"name": "MEIJER SAVINGS", "price": -200}]
+    assert svc.nonitems("meijer") == {"meijer savings"}  # the store no longer takes it out
+    assert api("POST", "/api/receipts/2/put-back", {"name": "GUM"})[0] == 400
+    svc.create_receipt([("c.png", png(3))])
+    svc.parse_pending()
+    assert "SPECIALS" in [i["raw_text"] for i in svc.receipt(3)["items"]]
+
+
+def test_a_text_approved_as_an_item_is_never_a_non_item(api, model):
+    svc = api.svc
+    model.receipt = dict(MEIJER, items=RECEIPT["items"] + [{"name": "GROCERY", "price": 10.99}], total=18.18)
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    api("POST", "/api/receipts/1", {"merchant": "Meijer", "approve": True})  # GROCERY approved as an item
+    model.receipt = dict(MEIJER, items=RECEIPT["items"] + [{"name": "GROCERY", "price": 1.49}], total=8.68)
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    approve_without(api, 2, "GROCERY")
+    assert "grocery" not in svc.nonitems("meijer")
+    # and approving an item with a text the store's list has undoes that rule
+    svc.store.x("INSERT INTO store_nonitems (store, line, raw_text, created_at) VALUES ('meijer', 'bananas', 'BANANAS', 'x')")
+    model.receipt = MEIJER
+    svc.create_receipt([("c.png", png(3))])
+    svc.parse_pending()
+    r = svc.receipt(3)
+    assert {"name": "BANANAS", "price": 129} in r["auto_removed"]
+    items = [{"raw_text": i["raw_text"], "quantity": i["quantity"], "line_total": i["line_total"]} for i in r["items"]]
+    api("POST", "/api/receipts/3", {"items": items + [{"raw_text": "BANANAS", "quantity": 1, "line_total": 129}],
+                                    "approve": True})  # typed back by hand and approved: an item after all
+    assert "bananas" not in svc.nonitems("meijer")
+
+
+def test_non_items_are_learned_from_receipts_approved_before(api, model):
+    svc = api.svc
+    model.receipt = MEIJER
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    approve_without(api, 1, "SPECIALS", "MEIJER SAVINGS", merchant="Meijer")
+    svc.store.x("DELETE FROM store_nonitems")  # as if approved before non-items were kept
+    assert svc.work_once()["store non-items"] == 2
+    assert svc.nonitems("meijer") == {"specials", "meijer savings"}
+    assert svc.work_once()["store non-items"] == 0
+
+
+def test_the_review_page_lists_lines_taken_out(api):
+    page = api("GET", "/review/1")[1].decode()
+    assert "function removedNote()" in page and "/put-back" in page

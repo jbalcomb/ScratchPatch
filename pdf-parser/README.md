@@ -15,6 +15,10 @@ python web.py                            # the service: http://127.0.0.1:8096, j
 pytest                                   # tests (stand-in vision server; OCR tests skip without tesseract)
 ```
 
+Decisions behind it (the vision model never failing a parse, review by a person, the PyMuPDF pin, rotated
+pages) are recorded with the platform's in
+[taskdeck/docs/DECISIONS.md](../taskdeck/docs/DECISIONS.md).
+
 ## What happens to a PDF
 
 | Step | How | Where |
@@ -136,8 +140,8 @@ unfinished jobs up again.
 | Request | Answer |
 |---|---|
 | `GET /` | a page with the latest jobs, newest first, each with links to its files, review and .zip |
-| `GET /api/health` | `{ok, vision: {state, model, multimodal, message, requests, failures, …}, tesseract, queued}` |
-| `POST /api/jobs` | multipart, the PDF as field `pdf` (at most 200 MB) → `202 {id, file, status: "queued", url, zip}` |
+| `GET /api/health` | `{ok, vision: {state, model, multimodal, message, requests, failures, …}, tesseract, queued, max_upload_mb}`: the largest upload `POST /api/jobs` takes, which TaskDeck checks before sending |
+| `POST /api/jobs` | multipart, the PDF as field `pdf` (at most 512 MB) → `202 {id, file, status: "queued", url, zip}` |
 | `GET /api/jobs/<id>` | `{id, file, status: queued/running/done/failed, step ("page 3 of 12", "page 3 of 12: OCR", "page 3 of 12: vision model, image check (5)"), page, pages, error, summary, url, zip}` |
 | `GET /api/jobs` | the latest 50 jobs |
 | `GET /jobs/<id>/` | a page listing the bundle's files, with links; `/jobs/<id>/<path>` is one file |

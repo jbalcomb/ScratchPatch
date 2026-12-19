@@ -138,15 +138,31 @@ Every reading, receipt or product, lands in one of three buckets:
 `/review` shows receipts that need a look and, under *Products to check*, products. Suspect fields are
 highlighted and each engine's reading is shown where they differ. *Approve* saves the edits, keeps every
 change as a correction (so `export-labels` grows the bake-off set) and moves to the next one. *Read again*
-re-reads with the current engines.
+re-reads with the current engines. It sends the same prompt and photos as before, and the model answers the same way
+(temperature 0), so it changes a reading only after something changed: a new prompt version, a photo turned
+or added.
 
 When items + tax don't equal the total and leaving out one line would fix it, the sum check offers a
-*Remove* button for that line (one per line when two would each do it). It only offers; you decide.
+*Remove* button for that line (one per line when two would each do it); when it is short by exactly the price of
+a line it read, *Add another* (that line may be printed twice and read once). That case is also said at the top of the
+page and in the sum check's detail (so TaskDeck's result shows it). It only offers; you decide.
+*Save* and *Approve* run the checks again on the receipt as edited, and the sum check follows your edits live.
 
 **Dates** are converted in code from the date as printed, never by the model. One that reads one way
 (2026-11-04, Nov 4 2026, 25/10/26) is used as is. One that reads two ways (11/04/26) uses the store's learned
 order (month or day first); a store with none yet sends the receipt to review with a button per reading, and
 approving it teaches the store.
+
+### Lines a store prints that aren't items
+
+Some stores print lines with an amount that aren't items (Meijer's SPECIALS and MEIJER SAVINGS, a department
+heading such as GROCERY). When you take such a line out of a receipt and approve it, the store learns it: later
+receipts from that store (however its name was read) have it taken out in code before the checks, and the review
+page lists what was taken out, each with *Put back* (which also stops the store taking it out). A text you approve
+as an item at a store is never taken out there. The model's reading is kept as it came, so the error log still
+counts these lines as its mistakes ("store's non-item line"), and the bake-off still shows whether a prompt stops
+making them. Receipts approved before this was kept teach their stores from the error log, once. The prompt
+itself names no store: what is particular to a store lives in code.
 
 ### Reading errors
 
@@ -158,7 +174,9 @@ counted as an extra line, a missed line, or a misread field, never guessed:
 | Category | Rule |
 |---|---|
 | summary line read as an item | a line not on the receipt whose amount is the other lines' total (subtotal) or the discount lines' total (savings), or whose text says subtotal, total, savings, saved or balance |
+| store's non-item line read as an item | a line not on the receipt that its store prints and review taught us isn't an item (below) |
 | line listed twice | a line not on the receipt with the same text and price as another (photo overlap) |
+| line printed twice, read once | a line on the receipt twice (bought twice) that the reading has once |
 | line not on the receipt / line left out | any other line added, or missing |
 | price misread / line text misread | the same text with another price, or the same price with other text |
 | total, tax, date misread | the field differs; the date approved isn't any reading of what the model says is printed |
@@ -170,6 +188,24 @@ nobody checked them. Receipts approved before this was added are compared by the
 
 `/stats` shows the errors by prompt version, engine and store (readings, how many had errors, each category)
 and the latest ones with links; JSON at `/api/errors`. The log is `reading_reviews` and `reading_errors`.
+
+### Photos: duplicates, turning, tags, barcodes
+
+- **The same photo twice** is refused before it is uploaded: each photo's checksum covers its picture only, not
+  its metadata, so a copy re-tagged by a gallery "rotate" or with its date fixed is still the same photo. TaskDeck
+  asks first (`POST /api/photos/known`) and uploads nothing already sent, saying where it went. Photos stored
+  before this get their checksum from the worker.
+- **Turn ↻** under each receipt and product photo, for one the phone saved sideways (the orientation tag is often
+  wrong when shooting at odd angles). It is kept with the photo, which itself never changes; the next *Read
+  again* reads it upright.
+- **Add a photo** on a product page: its tag, its label, its back; the product is read again with every photo.
+  The product prompt reads packaging, labels and tags, and says the product's kind: packaged goods need a size
+  with an amount and unit, clothing takes the size on the tag (L, 34W 32L), anything else may have none.
+- **Main photo**: *Make main photo* on a product page picks the one the gallery and TaskDeck's *Find product*
+  show; the tag and label photos stay with it (every *Read again* reads them all).
+- **UPC / EAN**: decoded from the barcode in a photo (zbar, in the Docker image), else the digits the model read
+  under it, and kept only when the check digit is right. A second product with the same barcode goes to review
+  as probably the same product (merge it on its page). Later: matching receipt lines that print UPCs.
 
 ### Handwritten notes and cork boards
 
@@ -216,6 +252,9 @@ The pages also report what the phone saw, network included, e.g.
 `/stats` (linked from the home page; JSON at `/api/stats`) sums up the last 2000 of each: median, 95th
 percentile and slowest per kind of request, how often photos were ready-made, shrunk or fetched from Immich,
 and the slowest requests. Watch them with `docker logs -f photo-ocr`.
+
+Saving or approving a receipt is timed in parts too (`checks`, `error log`, `item matches`), and never waits
+on the model: product suggestions from the model are made by the background worker, once per receipt line.
 
 Pages never load the original photos: they ask for copies 400 or 1200 pixels wide (`/api/images/{id}?w=`),
 which the worker makes as soon as a photo arrives and keeps in `~/photo-ocr/cache/sized/`.

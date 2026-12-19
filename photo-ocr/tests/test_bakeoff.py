@@ -110,7 +110,7 @@ class FakeLlama(BaseHTTPRequestHandler):
         content = body["messages"][0]["content"]
         images = [c for c in content if isinstance(c, dict) and c.get("type") == "image_url"] if isinstance(content, list) else []
         text = " ".join(c.get("text", "") for c in content if isinstance(c, dict)) if isinstance(content, list) else content
-        if "one grocery or household product" in text:
+        if "These photos show one product" in text:
             reply = {"name": "Whole Milk", "brand": "GREAT VALUE", "size": "128 FL. OZ"}
             data = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
             self.send_response(200)
@@ -224,7 +224,8 @@ def test_products_in_the_bakeoff(tmp_path, llama, capsys):
     assert run["kind"] == "product" and run["parsed"]["brand"] == "GREAT VALUE"
 
     bakeoff.main(["--home", str(home), "label", "fake-vl"])
-    assert json.loads((p1 / "label.draft.json").read_text()) == {"name": "Whole Milk", "brand": "GREAT VALUE", "size": "128 FL. OZ"}
+    assert json.loads((p1 / "label.draft.json").read_text()) == {"name": "Whole Milk", "brand": "GREAT VALUE", "size": "128 FL. OZ",
+                                                                         "kind": "packaged", "upc": None}
     (p1 / "label.json").write_text(json.dumps({"name": "Whole milk", "brand": "Great Value", "size": "1 gal"}))
     (r1 / "label.json").write_text(json.dumps(LABEL))
     assert bakeoff.main(["--home", str(home), "check"]) == 0

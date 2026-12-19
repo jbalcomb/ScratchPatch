@@ -69,8 +69,9 @@ def parse_json_object(content: str) -> dict[str, Any]:
 
 
 def chat_json(endpoint: ModelEndpoint, system: str, user: str,
-              timeout_retries: int = MAX_TIMEOUT_RETRIES) -> dict[str, Any]:
-    """One request to one endpoint. Raises StepError with a user-facing message."""
+              timeout_retries: int = MAX_TIMEOUT_RETRIES, retry_busy: bool = True) -> dict[str, Any]:
+    """One request to one endpoint. Raises StepError with a user-facing message. ``retry_busy=False``:
+    a busy model (429 / 5xx) fails at once, when another model can answer instead."""
     payload = {
         "model": endpoint.model or "local",
         "temperature": 0,
@@ -90,6 +91,8 @@ def chat_json(endpoint: ModelEndpoint, system: str, user: str,
             if exc.timed_out and timeouts < timeout_retries and delay is not None:
                 timeouts += 1
                 continue
+            if not retry_busy and exc.status in (429, 500, 502, 503, 504):
+                raise StepError(f"{endpoint.label}: {_friendly(exc)}") from None
             if exc.status == 429:
                 wait = retry_after(exc.body)
                 # A per-day quota says "retry in hours": fail now so the next model can answer.
@@ -168,9 +171,12 @@ def chat_json_with_fallback(endpoints: list[ModelEndpoint], system: str, user: s
             continue
         # A stalled model (Gemini sometimes hangs instead of answering, e.g. when its quota
         # is used up) is only retried if nothing else is left to try.
-        retries = MAX_TIMEOUT_RETRIES if i == len(candidates) - 1 else 0
+        last = i == len(candidates) - 1
+        retries = MAX_TIMEOUT_RETRIES if last else 0
         try:
-            return chat_json(endpoint, system, user, timeout_retries=retries), endpoint
+            # Only the last model waits out "busy" (Gemini's 503 "high demand" took 39 s of retries while
+            # the next model answered in half a second).
+            return chat_json(endpoint, system, user, timeout_retries=retries, retry_busy=last), endpoint
         except StepError as exc:
             errors.append(str(exc))
     raise StepError("Couldn't parse the log. " + " · ".join(errors))

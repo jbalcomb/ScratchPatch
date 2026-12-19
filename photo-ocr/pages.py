@@ -71,6 +71,29 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
   return data;
 }
+// A button that is working: disabled, saying what it does, and the other buttons beside it disabled too, so a
+// slow answer never looks like nothing happened. Returns a function that puts them back.
+function busy(sel, text) {
+  const b = $(sel); if (!b) return () => {};
+  const row = [...b.parentElement.querySelectorAll('button')], label = b.textContent;
+  row.forEach(x => x.disabled = true); b.textContent = text;
+  return () => { row.forEach(x => x.disabled = false); b.textContent = label; };
+}
+// A stored photo with Turn under it: the turn is saved with the photo (the photo itself never changes), and the
+// page and the next reading show it upright. The ?t= in the address makes the browser fetch the turned copy.
+function turnablePhoto(img, width) {
+  return `<div><a href="${img.url}" target="_blank"><img src="${img.url}?w=${width || 1200}&t=${img.turn || 0}" alt="" decoding="async"></a>
+    <div class="row" style="margin:-4px 0 10px"><span class="grow"></span><button class="turn" data-img="${img.id}" data-t="${img.turn || 0}"
+    title="Turn so it is upright; Read again to have it read upright">Turn ↻</button></div></div>`;
+}
+function bindTurns(after) {
+  document.querySelectorAll('.turn[data-img]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/api/images/' + b.dataset.img, {json: {turn: (Number(b.dataset.t) + 90) % 360}}); await after();
+      say('Turned. Read again to have it read upright.'); }
+    catch (e) { b.disabled = false; say(e.message, true); }
+  });
+}
 function say(text, bad) { const m = $('#msg'); if (m) { m.textContent = text; m.className = 'msg' + (bad ? ' bad' : ''); } }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 // Load times as the phone sees them (network included), sent to the service for its log and /stats.
@@ -204,7 +227,8 @@ async function load() {
   r = await api('/api/receipts/' + id);
   $('#title').textContent = r.merchant || 'Receipt ' + id;
   $('#bucket').innerHTML = `<span class="tag ${r.bucket || r.status}">${r.status === 'approved' ? 'approved' : (r.bucket || r.status)}</span>`;
-  $('#photos').innerHTML = r.images.map(i => `<a href="${i.url}" target="_blank"><img src="${i.url}?w=1200" alt="photo ${i.position}" decoding="async"></a>`).join('');
+  $('#photos').innerHTML = r.images.map(i => turnablePhoto(i)).join('');
+  bindTurns(load);
   const sus = new Set(r.suspect);
   const val = (f, v) => (f === 'total' || f === 'tax') ? (v == null ? '' : (v / 100).toFixed(2)) : (v ?? '');
   const dis = r.disagreements || {};
@@ -214,6 +238,7 @@ async function load() {
     + (r.status === 'pending' ? '<p class="msg">Reading… this page updates when it is done.</p>' : '')
     + (r.error ? `<p class="msg bad">${esc(r.error)}</p>` : '')
     + (r.bucket === 'retake' ? '<p class="msg bad">The total or date couldn\\'t be read: add a new photo below, or type them in.</p>' : '')
+    + twiceAlert() + removedNote()
     + FIELDS.map(([f, l]) => `<div class="${sus.has(f) ? 'suspect' : ''}"><label for="f_${f}">${l}${dis[f] ? ' · engines read: '
       + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + ((f === 'total' || f === 'tax') ? money(v) : v)).join(', ')) : ''}</label>
       <input id="f_${f}" value="${esc(val(f, r[f]))}" ${f === 'total' || f === 'tax' ? 'inputmode="decimal"' : ''}>${f === 'purchase_date' ? dateChoices() : ''}</div>`).join('')
@@ -221,7 +246,7 @@ async function load() {
       <table class="items"><thead><tr><th>Text</th><th class="num">Qty</th><th class="num">Price</th><th></th></tr></thead>
       <tbody id="items"></tbody></table>
       <div class="row" style="margin-top:6px"><button id="addrow">Add item</button><span class="grow muted" id="sum"></span></div>
-      <h2>Checks</h2><ul class="checks">${(r.checks || []).map(c => `<li class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')}</ul>${sumFix()}
+      <h2>Checks</h2><ul class="checks">${(r.checks || []).map(c => `<li id="chk_${esc(c.name)}" data-was="${c.ok ? 'ok' : 'bad'}" class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')}</ul>${sumFix()}
       <div class="row" style="margin-top:14px"><button class="primary" id="approve">Approve</button><button id="save">Save</button>
         <button id="reparse">Read again</button></div>
       <h2>More</h2>
@@ -245,20 +270,56 @@ async function load() {
       tr.querySelector('.t').value === b.dataset.name && toCents(tr.querySelector('.p').value) === Number(b.dataset.price));
     if (!row) return say('That line is no longer in the list.', true);
     row.remove(); sum();
-    document.querySelectorAll('.sumfix').forEach(x => x.disabled = true);
+    document.querySelectorAll('.sumfix, .sumadd').forEach(x => x.disabled = true);
     b.textContent = 'Removed: approve to keep it that way';
     usedFixes = [{name: b.dataset.name, price: Number(b.dataset.price)}];  // logged as found by the suggestion
+  });
+  document.querySelectorAll('.putback').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/api/receipts/${id}/put-back`, {json: {name: b.dataset.name}}); await load();
+      say(`Put back “${b.dataset.name}”; it won't be taken out at this store again.`); }
+    catch (e) { b.disabled = false; say(e.message, true); }
+  });
+  document.querySelectorAll('.sumadd').forEach(b => b.onclick = () => {
+    $('#items').insertAdjacentHTML('beforeend', rowHtml({raw_text: b.dataset.name, quantity: null, line_total: Number(b.dataset.price)}));
+    bind(); sum();
+    document.querySelectorAll('.sumfix, .sumadd').forEach(x => x.disabled = true);
+    b.textContent = 'Added: approve to keep it that way';
+    usedFixes = [{name: b.dataset.name, price: Number(b.dataset.price)}];
   });
   document.querySelectorAll('.datepick').forEach(b => b.onclick = () => { $('#f_purchase_date').value = b.dataset.d; });
   bind(); sum();
 }
 let usedFixes = [];
+function removedNote() {
+  // lines this store prints that aren't items, taken out before the checks (learned when you removed them before)
+  const gone = r.auto_removed || [];
+  if (!gone.length) return '';
+  return `<div class="msg" id="removed"><b>Taken out as not items at ${esc(r.merchant || 'this store')}:</b> `
+    + gone.map(x => `<span style="white-space:nowrap">“${esc(x.name)}” ${money(x.price)} <button class="putback" data-name="${esc(x.name)}"
+      title="It is an item after all: put it back, and stop taking it out at this store">Put back</button></span>`).join(' ')
+    + '</div>';
+}
+function twiceAlert() {
+  // the total is short by exactly the price of a line read: most often the same item bought twice, read once
+  const c = (r.checks || []).find(c => c.fix && c.fix.add);
+  if (!c || r.status === 'approved') return '';
+  return '<div class="msg bad" id="twice"><b>A line may be missing:</b> the total is short by exactly the price of '
+    + c.fix.add.map(x => `“${esc(x.name)}” (${money(x.price)})`).join(' or ')
+    + '. If the photo shows it printed twice, add it again:<div class="row" style="margin-top:6px">'
+    + c.fix.add.map(x => `<button class="sumadd" data-name="${esc(x.name)}" data-price="${x.price}">Add another “${esc(x.name)}”</button>`).join('')
+    + '</div></div>';
+}
 function sumFix() {
   // the sum check found one line whose removal makes items + tax equal the total: offer to remove it
   const c = (r.checks || []).find(c => c.fix);
   if (!c) return '';
-  return '<p class="muted">Without one of these lines, items + tax = total:</p><div class="row">' + c.fix.remove.map(x =>
-    `<button class="sumfix" data-name="${esc(x.name)}" data-price="${x.price}">Remove “${esc(x.name)}” (${money(x.price)})</button>`).join('') + '</div>';
+  return '<div id="sumfixes">' + (c.fix.remove ? '<p class="muted">Without one of these lines, items + tax = total:</p><div class="row">'
+    + c.fix.remove.map(x => `<button class="sumfix" data-name="${esc(x.name)}" data-price="${x.price}">Remove “${esc(x.name)}” (${money(x.price)})</button>`).join('')
+    + '</div>' : '')
+    + (c.fix.add ? '<p class="muted">Short by the price of a line read once; if it is printed twice:</p><div class="row">'
+    + c.fix.add.map(x => `<button class="sumadd" data-name="${esc(x.name)}" data-price="${x.price}">Add another “${esc(x.name)}” (${money(x.price)})</button>`).join('')
+    + '</div>' : '') + '</div>';
 }
 function dateChoices() {
   // a date that reads two ways (11/04/26): one button per reading; approving teaches the store its order
@@ -282,6 +343,14 @@ function sum() {
   const its = items(), t = toCents($('#f_total').value), x = toCents($('#f_tax').value) || 0;
   const s = its.reduce((a, i) => a + (i.line_total || 0), 0) + x;
   $('#sum').textContent = `items + tax = ${money(s)}` + (t != null && !isNaN(t) ? (Math.abs(s - t) <= 2 ? ' ✓ matches the total' : ` · total ${money(t)}, off by ${money(s - t)}`) : '');
+  // the sum check, as the receipt stands now (the list above it is from the reading until Save)
+  const chk = $('#chk_sum');
+  if (chk && t != null && !isNaN(t) && its.length) {
+    const ok = Math.abs(s - t) <= 2;
+    chk.className = ok ? '' : 'bad';
+    chk.textContent = `${ok ? '✓' : '✗'} sum: items + tax = ${money(s)}, total = ${money(t)}`
+      + (ok !== (chk.dataset.was === 'ok') ? ' (not saved yet)' : '');
+  }
 }
 function bind() {
   document.querySelectorAll('#items .x').forEach(b => b.onclick = () => { b.closest('tr').remove(); sum(); });
@@ -335,12 +404,13 @@ async function send(approve) {
   const body = {items: items(), approve, used_fixes: usedFixes};
   for (const [f] of FIELDS) { const v = $('#f_' + f).value.trim(); body[f] = (f === 'total' || f === 'tax') ? toCents(v) : (v || null); }
   if (Number.isNaN(body.total) || Number.isNaN(body.tax) || body.items.some(i => Number.isNaN(i.line_total))) return say('A price isn\\'t a number.', true);
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/receipts/' + id, {json: body});
     if (approve) { const next = (await api('/api/receipts?status=parsed&limit=1')).receipts[0];
       if (next) location.href = '/review/' + next.id; else location.href = '/review'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 load().catch(e => say(e.message, true));
 </script>""")
@@ -384,7 +454,7 @@ let t;
 async function load() {
   const r = await api('/api/products?q=' + encodeURIComponent($('#q').value));
   $('#grid').innerHTML = r.products.map(p => `<a href="/products/${p.id}" style="color:inherit;text-decoration:none">
-    ${p.image_url ? `<img src="${p.image_url}?w=400" alt="" loading="lazy" decoding="async">` : '<img alt="">'}
+    ${p.image_url ? `<img src="${p.image_url}?w=400&t=${p.image_turn || 0}" alt="" loading="lazy" decoding="async">` : '<img alt="">'}
     <b>${esc(p.name || (p.status === 'pending' ? 'Reading…' : 'Unnamed'))}</b>${p.status === 'review' ? ' <span class="tag review">check</span>' : ''}<br><span class="muted">${esc([p.brand, p.size].filter(Boolean).join(' · '))}
     ${p.purchases ? `<br>${p.purchases}× · ${money(p.last_price)} at ${esc(p.last_store || '?')}` : ''}</span></a>`).join('') || '<p class="muted">No products yet.</p>';
 }
@@ -401,14 +471,17 @@ BODIES["products/"] = ("Product", """
 <button id="reparse">Read again</button></div>
 <h2>Checks</h2><ul class="checks" id="checks"></ul>
 <h2>More</h2>
-<div class="row"><input id="into" placeholder="product #" inputmode="numeric" style="width:110px"><button id="merge">Merge into</button></div>
+<div class="row"><input type="file" id="more" accept="image/*" capture="environment" multiple hidden>
+<button id="addphoto" title="A photo of its tag, label or back; the product is read again with every photo">Add a photo</button>
+<input id="into" placeholder="product #" inputmode="numeric" style="width:110px"><button id="merge">Merge into</button></div>
 <h2>Receipt text that means this product</h2><ul id="aliases"></ul>
 <h2>Purchases</h2><table><thead><tr><th>Date</th><th>Store</th><th class="num">Price</th></tr></thead><tbody id="hist"></tbody></table>
 <p class="muted" id="runs"></p>
 </div></div>
 <script>
 const id = Number(location.pathname.split('/').pop());
-const FIELDS = [['name', 'Name'], ['brand', 'Brand'], ['size', 'Size (amount and unit)']];
+const FIELDS = [['name', 'Name'], ['brand', 'Brand'], ['size', 'Size'], ['upc', 'UPC / EAN (barcode number)']];
+const KINDS = [['packaged', 'Packaged (food, drink, household)'], ['clothing', 'Clothing or shoes'], ['other', 'Other']];
 async function load() {
   const p = await api('/api/products/' + id);
   $('#title').textContent = p.name || 'Product ' + id;
@@ -418,27 +491,45 @@ async function load() {
   const sus = new Set(p.suspect), dis = p.disagreements || {};
   $('#f_wrap').innerHTML = FIELDS.map(([f, l]) => `<div class="${sus.has(f) ? 'suspect' : ''}"><label for="f_${f}">${l}${dis[f]
     ? ' · engines read: ' + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + (v ?? '?')).join(', ')) : ''}</label>
-    <input id="f_${f}" value="${esc(p[f] || '')}"></div>`).join('');
+    <input id="f_${f}" value="${esc(p[f] || '')}" ${f === 'upc' ? 'inputmode="numeric"' : ''}></div>`).join('')
+    + `<div><label for="f_kind">Kind</label><select id="f_kind">${KINDS.map(([k, l]) =>
+      `<option value="${k}" ${(p.kind || 'packaged') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
   $('#checks').innerHTML = (p.checks || []).map(c => `<li class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')
     || '<li class="muted">Named by hand, not read from a photo.</li>';
-  $('#photos').innerHTML = p.images.map(i => `<a href="${i.url}" target="_blank"><img src="${i.url}?w=1200" alt="" decoding="async"></a>`).join('');
+  $('#photos').innerHTML = p.images.map((i, n) => turnablePhoto(i) + (n
+    ? `<div class="row" style="margin:-6px 0 12px"><button class="main" data-img="${i.id}" title="Show the product by this photo in the gallery and on the phone">Make main photo</button></div>`
+    : (p.images.length > 1 ? '<p class="muted" style="margin:-6px 0 12px">Main photo: shown in the gallery and on the phone</p>' : ''))).join('');
+  bindTurns(load);
+  document.querySelectorAll('.main[data-img]').forEach(b => b.onclick = async () => {
+    try { await api(`/api/products/${id}/main`, {json: {image_id: Number(b.dataset.img)}}); await load(); say('Main photo set.'); }
+    catch (e) { say(e.message, true); } });
   $('#aliases').innerHTML = p.aliases.map(a => `<li>${esc(a)}</li>`).join('') || '<li class="muted">none yet</li>';
   $('#hist').innerHTML = p.history.map(h => `<tr><td><a href="/review/${h.receipt_id}">${esc(h.date)}</a></td><td>${esc(h.merchant || '')}${h.location ? ' · ' + esc(h.location) : ''}</td>
     <td class="num">${money(h.line_total)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No purchases yet.</td></tr>';
   $('#runs').textContent = (p.runs || []).map(x => x.engine + ' ' + (x.seconds ?? '?') + ' s' + (x.error ? ' (' + x.error + ')' : '')).join(' · ');
 }
 async function send(approve) {
-  const body = {approve}; FIELDS.forEach(([f]) => body[f] = $('#f_' + f).value);
+  const body = {approve, kind: $('#f_kind').value}; FIELDS.forEach(([f]) => body[f] = $('#f_' + f).value);
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/products/' + id, {json: body});
     if (approve) { const next = (await api('/api/products?status=review')).products.find(p => p.id !== id);
       location.href = next ? next.url : '/review?products'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 $('#save').onclick = () => send(false);
 $('#approve').onclick = () => send(true);
 $('#reparse').onclick = async () => { await api(`/api/products/${id}/reparse`, {json: {}}); say('Reading again… reload in a minute.'); };
+$('#addphoto').onclick = () => $('#more').click();
+$('#more').onchange = async () => {
+  const files = [...$('#more').files]; if (!files.length) return;
+  const form = new FormData(); files.forEach(f => form.append('photo', f, f.name || 'photo.jpg'));
+  const done = busy('#addphoto', 'Adding…');
+  try { const r = await api(`/api/products/${id}/photos`, {method: 'POST', body: form});
+    say(`Added: ${r.photos} photos. Reading again with all of them… reload in a minute.`); await load(); }
+  catch (e) { say(e.message, true); } finally { done(); $('#more').value = ''; }
+};
 $('#merge').onclick = async () => { const into = Number($('#into').value); if (!into) return;
   try { await api(`/api/products/${id}/merge`, {json: {into}}); location.href = '/products/' + into; } catch (e) { say(e.message, true); } };
 load().catch(e => say(e.message, true));
@@ -651,12 +742,13 @@ async function load() {
 async function send(approve) {
   const body = {transcript: $('#f_text').value, written_on: $('#f_written').value || null, approve};
   body[n.kind === 'board' ? 'board' : 'event'] = $('#f_event').value;
+  const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/notes/' + id, {json: body});
     if (approve) { const next = (await api('/api/notes?status=read&limit=1')).notes[0];
       location.href = next ? next.url : '/notes'; }
     else { await load(); say('Saved.'); }
-  } catch (e) { say(e.message, true); }
+  } catch (e) { done(); say(e.message, true); }
 }
 async function readAgain() {
   try { await api(`/api/notes/${id}/reparse`, {method: 'POST'}); say('Reading again…'); setTimeout(waitForReading, 3000); }

@@ -15,7 +15,7 @@ from typing import Any
 
 from taskdeck.core import StepError
 
-from .data import NICKNAMES, TIMELINE, Txn, add_months, cash_side, is_atm, sheet_date
+from .data import CASH, NICKNAMES, TIMELINE, Txn, add_months, cash_side, is_atm, sheet_date
 from .snapshot import cents
 
 WINDOW_MONTHS = 3  # TimeLine starts on the 1st of the month three months back
@@ -79,9 +79,47 @@ def _unmatched(entries: list[Txn], official: list[Txn]) -> list[Txn]:
     return out
 
 
+def _restated(typed: list[Txn], cash_tab: list[Txn]) -> tuple[list[Txn], list[Txn]]:
+    """TimeLine's Cash rows that are a Cash tab entry written there before, whose amount has since been changed on
+    the Cash tab (same date and description): left out, so the old amount doesn't stay on as a row of its own.
+    Returns the TimeLine rows left, and the Cash tab entries not used for that."""
+    def key(t: Txn):
+        return t.date, t.description.strip().lower()
+
+    # An entry still on TimeLine at its own amount too keeps covering that row.
+    exact = {(key(t), t.amount) for t in typed if t.account == CASH}
+    entered = {(key(c), c.amount) for c in cash_tab}
+    free = list(cash_tab)
+    left = []
+    for t in typed:
+        same = next((c for c in cash_tab if t.account == CASH and key(c) == key(t) and c.amount != t.amount
+                     and (key(t), t.amount) not in entered), None)
+        if same is None:
+            left.append(t)
+        elif (key(same), same.amount) not in exact and same in free:
+            free.remove(same)
+    return left, free
+
+
 def merge(bank: list[Txn], cash_tab: list[Txn], typed: list[Txn], start: date) -> list[Txn]:
     """What to add to the bank transactions: the Cash tab entries the bank doesn't cover, and the TimeLine rows
     (from ``start`` on; older ones have scrolled off) that neither the bank nor the Cash tab covers."""
     official = bank + atm_cash_sides(bank)
     cash = _unmatched(cash_tab, official)
-    return cash + _unmatched([t for t in typed if t.date >= start], official + cash_tab)
+    typed, free = _restated([t for t in typed if t.date >= start], cash_tab)
+    return cash + _unmatched(typed, official + free)
+
+
+def keys(txns: list[Txn]) -> list[str]:
+    """Each transaction as "date|account|cents": what TimeLine's rows are checked by before a write."""
+    return sorted(f"{t.date.isoformat()}|{t.account}|{t.amount}" for t in txns)
+
+
+def row_keys(rows: list[list]) -> list[str]:
+    """The same for rows laid out for the TimeLine tab (header first)."""
+    out = []
+    for r in rows[1:]:
+        day, account = sheet_date(str(r[0])), NICKNAMES.get(str(r[1]).lower())
+        if day and account:
+            out.append(f"{day.isoformat()}|{account}|{round(float(r[4]) * 100)}")
+    return sorted(out)

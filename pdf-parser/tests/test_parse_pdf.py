@@ -260,6 +260,7 @@ def test_service_upload_status_and_files(service, sample_pdf):
     jobs, base = service
     health = json.loads(get(base + "/api/health")[2])
     assert health["ok"] and health["vision"]["state"] == "ok" and health["vision"]["model"] == "qwen3-vl-8b"
+    assert health["max_upload_mb"] == web.MAX_BYTES // 2**20
 
     code, job = upload(base, "My Report.pdf", sample_pdf.read_bytes())
     assert code == 202 and job["status"] == "queued" and job["file"] == "My Report.pdf"

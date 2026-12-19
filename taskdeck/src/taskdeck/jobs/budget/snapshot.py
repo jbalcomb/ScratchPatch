@@ -16,18 +16,22 @@ from taskdeck.core import StepError
 from .data import NICKNAMES
 
 WEEKDAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
-FUNDING = "bills funding"  # the row at the top: the weekly transfer from Daily to Bills, every Wednesday
+FUNDING = "bills funding"  # a row at the top: the weekly transfer from Daily to Bills, every Wednesday
+# Other rows at the top move money weekly too, by their Account cell: "Savings | Daily → Save | Weekly | Wed".
+MOVE = re.compile(r"^\s*(\w+)\s*(?:→|->)\s*(\w+)\s*$")
 
 
 @dataclass(frozen=True)
 class Item:
     name: str
-    section: str               # "income", "expense", or "transfer" (Bills funding)
-    account: str | None        # the bank account it's paid from or into (checking/bills/savings/cash), if set
+    section: str               # "income", "expense", or "transfer" (a weekly move between accounts: Bills funding)
+    account: str | None        # the bank account it's paid from or into (checking/bills/savings/cash), if set;
+                               # a transfer's: the account it goes into
     periodicity: str           # "monthly", "weekly", "annually" (or "" when blank)
     day: Any = None            # monthly: day of the month; weekly: weekday 0-6 (Mon=0); annually: (month, day)
     amount: int | None = None  # cents per period: Monthly, Weekly or Annually column, by periodicity
     cancelled: bool = False    # Status "Cancelled": kept one more month, not projected
+    source: str | None = None  # a transfer's: the account it comes out of
 
     @property
     def kind(self) -> str:
@@ -79,11 +83,17 @@ def parse(values: list[list[Any]], tab: str = "SnapShot", struck: set[int] | Non
         if first.lower() in ("income", "expense"):
             section, header = first.lower(), [str(c).strip().lower() for c in row]
             continue
-        if first.lower() == FUNDING:  # above the sections: its Weekly cell is in the sections' Weekly column
+        if section is None and first:  # above the sections: a transfer, by its Account cell ("Daily → Save")
+            move = MOVE.match(str(row[1])) if len(row) > 1 else None
+            source, dest = (NICKNAMES.get(move[1].lower()), NICKNAMES.get(move[2].lower())) if move else (None, None)
+            if not (source and dest) and first.lower() == FUNDING:
+                source, dest = "checking", "bills"
             i = first_header.index("weekly") if "weekly" in first_header else -1
             amount = cents(row[i]) if 0 <= i < len(row) else None
-            if amount:
-                items.append(Item(first, "transfer", "bills", "weekly", WEEKDAYS["wed"], amount, r in struck))
+            if source and dest and source != dest and amount:
+                day = _day("weekly", str(row[3])) if len(row) > 3 else None
+                items.append(Item(first, "transfer", dest, "weekly", WEEKDAYS["wed"] if day is None else day, amount,
+                                  r in struck, source))
             continue
         if not section or not first:
             continue

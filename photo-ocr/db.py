@@ -131,6 +131,15 @@ CREATE TABLE IF NOT EXISTS picker_sessions (
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS store_nonitems (             -- lines a store prints that aren't items, learned in review
+    store      TEXT NOT NULL,                           -- normalized name of the store (its canonical name)
+    line       TEXT NOT NULL,                           -- normalized line text, e.g. "specials"
+    raw_text   TEXT NOT NULL,
+    receipt_id INTEGER,                                 -- the approved receipt it was learned from
+    rejected   INTEGER NOT NULL DEFAULT 0,              -- put back by hand, or approved as an item there: not applied
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (store, line)
+);
 CREATE TABLE IF NOT EXISTS reading_reviews (            -- a reading checked against the receipt as approved by hand
     run_id         INTEGER PRIMARY KEY,                 -- the engine_runs row compared
     receipt_id     INTEGER NOT NULL REFERENCES receipts(id) ON DELETE CASCADE,
@@ -175,13 +184,21 @@ class Store:
 
     # Columns added after the store was first made: (table, column, type). Added in place on startup.
     ADDED = [("engine_runs", "prompt", "TEXT"), ("engine_runs", "prompt_version", "TEXT"),
-             ("stores", "date_order", "TEXT")]
+             ("stores", "date_order", "TEXT"),
+             ("receipt_items", "model_asked", "TEXT"),  # when the text model was asked for a suggestion
+             ("images", "content_hash", "TEXT"),        # photohash.content_hash: the picture, not its metadata
+             ("images", "turn", "INTEGER NOT NULL DEFAULT 0"),  # degrees clockwise to make it upright (by hand)
+             ("products", "kind", "TEXT"),              # packaged, clothing, other
+             ("products", "upc", "TEXT"),
+             ("receipts", "auto_removed", "TEXT")]  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:
             have = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if column not in have:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS images_content_hash ON images(content_hash)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS products_upc ON products(upc)")
 
     def q(self, sql, *args):
         with self.lock:

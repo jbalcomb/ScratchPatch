@@ -11,6 +11,11 @@ So far: the signed envelope, the fixed screening stage, the Phase A gateway that
 over HTTP and publishes them to a private ntfy, and the device agent that acts on them (clipboard,
 notifications, inbox, links), with install scripts for Windows, Linux and (device agent only) macOS.
 
+**Where it runs now:** the gateway and NATS run in Docker on imustai, at https://crossmess.tailc54221.ts.net.
+- To send a message from a program or agent (including Flow Maker's phone notifications), see [SENDING.md](SENDING.md).
+- To run or change the service, see [deploy/imustai.md](deploy/imustai.md).
+- Phone copies of chosen channels go to the ntfy app through `phone.toml` (see `src/crossmess/phone.py`).
+
 ```
 sender ──make_submission──▶ gateway.admit ──signed envelope──▶ broker ──▶ agent.receive ──▶ toppings ──▶ action tier
             (sender_sig)      token check, screen, gw_sig                   verify, re-screen
@@ -150,6 +155,26 @@ Create its sender with `--paste-string` and paste the printed line into the job'
 ```
 
 The line is the credentials file in one line (`courier-sender:` + base64), so treat it as a secret.
+On imustai, run it as `docker exec crossmess-gateway python -m crossmess add-sender ...` (see
+[deploy/imustai.md](deploy/imustai.md)).
+
+## Notifications to the phone (ntfy app)
+
+The phone has no CrossMess agent. It runs the ntfy app, which follows imustai's own ntfy server, separate
+from the private ntfy of Phase A:
+
+- **Server:** https://ntfy.tailc54221.ts.net, container `develai-ntfy` in `~/develai/docker-compose.yml`,
+  localhost port 8180, `ts-ntfy` sidecar. Messages are kept for 72 hours.
+- **Topics the phone follows:** `imustai-alerts` (Gatus health checks, Diun image updates) and `flows`
+  (Flow Maker, through CrossMess).
+- **No login:** anything on the tailnet can read or post any topic, so never send a secret through it.
+
+For the channels listed in `~/crossmess/config/phone.toml`, the gateway posts a readable copy of each admitted
+message to that ntfy. The first line is the title and the sender is always named. A tap opens a link only if it
+is https on the channel's allowed hosts and screening didn't flag it, and text that looks like a secret is
+held back (rules in `src/crossmess/phone.py`). The phone trusts the gateway and ntfy rather than checking a
+signature, so route only channels whose senders you'd accept that for. To add a channel, add a
+`[channels.NAME]` table, run `docker restart crossmess-gateway`, and subscribe the phone to its topic.
 
 ## Send from an AI agent (MCP)
 

@@ -1,0 +1,19 @@
+These photos are one store receipt, in order from top to bottom. Where one photo ends and the next
+begins they may overlap: a line at the bottom of one photo that appears again at the top of the next is the same
+line, so list it once. Anywhere else, the same text on two lines is two items (the same thing bought twice):
+list each one.
+
+Reply with JSON only, in this shape:
+{"store": "store name as printed", "location": "city, state as printed, or null", "date_printed": "the date exactly as printed on the receipt", "items": [{"name": "line text", "quantity": 1, "price": 3.49}],
+ "subtotal": 0.00, "tax": 0.00, "total": 0.00, "savings": 0.00}
+
+- An item is a line that names something bought, with its price. Every item line counts, even when its text and
+  price are the same as another item line's (the same thing bought twice): list it each time it is printed.
+- Not items, even when an amount is printed beside them: headings (a department or section name on a line of its
+  own, such as GROCERY), lines that add up savings or specials, subtotal, tax, total, balance due.
+- price is the amount printed for that line (the line total, not the unit price).
+- A coupon or discount printed as its own line, for one item, is an item with a negative price.
+- savings is the total savings amount when the receipt prints one, otherwise null.
+- Bottle deposits and bag fees are items.
+- Leave out payment lines, change, card numbers and loyalty balances.
+- Use null for anything you can't read; don't guess.

@@ -18,6 +18,8 @@ import timing
 import checks
 import immich
 import notes as notes_mod
+import photohash
+import upc
 import reconcile
 from db import Store, loads, now
 import parsing
@@ -69,7 +71,34 @@ class Service:
 
     # ------------------------------------------------------------ photos
 
+    def known_photos(self, hashes):
+        """Which of these photos (photohash.content_hash) are already stored, and where: {hash: {kind, id, url}}.
+        The phone asks before uploading."""
+        out = {}
+        for h in dict.fromkeys(str(x) for x in hashes or [] if x):
+            img = self.store.one("SELECT receipt_id, product_id FROM images WHERE content_hash = ? ORDER BY id LIMIT 1", h)
+            if img and img["receipt_id"]:
+                out[h] = {"kind": "receipt", "id": img["receipt_id"], "url": f"/review/{img['receipt_id']}"}
+            elif img and img["product_id"]:
+                out[h] = {"kind": "product", "id": img["product_id"], "url": f"/products/{img['product_id']}"}
+            elif img:
+                out[h] = {"kind": "photo", "id": None, "url": None}
+            elif self.notes is not None:
+                nid = self.notes.note_with_photo(h)
+                if nid:
+                    out[h] = {"kind": "note", "id": nid, "url": f"/notes/{nid}"}
+        return out
+
+    def _where(self, h):
+        w = self.known_photos([h]).get(h)
+        return f"{w['kind']} #{w['id']}" if w and w["id"] else (w["kind"] if w else "")
+
     def _add_image(self, data, filename, album, via, receipt_id=None, product_id=None, position=None, asset_id=None):
+        content_hash = photohash.content_hash(data) if data is not None else None
+        if content_hash:  # checked here, before the upload: the same picture, even re-tagged or re-dated
+            dup = self.store.one("SELECT id FROM images WHERE content_hash = ?", content_hash)
+            if dup:
+                raise ValueError(f"{filename} is already stored ({self._where(content_hash)})")
         if asset_id is None:
             asset_id = self.photos.upload(data, filename, album=ALBUMS[album])
         if self.store.one("SELECT id FROM images WHERE immich_asset_id = ?", asset_id):
@@ -79,8 +108,50 @@ class Service:
             cache_path = str(self.cache / f"{asset_id}{Path(filename).suffix.lower() or '.jpg'}")
             Path(cache_path).write_bytes(data)
         return self.store.x(
-            "INSERT INTO images (receipt_id, product_id, position, immich_asset_id, album, via, source_path, cache_path, added_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", receipt_id, product_id, position, asset_id, album, via, filename, cache_path, now())
+            "INSERT INTO images (receipt_id, product_id, position, immich_asset_id, album, via, source_path, cache_path, "
+            "content_hash, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", receipt_id, product_id, position, asset_id,
+            album, via, filename, cache_path, content_hash, now())
+
+    def hash_photos(self, limit=25):
+        """Background work: the checksum of photos stored before it was kept (fetched from Immich if need be)."""
+        done = 0
+        for img in self.store.q("SELECT id FROM images WHERE content_hash IS NULL ORDER BY id DESC LIMIT ?", limit):
+            try:
+                h = photohash.content_hash(self.image_path(img["id"]).read_bytes())
+            except Exception as e:  # noqa: BLE001 - Immich down, file gone: try again next round
+                log.warning("image %s: no checksum yet: %s", img["id"], e)
+                continue
+            self.store.x("UPDATE images SET content_hash = ? WHERE id = ?", h, img["id"])
+            done += 1
+        return done
+
+    def turn_image(self, image_id, degrees):
+        """How far a photo is turned (clockwise) to make it upright, for pages and the next reading. The photo
+        itself, and its checksum, never change."""
+        if degrees not in (0, 90, 180, 270):
+            raise ValueError("turn must be 0, 90, 180 or 270")
+        img = self.store.one("SELECT id, receipt_id, product_id FROM images WHERE id = ?", image_id)
+        if not img:
+            raise NotFound(f"no image {image_id}")
+        self.store.x("UPDATE images SET turn = ? WHERE id = ?", degrees, image_id)
+        return {"id": image_id, "turn": degrees, "receipt_id": img["receipt_id"], "product_id": img["product_id"]}
+
+    def model_photo(self, image_id):
+        """The file a model reads: the photo itself, or an upright copy when it was turned by hand."""
+        img = self.store.one("SELECT turn FROM images WHERE id = ?", image_id)
+        original = self.image_path(image_id)
+        if not img or not img["turn"]:
+            return original
+        turned = self.cache / "turned" / f"{image_id}-t{img['turn']}.jpg"
+        if not turned.exists():
+            from PIL import Image, ImageOps
+            with Image.open(original) as im:
+                im = ImageOps.exif_transpose(im).rotate(-img["turn"], expand=True)
+                turned.parent.mkdir(exist_ok=True)
+                tmp = turned.with_suffix(".part")
+                im.convert("RGB").save(tmp, "JPEG", quality=92)
+                tmp.replace(turned)
+        return turned
 
     def image_path(self, image_id):
         """A local file for a stored photo, fetched from Immich the first time."""
@@ -103,7 +174,8 @@ class Service:
         Made once, then kept in the cache. The original when Pillow can't (or the photo is already small)."""
         original = self.image_path(image_id)
         w = next((s for s in self.SIZES if s >= width), self.SIZES[-1])
-        sized = self.cache / "sized" / f"{image_id}-{w}.jpg"
+        turn = self._turn_of(image_id)
+        sized = self.cache / "sized" / (f"{image_id}-{w}.jpg" if not turn else f"{image_id}-{w}-t{turn}.jpg")
         if sized.exists():
             timing.note("ready-made")
             return sized
@@ -116,6 +188,8 @@ class Service:
                 if im.format == "JPEG":
                     im.draft("RGB", (w, w))  # decode at 1/2, 1/4 or 1/8 size when that is still at least w: far faster
                 im = ImageOps.exif_transpose(im)
+                if turn:
+                    im = im.rotate(-turn, expand=True)
                 if im.width > w:
                     im = im.resize((w, round(im.height * w / im.width)), Image.LANCZOS)
                 sized.parent.mkdir(exist_ok=True)
@@ -127,16 +201,21 @@ class Service:
             return original
         return sized
 
+    def _turn_of(self, image_id):
+        img = self.store.one("SELECT turn FROM images WHERE id = ?", image_id)
+        return img["turn"] if img else 0
+
     PAGE_SIZES = (400, 1200)  # what the pages ask for: the gallery's tiles and the photo beside the fields
 
     def make_page_copies(self, limit=50):
         """Background work: the copies the pages will ask for, made before anyone opens a page."""
         made = 0
-        for img in self.store.q("SELECT id FROM images ORDER BY id DESC"):
+        for img in self.store.q("SELECT id, turn FROM images ORDER BY id DESC"):
             for w in self.PAGE_SIZES:
                 if made >= limit:
                     return made
-                if not (self.cache / "sized" / f"{img['id']}-{w}.jpg").exists():
+                name = f"{img['id']}-{w}.jpg" if not img["turn"] else f"{img['id']}-{w}-t{img['turn']}.jpg"
+                if not (self.cache / "sized" / name).exists():
                     try:
                         self.image_resized(img["id"], w)
                         made += 1
@@ -146,11 +225,11 @@ class Service:
         return made
 
     def receipt_photos(self, receipt_id):
-        return [self.image_path(i["id"]) for i in
+        return [self.model_photo(i["id"]) for i in
                 self.store.q("SELECT id FROM images WHERE receipt_id = ? ORDER BY position, id", receipt_id)]
 
     def product_photos(self, product_id):
-        return [self.image_path(i["id"]) for i in
+        return [self.model_photo(i["id"]) for i in
                 self.store.q("SELECT id FROM images WHERE product_id = ? ORDER BY position, id", product_id)]
 
     # ------------------------------------------------------------ receipts in
@@ -266,8 +345,14 @@ class Service:
         if primary["parsed"] is None:
             self._fail(rid, primary["error"] or "no reading")
             return
-        others = {name: run["parsed"] for name, run in runs.items() if run["parsed"] is not None}
-        a = checks.assess(primary["parsed"], others if len(others) > 1 else {}, self.known_stores(),
+        # Lines this store prints that aren't items (learned in review) come out before the checks; the reading
+        # itself is kept as the model gave it, so the error log still counts them as the model's mistakes.
+        raw_store = primary["parsed"].get("store") if isinstance(primary["parsed"], dict) else None
+        nonitems = self.nonitems(self._store_key(raw_store if isinstance(raw_store, str) else None))
+        reading, removed = self._without_nonitems(primary["parsed"], nonitems)
+        others = {name: self._without_nonitems(run["parsed"], nonitems)[0] for name, run in runs.items()
+                  if run["parsed"] is not None}
+        a = checks.assess(reading, others if len(others) > 1 else {}, self.known_stores(),
                           ocr_lines=primary.get("ocr"))
         rec = a["record"]
         store_name = rec["store"] if isinstance(rec["store"], str) else None
@@ -279,10 +364,11 @@ class Service:
             self.store.x(
                 "UPDATE receipts SET status = ?, bucket = ?, merchant = ?, merchant_raw = ?, purchase_date = ?, total = ?, "
                 "tax = ?, location = ?, engine = ?, checks = ?, confidence = ?, disagreements = ?, error = NULL, "
-                "approved_at = ? WHERE id = ?",
+                "approved_at = ?, auto_removed = ? WHERE id = ?",
                 status, a["bucket"], known["name"] if known else store_name, store_name, rec["date"], rec["total"],
                 rec["tax"], location, primary["engine"], json.dumps(a["checks"]), json.dumps(a["confidence"]),
-                json.dumps(a["disagreements"]), now() if status == "approved" else None, rid)
+                json.dumps(a["disagreements"]), now() if status == "approved" else None,
+                json.dumps(removed) if removed else None, rid)
             self._write_items(rid, [{"raw_text": i["name"], "quantity": i["quantity"], "line_total": i["price"]}
                                     for i in rec["items"]], a["confidence"]["items"])
         catalog.match_receipt_items(self.store, rid, self.text_engine)
@@ -327,8 +413,10 @@ class Service:
         out = self.summary(r)
         out.update({
             "location": r["location"], "error": r["error"], "note": r["note"], "merchant_raw": r["merchant_raw"],
-            "images": [{"id": i["id"], "position": i["position"], "url": f"/api/images/{i['id']}"} for i in
-                       self.store.q("SELECT id, position FROM images WHERE receipt_id = ? ORDER BY position", rid)],
+            "auto_removed": loads(r["auto_removed"], []),
+            "images": [{"id": i["id"], "position": i["position"], "turn": i["turn"], "url": f"/api/images/{i['id']}"}
+                       for i in self.store.q("SELECT id, position, turn FROM images WHERE receipt_id = ? ORDER BY position",
+                                             rid)],
             "items": self.store.q(
                 "SELECT i.id, i.position, i.raw_text, i.quantity, i.unit_price, i.line_total, i.product_id, "
                 "p.name AS product_name, i.match, i.confidence FROM receipt_items i LEFT JOIN products p ON p.id = i.product_id "
@@ -414,6 +502,8 @@ class Service:
                     for raw, k in keep.items():
                         self.store.x("UPDATE receipt_items SET product_id = ?, match = ? WHERE receipt_id = ? AND raw_text = ?",
                                      k["product_id"], k["match"], rid, raw)
+            with timing.Timer("checks"):
+                self._recheck(rid)
             if data.get("approve"):
                 r = self._receipt_row(rid)
                 self.store.x("UPDATE receipts SET status = 'approved', approved_at = ? WHERE id = ?", now(), rid)
@@ -425,9 +515,127 @@ class Service:
                         # The spelling the engine read is this store from now on, too.
                         self.store.x("INSERT OR IGNORE INTO stores (norm_name, name, location) VALUES (?, ?, ?)",
                                      norm_store(r["merchant_raw"]), r["merchant"], r["location"])
-                    self._record_errors(r, data.get("used_fixes") or [])  # before learning: as it was read
+                    with timing.Timer("error log"):
+                        found = self._record_errors(r, data.get("used_fixes") or [])  # before learning: as read
+                    self._learn_nonitems(r, found or [])
                     self._learn_date_order(r)
-        catalog.match_receipt_items(self.store, rid, self.text_engine)
+        with timing.Timer("item matches"):
+            # aliases and text suggestions only: the model's suggestions are made by the worker, not while you wait
+            catalog.match_receipt_items(self.store, rid)
+        self.wake.set()
+        return self.receipt(rid)
+
+    def _recheck(self, rid):
+        """The checks again, on the receipt as it stands after hand edits (they were made on the model's reading).
+        The bucket stays: it says how the reading went; the checks say how the receipt is now."""
+        r = self._receipt_row(rid)
+        run = self._primary_run(r)
+        read = loads(run["parsed_json"], {}) if run else {}
+        dollars = lambda c: None if c is None else c / 100  # noqa: E731
+        now_ = {"store": r["merchant"], "date": r["purchase_date"], "tax": dollars(r["tax"]), "total": dollars(r["total"]),
+                "savings": read.get("savings") if isinstance(read, dict) else None,
+                "items": [{"name": i["raw_text"], "price": dollars(i["line_total"])} for i in self.store.q(
+                    "SELECT raw_text, line_total FROM receipt_items WHERE receipt_id = ? ORDER BY position", rid)]}
+        found = checks.assess(now_, {}, self.known_stores())["checks"]
+        self.store.x("UPDATE receipts SET checks = ? WHERE id = ?", json.dumps(found), rid)
+
+    # ---- lines a store prints that aren't items (SPECIALS, a department heading), learned in review
+
+    NONITEM_CATEGORIES = ("summary_line", "extra_line", "store_nonitem")
+
+    def _store_key(self, name):
+        """A store, however its name was read: the normalized canonical name ("MEIJER #262" -> "meijer")."""
+        if not name:
+            return None
+        row = self.store.one("SELECT name FROM stores WHERE norm_name = ?", norm_store(name))
+        return norm_store(row["name"] if row else name)
+
+    def nonitems(self, store_key):
+        if not store_key:
+            return set()
+        return {r["line"] for r in self.store.q("SELECT line FROM store_nonitems WHERE store = ? AND rejected = 0",
+                                                store_key)}
+
+    @staticmethod
+    def _without_nonitems(parsed, nonitems):
+        """A reading without the store's non-item lines -> (reading, [{name, price}] taken out)."""
+        if not nonitems or not isinstance(parsed, dict) or not isinstance(parsed.get("items"), list):
+            return parsed, []
+        keep, removed = [], []
+        for it in parsed["items"]:
+            name = it.get("name") if isinstance(it, dict) else None
+            if isinstance(name, str) and parsing.norm_item(name) in nonitems:
+                removed.append({"name": name, "price": parsing.to_cents(it.get("price"))})
+            else:
+                keep.append(it)
+        return dict(parsed, items=keep), removed
+
+    def _approved_texts(self, store_key):
+        """Item texts on receipts approved from this store: never learned as non-items."""
+        rows = self.store.q("SELECT i.raw_text, r.merchant FROM receipt_items i JOIN receipts r ON r.id = i.receipt_id "
+                            "WHERE r.status = 'approved'")
+        return {parsing.norm_item(x["raw_text"]) for x in rows if self._store_key(x["merchant"]) == store_key}
+
+    def _learn_nonitems(self, r, found):
+        """A receipt approved by hand: the lines the model read that you took out (not repeats, not misreads of
+        a real item) are lines this store prints that aren't items. An item approved with the same text undoes it."""
+        key = self._store_key(r["merchant"])
+        if not key:
+            return 0
+        approved = self._approved_texts(key)
+        # approving an item with a text the store's list has: that rule was wrong
+        for line in self.nonitems(key) & approved:
+            self.store.x("UPDATE store_nonitems SET rejected = 1 WHERE store = ? AND line = ?", key, line)
+        n = 0
+        for e in found:
+            if e["category"] in self.NONITEM_CATEGORIES and e.get("line") and e["line"]["name"]:
+                line = parsing.norm_item(e["line"]["name"])
+                if line and line not in approved:
+                    n += self.store.one("SELECT COUNT(*) AS n FROM store_nonitems WHERE store = ? AND line = ?",
+                                        key, line)["n"] == 0
+                    self.store.x("INSERT OR IGNORE INTO store_nonitems (store, line, raw_text, receipt_id, created_at) "
+                                 "VALUES (?, ?, ?, ?, ?)", key, line, e["line"]["name"], r["id"], now())
+        if n:
+            log.info("%s: %d more line(s) learned as not items there", r["merchant"], n)
+        return n
+
+    def learn_store_nonitems(self):
+        """Background work: non-item lines learned from receipts approved by hand before this was kept (from
+        the error log). -> how many new ones."""
+        import ast
+        n = 0
+        rows = self.store.q(
+            "SELECT DISTINCT e.receipt_id, e.category, e.detail FROM reading_errors e JOIN receipts r ON r.id = e.receipt_id "
+            "WHERE r.status = 'approved' AND r.bucket != 'auto' AND e.category IN (?, ?, ?)", *self.NONITEM_CATEGORIES)
+        by_receipt = {}
+        for x in rows:
+            try:
+                name = ast.literal_eval(x["detail"].rsplit(" ", 1)[0])
+            except (ValueError, SyntaxError):
+                continue
+            by_receipt.setdefault(x["receipt_id"], []).append({"category": x["category"], "line": {"name": name}})
+        for rid, found in by_receipt.items():
+            n += self._learn_nonitems(self._receipt_row(rid), found)
+        return n
+
+    def put_back(self, rid, name):
+        """A line taken out as the store's non-item that is an item after all: back on the receipt, and the store
+        no longer takes it out."""
+        r = self._receipt_row(rid)
+        removed = loads(r["auto_removed"], [])
+        line = parsing.norm_item(name)
+        back = next((x for x in removed if parsing.norm_item(x["name"]) == line), None)
+        if back is None:
+            raise ValueError(f"{name!r} wasn't taken out of this receipt")
+        key = self._store_key(r["merchant"])
+        with self.store.tx():
+            self.store.x("UPDATE store_nonitems SET rejected = 1 WHERE store = ? AND line = ?", key, line)
+            last = self.store.one("SELECT COALESCE(MAX(position), 0) AS n FROM receipt_items WHERE receipt_id = ?", rid)["n"]
+            self.store.x("INSERT INTO receipt_items (receipt_id, position, raw_text, line_total, confidence) "
+                         "VALUES (?, ?, ?, ?, 1.0)", rid, last + 1, back["name"], back["price"])
+            rest = [x for x in removed if x is not back]
+            self.store.x("UPDATE receipts SET auto_removed = ? WHERE id = ?", json.dumps(rest) if rest else None, rid)
+            self._recheck(rid)
         return self.receipt(rid)
 
     def _primary_run(self, r):
@@ -459,7 +667,8 @@ class Service:
         for run in self.store.q("SELECT id, engine, prompt_version, parsed_json FROM engine_runs WHERE receipt_id = ? "
                                 "AND parsed_json IS NOT NULL", r["id"]):
             parsed = loads(run["parsed_json"], {})
-            found = errors.classify(parsed, truth, checks.store_date_order(parsed, known))
+            found = errors.classify(parsed, truth, checks.store_date_order(parsed, known),
+                                    nonitems=self.nonitems(self._store_key(r["merchant"])))
             self.store.x("DELETE FROM reading_errors WHERE run_id = ?", run["id"])
             self.store.x("INSERT OR REPLACE INTO reading_reviews (run_id, receipt_id, engine, prompt_version, store, errors, "
                          "at) VALUES (?, ?, ?, ?, ?, ?, ?)", run["id"], r["id"], run["engine"], run["prompt_version"],
@@ -520,11 +729,48 @@ class Service:
         options = parsing.date_options(printed)
         orders = [o for o, d in options.items() if o and d == r["purchase_date"]]
         if len(orders) != 1:  # unreadable, written one way only, or the same date both ways (04/04/26)
-            return
-        for name in {r["merchant"], r["merchant_raw"]} - {None}:
-            self.store.x("UPDATE stores SET date_order = ? WHERE norm_name = ? AND date_order IS NOT ?",
-                         orders[0], norm_store(name), orders[0])
-        log.info("store %s prints dates %s (%r on receipt %s)", r["merchant"], parsing.DATE_ORDERS[orders[0]], printed, r["id"])
+            return None
+        # every spelling of the store learns it: the model reads "MEIJER", "MEIJER #262", ... as separate rows
+        names = {norm_store(n) for n in (r["merchant"], r["merchant_raw"]) if n}
+        names |= {x["norm_name"] for x in self.store.q("SELECT norm_name FROM stores WHERE name = ?", r["merchant"])}
+        changed = [x["norm_name"] for x in self.store.q("SELECT norm_name, date_order FROM stores")
+                   if x["norm_name"] in names and x["date_order"] != orders[0]]
+        for name in changed:
+            self.store.x("UPDATE stores SET date_order = ? WHERE norm_name = ?", orders[0], name)
+        if changed:
+            log.info("store %s prints dates %s (%r on receipt %s)", r["merchant"], parsing.DATE_ORDERS[orders[0]],
+                     printed, r["id"])
+            self._date_waiting(r["merchant"])
+        return orders[0]
+
+    def _date_waiting(self, merchant):
+        """Receipts from a store waiting in review because their date read two ways: now that the store's order is
+        known, their date is filled in and their checks run again."""
+        known = self.known_stores()
+        for w in self.store.q("SELECT * FROM receipts WHERE status = 'parsed' AND purchase_date IS NULL AND merchant = ?",
+                              merchant):
+            run = self._primary_run(w)
+            parsed = loads(run["parsed_json"], {}) if run else {}
+            if not isinstance(parsed, dict):
+                continue
+            d = parsing.to_date(parsed.get("date_printed") or parsed.get("date"), checks.store_date_order(parsed, known)
+                                or known.get(norm_store(merchant)))
+            if d:
+                self.store.x("UPDATE receipts SET purchase_date = ? WHERE id = ?", d, w["id"])
+                self._recheck(w["id"])
+                log.info("receipt %s: date %s, now that %s's date order is known", w["id"], d, merchant)
+
+    def learn_date_orders(self):
+        """Background work: stores with no date order learn it from receipts already approved (by hand or by
+        themselves), as an approval would have. -> how many stores learned."""
+        rows = self.store.q("SELECT r.* FROM receipts r WHERE r.status = 'approved' AND r.merchant IS NOT NULL AND "
+                            "EXISTS (SELECT 1 FROM stores s WHERE s.name = r.merchant AND s.date_order IS NULL) "
+                            "ORDER BY r.id DESC")
+        learned = set()
+        for r in rows:
+            if r["merchant"] not in learned and self._learn_date_order(r):
+                learned.add(r["merchant"])
+        return len(learned)
 
     def counts(self):
         c = self.store.one(
@@ -591,12 +837,46 @@ class Service:
             return
         others = {name: run["parsed"] for name, run in runs.items() if run["parsed"] is not None}
         a = checks.assess_product(primary["parsed"], others if len(others) > 1 else {})
-        rec, auto = a["record"], a["bucket"] == "auto"
-        self.store.x("UPDATE products SET name = ?, brand = ?, size = ?, status = ?, bucket = ?, engine = ?, checks = ?, "
-                     "confidence = ?, disagreements = ?, error = NULL, approved_at = ? WHERE id = ?",
-                     rec["name"], rec["brand"], rec["size"], "ready" if auto else "review", a["bucket"], primary["engine"],
-                     json.dumps(a["checks"]), json.dumps(a["confidence"]), json.dumps(a["disagreements"]),
-                     now() if auto else None, pid)
+        rec = a["record"]
+        # The barcode itself, when it decodes, beats the digits the model read; either only with a valid check digit.
+        code = upc.decode(self.product_photos(pid)) or rec["upc"]
+        if code:
+            twin = next((p for p in self.store.q("SELECT id, name, upc FROM products WHERE upc IS NOT NULL AND id != ?", pid)
+                         if upc.gtin(p["upc"]) == upc.gtin(code)), None)
+            if twin:  # the same barcode is the same product: say so, and let a person merge them
+                a["checks"].append({"name": "upc", "ok": False,
+                                    "detail": f"same UPC as product #{twin['id']} ({twin['name'] or 'no name'}): "
+                                              f"merge them on its page if it is the same product"})
+                a["bucket"] = "review" if a["bucket"] == "auto" else a["bucket"]
+            else:
+                a["checks"].append({"name": "upc", "ok": True, "detail": code})
+        auto = a["bucket"] == "auto"
+        self.store.x("UPDATE products SET name = ?, brand = ?, size = ?, kind = ?, upc = ?, status = ?, bucket = ?, "
+                     "engine = ?, checks = ?, confidence = ?, disagreements = ?, error = NULL, approved_at = ? WHERE id = ?",
+                     rec["name"], rec["brand"], rec["size"], rec["kind"], code, "ready" if auto else "review", a["bucket"],
+                     primary["engine"], json.dumps(a["checks"]), json.dumps(a["confidence"]),
+                     json.dumps(a["disagreements"]), now() if auto else None, pid)
+
+    def set_main_photo(self, pid, image_id):
+        """The photo that shows the product in the gallery and on the phone: it goes first, the others keep their
+        order (and stay: Read again reads them all)."""
+        self.product(pid)
+        ids = [i["id"] for i in self.store.q("SELECT id FROM images WHERE product_id = ? ORDER BY position, id", pid)]
+        if image_id not in ids:
+            raise ValueError(f"photo {image_id} isn't one of product {pid}'s")
+        with self.store.tx():
+            for n, i in enumerate([image_id] + [i for i in ids if i != image_id], 1):
+                self.store.x("UPDATE images SET position = ? WHERE id = ?", n, i)
+        return self.product(pid)
+
+    def add_product_photos(self, pid, photos, via="capture"):
+        """More photos of a product (its tag, its back): added after the others, and the product read again."""
+        self.product(pid)
+        last = self.store.one("SELECT COALESCE(MAX(position), 0) AS n FROM images WHERE product_id = ?", pid)["n"]
+        for n, (filename, data) in enumerate(photos, last + 1):
+            self._add_image(data, filename, "products", via, product_id=pid, position=n)
+        self.reparse_product(pid)
+        return self.store.one("SELECT COUNT(*) AS n FROM images WHERE product_id = ?", pid)["n"]
 
     def reparse_product(self, pid):
         self.product(pid)
@@ -608,9 +888,10 @@ class Service:
         if not p:
             raise NotFound(f"no product {pid}")
         out = catalog.product_summary(self.store, p)
+        out["kind"], out["upc"] = p["kind"], p["upc"]
         out["aliases"] = [a["raw_text"] for a in self.store.q("SELECT raw_text FROM product_aliases WHERE product_id = ?", pid)]
-        out["images"] = [{"id": i["id"], "url": f"/api/images/{i['id']}"} for i in
-                         self.store.q("SELECT id FROM images WHERE product_id = ? ORDER BY position, id", pid)]
+        out["images"] = [{"id": i["id"], "turn": i["turn"], "url": f"/api/images/{i['id']}"} for i in
+                         self.store.q("SELECT id, turn FROM images WHERE product_id = ? ORDER BY position, id", pid)]
         out["history"] = catalog.history(self.store, pid)
         out.update({"checks": loads(p["checks"], []), "confidence": loads(p["confidence"], {}),
                     "disagreements": loads(p["disagreements"], {}), "error": p["error"],
@@ -622,7 +903,9 @@ class Service:
         rows = self.store.q("SELECT * FROM products ORDER BY name COLLATE NOCASE")
         if status:
             rows = [p for p in rows if p["status"] == status]
-        if q:
+        if q and upc.clean(q):  # a barcode number: the product with that UPC / EAN
+            rows = [p for p in rows if p["upc"] and upc.gtin(p["upc"]) == upc.gtin(upc.clean(q))]
+        elif q:
             words = q.lower().split()
             rows = [p for p in rows if all(w in catalog.product_label(p).lower() for w in words)]
         return [catalog.product_summary(self.store, p) for p in rows]
@@ -633,10 +916,16 @@ class Service:
         if not p:
             raise NotFound(f"no product {pid}")
         with self.store.tx():
-            for f in ("name", "brand", "size"):
+            for f in ("name", "brand", "size", "kind", "upc"):
                 if f not in data:
                     continue
                 v = str(data[f] or "").strip() or None
+                if f == "kind" and v not in (None, *parsing.PRODUCT_KINDS):
+                    raise ValueError(f"kind must be one of {', '.join(parsing.PRODUCT_KINDS)}")
+                if f == "upc" and v is not None:
+                    if not upc.clean(v):
+                        raise ValueError(f"{v} isn't a valid UPC or EAN (its check digit is wrong)")
+                    v = upc.clean(v)
                 if v != p[f]:
                     self.store.x("INSERT INTO corrections (product_id, field, before, after, at) VALUES (?, ?, ?, ?, ?)",
                                  pid, f, p[f], v, now())
@@ -655,6 +944,8 @@ class Service:
             for table in ("images", "receipt_items", "product_aliases"):
                 self.store.x(f"UPDATE {table} SET product_id = ? WHERE product_id = ?", into, pid)
             self.store.x("UPDATE receipt_items SET suggested_product_id = ? WHERE suggested_product_id = ?", into, pid)
+            self.store.x("UPDATE products SET upc = (SELECT upc FROM products WHERE id = ?) WHERE id = ? AND upc IS NULL",
+                         pid, into)
             self.store.x("DELETE FROM products WHERE id = ?", pid)
         return self.product(into)
 
@@ -703,14 +994,19 @@ class Service:
         with self.work_lock:
             for name, fn in (("library", self.sync_library), ("albums", self.poll_albums),
                              ("receipts", self.parse_pending), ("products", self.parse_pending_products),
-                             ("notes", self.read_notes),
-                             ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors)):
+                             ("item suggestions", self.suggest_items), ("notes", self.read_notes),
+                             ("photo checksums", self.hash_photos),
+                             ("page copies", self.make_page_copies), ("error log", self.log_reviewed_errors),
+                             ("date orders", self.learn_date_orders), ("store non-items", self.learn_store_nonitems)):
                 try:
                     done[name] = fn()
                 except Exception as e:  # noqa: BLE001 - keep the worker alive; log and go on
                     log.warning("%s: %s", name, e)
                     done[name] = f"error: {e}"
         return done
+
+    def suggest_items(self):
+        return catalog.suggest_with_model(self.store, self.text_engine)
 
     def read_notes(self):
         return self.notes.read_pending() if self.notes else 0

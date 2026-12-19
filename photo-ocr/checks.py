@@ -51,6 +51,14 @@ def run_checks(parsed, known_stores, today=None, receipt_source="in-store"):
         fits = {(i["name"], i["price"]): None for i in rec["items"] if abs(got - i["price"] - rec["total"]) <= SUM_SLACK}
         if not ok and fits:
             check["fix"] = {"remove": [{"name": n, "price": p} for n, p in fits]}
+        # Short by exactly the price of a line it read: that line may be printed twice and read once. Offer to add
+        # it again (again only offered; the error log says what it was once the receipt is approved).
+        twice = {(i["name"], i["price"]): None for i in rec["items"]
+                 if i["price"] and abs(rec["total"] - got - i["price"]) <= SUM_SLACK}
+        if not ok and twice:
+            check.setdefault("fix", {})["add"] = [{"name": n, "price": p} for n, p in twice]
+            check["detail"] += "; short by exactly the price of " + " or ".join(
+                f"{n} ({p / 100:.2f})" for n, p in twice) + ": printed twice, read once?"
         out.append(check)
 
     if rec["savings"] and any(i["price"] is not None and i["price"] < 0 for i in rec["items"]):
@@ -182,8 +190,12 @@ def run_product_checks(parsed):
         out.append({"name": "name", "ok": False, "fields": ["name"], "detail": f"{name!r} doesn't say what it is"})
     else:
         out.append({"name": "name", "ok": True, "fields": [], "detail": name})
-    if not rec["size"]:
+    if not rec["size"] and rec["kind"] == "other":
+        out.append({"name": "size", "ok": True, "fields": [], "detail": "no size (not needed for this kind)"})
+    elif not rec["size"]:
         out.append({"name": "size", "ok": False, "fields": ["size"], "detail": "no size"})
+    elif rec["kind"] != "packaged":  # a clothing size (L, 34W 32L) is right as printed
+        out.append({"name": "size", "ok": True, "fields": [], "detail": rec["size"]})
     elif norm_size(rec["size"]) is None:
         out.append({"name": "size", "ok": False, "fields": ["size"], "detail": f"{rec['size']!r} has no amount and unit"})
     else:

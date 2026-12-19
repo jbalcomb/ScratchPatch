@@ -6,10 +6,13 @@ First built with **Dear ImGui** (Win32 + Direct3D 11, C++20); later measured and
 
 **Status:** the phone app's four places (Home with pinned tiles, All jobs, History, Settings), the command
 palette (Ctrl+K), live performance numbers in Settings, and the phone app's own jobs, run by Python: each job
-gets a screen built from its fields (with the Windows file picker for files), Run, progress (with a throbber,
+gets a screen built from its fields (with the Windows file picker for files, or files dragged from Explorer:
+onto a file field or a box of them, which light up while files are over them, or anywhere on the job for its
+first multi-file field; a job can run, and save, on the drop, as Upload bank exports does), Run, progress (with a throbber,
 the time so far and what the step says it's doing, e.g. the PDF parser service's page), Cancel, the
-result, and the confirm/commit step. Each job's settings have their own screen (Save checks them first, Test
-settings, the job's own buttons such as "Test connection"); keys and passwords are kept in Windows Credential
+result, and the confirm/commit step. Each job's settings have their own screen (kept as soon as you leave a field
+or the page, then checked in the background; Undo changes, Reset to defaults, which never clears a key; the
+job's own buttons such as "Test connection"); keys and passwords are kept in Windows Credential
 Manager. Pins, history, drafts (what you typed and haven't finished) and the palette's ranking are kept
 between runs. Background tasks (an upload to Google Drive after Parse executable) show their progress on the
 job's screen and on Home, with Cancel and Retry, and go into History when they end. Closing the window while
@@ -37,7 +40,9 @@ The status bar along the bottom shows the version, with a callout while a newer 
 or waiting for a restart (a click opens Settings > App updates).
 Update downloads the zip into `.update\` in TaskDeck's folder, checks its SHA-256 and unpacks it there;
 "Restart TaskDeck to update" (once nothing runs) stops the jobs, moves the files it replaces into `.old\`,
-moves the new ones in, and starts the new TaskDeck. If a file can't be moved (open in another program), what
+moves the new ones in, and starts the new TaskDeck, which opens in front, where the old window was (the old
+window stays up until then: Windows only lets a program come to the front by itself when the program in front
+started it). If a file can't be moved (open in another program), what
 was moved is put back, TaskDeck says why and starts again on the old version, still offering the update. The
 next start removes `.old\`. Pins, history, settings and keys aren't in that folder, so they stay. Downloads
 are HTTPS from github.com; anyone who can push to `main` can change what installed
@@ -61,6 +66,8 @@ Everything stays on this PC (decision 2 in docs/PLAN.md):
   only (not roamed) and readable only by your Windows account while you're signed in. They never go into
   `state.json`. A value over Credential Manager's 2,560-byte limit is kept in parts (`...#2`, `...#3`).
   Passwords typed into a job's screen (an archive's) are not kept in drafts or history.
+* `window.json` in the same folder: where the window was (position, size, maximized), saved when TaskDeck
+  quits and used at the next start; a window last on a monitor that's gone opens on the main one.
 * The **Google account** (Settings > Accounts) is kept like a job's settings under `account:google`: the
   client ID and the address in `state.json`, the client secret and the sign-in (refresh token) in Credential
   Manager. Disconnect forgets the sign-in and asks Google to revoke it.

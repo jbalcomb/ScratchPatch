@@ -89,6 +89,60 @@ def resolve_date(month: Any, day: Any, today: date | None = None) -> str | None:
     return None
 
 
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+_WEEKDAYS = r"(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|urday)?"
+# What's left after the date, meaning "I didn't work that day".
+DAY_OFF_WORDS = {"off"}
+_DATE_START = re.compile(r"^\s*(?:" + _WEEKDAYS + r"\b\.?,?\s*)?(?:\d{1,2}[/-]\d{1,2}\b|(?:"
+                         + "|".join(_MONTHS) + r")[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b)", re.I)
+
+
+def split_logs(text: str) -> list[str]:
+    """Several days pasted at once, separated by a blank line (Enter twice). A blank line only starts a new
+    log when what follows starts with a date (every log does), so a blank line inside one log doesn't split it."""
+    logs: list[str] = []
+    for chunk in re.split(r"\n[ \t]*\n", text.strip()):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        if logs and not _DATE_START.match(chunk):
+            logs[-1] += "\n\n" + chunk
+        else:
+            logs.append(chunk)
+    return logs
+
+
+def day_off_record(text: str, today: date | None = None) -> dict[str, Any] | None:
+    """A log that is only a date and "Off" (e.g. "12/3 Off", "Wed Dec 3 - off"): the date, and "-" in
+    every other column (a known-missing value; see reconcile). None for anything else, which goes to the model.
+    Decided here, not by the model, so it always works, even with no model reachable."""
+    t = " ".join(text.lower().replace("\u2019", "'").split())
+    when = None
+    m = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{2,4}))?\b", t)
+    if m:
+        month, day, year = m.group(1), m.group(2), m.group(3)
+    else:
+        m = re.search(r"\b(" + "|".join(_MONTHS) + r")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b", t)
+        if not m:
+            return None
+        month, day, year = str(_MONTHS.index(m.group(1)) + 1), m.group(2), m.group(3)
+    if year:
+        try:
+            when = date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day)).strftime("%m/%d/%Y")
+        except ValueError:
+            return None
+    else:
+        when = resolve_date(month, day, today)
+    if not when:
+        return None
+    rest = t[:m.start()] + " " + t[m.end():]
+    rest = re.sub(r"\b" + _WEEKDAYS + r"\b\.?", " ", rest)
+    rest = " ".join(re.sub(r"[^a-z' ]+", " ", rest).split())
+    if rest not in DAY_OFF_WORDS:
+        return None
+    return {c.field: ("-" if c.field != "date" else when) for c in COLUMNS}
+
+
 def hours_between(start: str | None, end: str | None) -> float | None:
     """Hours from start to end, rounded to 2 decimals; a negative span crossed midnight."""
     if not start or not end:
@@ -108,7 +162,8 @@ def miles_driven(start: float | None, end: float | None, fills: list[dict]) -> i
     for f in fills:
         total += prev - f["at"]
         prev = f["after"]
-    return num(total + prev - end)
+    total += prev - end
+    return num(total) if total >= 0 else None  # negative: a gas stop isn't in the log
 
 
 # Calculated columns and the columns they are calculated from (the gas columns also feed
@@ -178,9 +233,27 @@ def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
     }
 
 
+def mileage_warnings(record: dict) -> list[str]:
+    """Mileage readings that can't be right, said before the row is saved."""
+    out = []
+    for f, label in (("departure_mileage", "Departure"), ("arrival_mileage", "Arrival")):
+        value = record.get(f)
+        if isinstance(value, (int, float)) and value > 999:
+            out.append(f"{label} mileage {value:g} is more than a tank's range: “four hundred two” heard as 4002? "
+                       "Fix it in the log and parse again.")
+    dep, arr = record.get("departure_mileage"), record.get("arrival_mileage")
+    if (isinstance(dep, (int, float)) and isinstance(arr, (int, float)) and arr > dep
+            and not record.get("gas_at") and max(dep, arr) <= 999):
+        out.append(f"The range went up ({dep:g} → {arr:g}) but the log has no gas stop, so Miles driven is left "
+                   "empty. Add the gas stop to the log, or save as is and the Estimated tab estimates it.")
+    return out
+
+
 def display_value(field: str, value: Any) -> str:
     if value is None or value == "":
         return "—"
+    if value == "-":  # known missing (e.g. a day off)
+        return "-"
     if field == "earnings":
         return f"${float(value):,.2f}"
     return str(value)

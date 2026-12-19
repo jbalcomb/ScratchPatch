@@ -36,7 +36,7 @@ Open the job, tap the **tune** icon (top right):
 | Gemini model(s) | `gemini-flash-latest` by default (resolved to `gemini-3.8-flash` on 2026-10-18); comma-separated list allowed. `gemini-flash-lite-latest` is always tried last. |
 | Fallback URL | Gemini's OpenAI-compatible endpoint by default; any OpenAI-compatible chat API works |
 | Sheet ID | pre-filled with the Instacart sheet |
-| Tab name | `Sheet1` |
+| Tab name | `Database` (the tab of recorded values; a phone still set to `Sheet1` uses `Database`) |
 | Google service account key | tap **Import file…** and pick the `.json`, or paste its contents |
 
 llama.cpp must listen on the network, not just loopback: start it with `--host 0.0.0.0` (or the
@@ -53,10 +53,14 @@ Gemini models are tried in order: the configured model(s), then always `gemini-f
 tier has a per-model daily limit; on 2026-10-19 it was only 20 requests/day for `gemini-3.8-flash`**, so a second
 model doubles the allowance. Flash-Lite parsed the PRD sample correctly in about 1 s.
 
-* A daily-quota error (HTTP 429 with a long `retryDelay`) moves straight to the next model, and the message says
-  when it resets. A short `retryDelay` (≤ 20 s) is waited out once; busy errors (5xx) are retried after 2 s and 5 s.
-* Each Gemini request waits up to 30 s. Gemini sometimes *hangs* instead of answering (seen when the quota was
-  used up), so a stall moves on to the next model; only the last model is retried once.
+* A model that isn't the last one tried gets one quick chance: a busy answer (HTTP 429 or 5xx, such as
+  `gemini-flash-latest`'s 503 "high demand") moves straight to the next model, and it waits at most **15 s**
+  for an answer. Gemini sometimes *hangs* for about 30 s before saying it's busy (seen 2026-12-05), and
+  Flash-Lite answers in about 1 s, so waiting out the first model only delayed the parse.
+* The **last** model waits up to 30 s and retries: a short `retryDelay` (≤ 20 s) is waited out once, busy
+  errors (5xx) are retried after 2 s and 5 s, and a stall is retried once.
+* A daily-quota error (HTTP 429 with a long `retryDelay`) fails that model at once, and the message says when
+  it resets.
 * **Settings → Test AI models** sends one tiny request to each configured model and shows the result and time
   (each test counts toward the daily limit).
 
@@ -114,7 +118,46 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
 | Adding a note type | prompt key in `extract.py`, calculation in `record.build_record`, one `Column` in `record.COLUMNS` |
 | Acceptance tests | `tests/test_daily_log.py` (§8 example, no gas, two gas stops, midnight, missing fields, headers missing/swapped, model errors) |
 
+## Two tabs: Database and Estimated
+
+* **Database** holds only what was actually recorded, plus columns calculated from recorded values.
+  Daily Log to Sheet writes here, and nothing estimated is ever written here.
+* **Estimated** is for reading and charts. **Reconcile Daily Log sheet** rebuilds it from the Database
+  every time you tap **Update sheet**, after any fixes to the Database. Edit the Database, never this tab:
+  it's overwritten.
+  * Estimated cells are in grey italics, and the last column lists what was estimated that day.
+  * A time comes from its partner time and the typical gap between them, measured from the Database's
+    recorded days (the median, needing at least 5 days): Online = Departure + gap, Arrival = Offline + gap,
+    and back. On 2026-12-05: Departure → Online 19 min, Offline → Arrival 25 min.
+  * A recorded Online or Onclock Hours value fixes a missing end exactly, so it's used before the typical gap.
+  * Hours and Miles Driven are then calculated from the filled-in values. Miles Driven with no mileage
+    readings comes from on-clock hours × typical miles per on-clock hour (15.8 on 2026-12-05).
+  * A gas stop the log missed (the range went up during the day, and the gas columns are `-`): the
+    post-gas range is the typical one (581 on 2026-12-06), and the range at the stop is whatever makes the
+    day's miles typical for its on-clock hours, but never more than the departure range. 11/4/2026
+    (92 → 470 in 6 h) became: gas at 92, filled to 581, 111 miles.
+  * Never estimated: mileage readings, batch and order counts, earnings, gas, Active Hours, and days off.
+  * The gap is a median, so the odd unusual day barely moves it. A gap over 3 hours, or a Miles Driven
+    below 0 or over 500, is treated as a typo and left out.
+* **Active Hours** (column P) is copied across as it is. It's meant to be Instacart's time on batches;
+  the reconcile check points out rows where it equals Online Hours, which means it was copied from there.
+  Reconcile also points out impossible mileage: a reading over 999 (speech-to-text has written "four
+  hundred two" as 4002 three times), a negative or huge Miles Driven, and a range that went up with no gas
+  stop recorded. Parsing warns about the first and the last before you save, and leaves Miles driven empty
+  rather than negative.
+
 ## Open questions (from the PRD, still open)
 
 - Gas math beyond miles driven (gallons, cost, MPG)?
 - Will Batch Count be written into the log, or stay blank?
+
+## Several days at once, and days off
+
+* **Several days in one paste:** put a blank line (Enter twice) between them. A blank line only starts a
+  new day when the next line begins with a date, so a blank line inside one day's log doesn't split it. Each
+  day gets its own preview; **Save to sheet** saves them in order. If one needs your OK (its date already has
+  a row with other values), it stops there, says what it already saved, and the button replaces that row and
+  saves the rest.
+* **A day off:** just the date and `Off` (e.g. `12/3 Off`). That's decided without a model: the date, and
+  `-` in every other column.
+* After a successful save the log is cleared, ready for the next one.

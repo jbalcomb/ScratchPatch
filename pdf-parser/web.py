@@ -5,7 +5,7 @@
     python web.py --host 127.0.0.1 --port 8096
 
     GET  /                    the latest jobs, with links to their files, review and zip
-    GET  /api/health          {ok, vision: {state, model, message, ...}, tesseract, queued}
+    GET  /api/health          {ok, vision: {state, model, message, ...}, tesseract, queued, max_upload_mb}
     POST /api/jobs            multipart, the PDF as field "pdf"  -> {id, status, url, zip}
     GET  /api/jobs            the latest 50 jobs
     GET  /api/jobs/<id>       {id, file, status: queued|running|done|failed, step, error, summary, url, zip}
@@ -46,7 +46,7 @@ import vision as vision_mod  # noqa: E402
 
 log = logging.getLogger("pdf-parser")
 PORT = 8096
-MAX_BYTES = 200 * 1024 * 1024
+MAX_BYTES = 512 * 1024 * 1024  # provisional; revisit with uploads written to disk
 RECHECK_SECONDS = 300   # /api/health asks the model server again when vision isn't known to work
 REVIEW_DPI = 144        # page images for the review page: 2 pixels per PDF point
 REVIEW_PAGE = Path(__file__).resolve().parent / "review.html"
@@ -257,7 +257,7 @@ def make_handler(jobs, vision):
                 if vision.state != "ok" and (not vision.checked_at or time.time() - vision.checked_at > RECHECK_SECONDS):
                     vision.check()
                 return self._send(200, {"ok": True, "vision": vision.health(), "tesseract": ocr.available(),
-                                        "queued": jobs.queue.qsize()})
+                                        "queued": jobs.queue.qsize(), "max_upload_mb": MAX_BYTES // 2**20})
             if path == "/api/jobs":
                 return self._send(200, {"jobs": jobs.recent()})
             if path == "/":
