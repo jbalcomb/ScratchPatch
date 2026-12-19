@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,7 @@ from taskdeck.core import StepError
 
 from . import tailscale
 from .http import HttpError, post_json, reachable
+from .http import log as http_log
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 RETRY_DELAYS = (2.0, 5.0)  # seconds before the 2nd and 3rd attempt on a busy/transient error
@@ -165,9 +167,13 @@ def chat_json_with_fallback(endpoints: list[ModelEndpoint], system: str, user: s
         raise StepError("No AI model is set up. Add one in this job's settings (the tune icon at the top).")
     errors = []
     for i, endpoint in enumerate(candidates):
+        started = time.monotonic()
+        where = {"model": endpoint.label, "name": endpoint.model, "host": urllib.parse.urlsplit(endpoint.url.strip()).netloc}
         if not reachable(endpoint.url, probe_timeout):
             why = tailscale.why_unreachable(endpoint.url)
             errors.append(f"{endpoint.label}: not reachable" + (f" ({why})" if why else ""))
+            http_log("model", **where, outcome="not reachable", error=why or f"no answer in {probe_timeout:g} s",
+                     secs=round(time.monotonic() - started, 2))
             continue
         # A stalled model (Gemini sometimes hangs instead of answering, e.g. when its quota
         # is used up) is only retried if nothing else is left to try.
@@ -176,7 +182,10 @@ def chat_json_with_fallback(endpoints: list[ModelEndpoint], system: str, user: s
         try:
             # Only the last model waits out "busy" (Gemini's 503 "high demand" took 39 s of retries while
             # the next model answered in half a second).
-            return chat_json(endpoint, system, user, timeout_retries=retries, retry_busy=last), endpoint
+            answer = chat_json(endpoint, system, user, timeout_retries=retries, retry_busy=last)
+            http_log("model", **where, outcome="answered", secs=round(time.monotonic() - started, 2))
+            return answer, endpoint
         except StepError as exc:
             errors.append(str(exc))
+            http_log("model", **where, outcome="failed", error=str(exc), secs=round(time.monotonic() - started, 2))
     raise StepError("Couldn't parse the log. " + " · ".join(errors))

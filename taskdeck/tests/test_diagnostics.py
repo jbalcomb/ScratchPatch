@@ -388,3 +388,42 @@ def test_request_timing_breakdown(server):
     lines = [{"t": 0, "s": 0, "ev": "start"}] + [{"t": i, "s": i, "ev": "http", **f} for i, f in enumerate(seen, 1)]
     text = trace_report.report(lines)
     assert "Where a request's time goes" in text and "2 new connections, 0 reused" in text  # HTTP/1.0 test server
+
+
+# ---- job runs (Parse, Save) get traces too ------------------------------------------------------------------
+
+def test_a_job_run_is_traced_and_synced_with_the_tasks(tmp_path):
+    from taskdeck.core import Result, RunReport, StepError
+    from taskdeck.core.pipeline import Stage, StepReport
+    from taskdeck.shared import llm
+    from taskdeck.ui.job_view import JobScreen
+
+    fake = FakeDrive()
+    tasks, runs = TraceStore(tmp_path / "diag"), TraceStore(tmp_path / "diag" / "runs")
+    tasks.new("extract").event("x")
+    app = sync_app(tmp_path, fake)
+    app.run_traces, app.diagnostics = runs, DiagnosticsSync(app, tasks, runs)
+    app.diagnostics.sync_soon = app.diagnostics.sync
+    screen = SimpleNamespace(app=app, plugin=SimpleNamespace(id="daily_log", title="Daily Log to Sheet"))
+
+    def parse(log):  # what the job does: the workstation is down, Gemini answers
+        http.log("model", model="AI Workstation", outcome="not reachable", error="no answer in 3 s")
+        return RunReport(True, Result(title="Row"), [StepReport("ask AI model", Stage.EXECUTE, 1.5, True)])
+
+    report = JobScreen._traced(screen, parse, "parse")("12/13 log text")
+    assert report.ok
+    (path,) = runs.files()
+    got = events(path)
+    assert path.name.endswith("-daily_log-parse.jsonl") and [e["ev"] for e in got] == ["start", "model", "step", "end"]
+    assert got[0]["title"] == "Daily Log to Sheet: parse" and got[-1]["status"] == "done"
+    assert "12/13 log text" not in path.read_text()  # the user's inputs aren't recorded
+    folder = next(i for i, it in fake.items.items() if it["name"] == FOLDER)
+    summary = fake.tree(folder)[path.stem + ".summary.txt"].decode()
+    assert len(fake.tree(folder)) == 4 and "not reachable" in summary  # both traces, each with its summary
+
+    def fails(payload):
+        raise StepError("Sheet headers don't match")
+    with pytest.raises(StepError):
+        JobScreen._traced(screen, fails, "save")({})
+    end = events(max(runs.files(), key=lambda p: p.stat().st_mtime_ns))[-1]
+    assert end["status"] == "failed" and "Sheet headers" in end["traceback"]

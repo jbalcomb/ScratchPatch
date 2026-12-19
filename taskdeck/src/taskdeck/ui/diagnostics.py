@@ -1,4 +1,4 @@
-"""Copies task traces (taskdeck.core.trace) to Google Drive as they grow, for analysis away from
+"""Copies task and job-run traces (taskdeck.core.trace) to Google Drive as they grow, for analysis away from
 the phone. The files on the phone are the record; this only mirrors them.
 
 A sync looks at every local trace and uploads the ones that changed since their last upload
@@ -29,9 +29,9 @@ EVERY = 120.0  # seconds between syncs while a task runs
 
 
 class DiagnosticsSync:
-    def __init__(self, app: "TaskDeckApp", traces: TraceStore):
+    def __init__(self, app: "TaskDeckApp", traces: TraceStore, *more: TraceStore):
         self.app = app
-        self.traces = traces
+        self.stores = (traces, *more)  # background tasks', and job runs' (Parse, Save)
         self._lock = threading.Lock()
         self._again = False
         self._timer: threading.Event | None = None
@@ -84,7 +84,7 @@ class DiagnosticsSync:
         if not google.connected or google.locked:
             return 0
         synced: dict[str, list] = dict(self.app.store.get(SYNCED) or {})
-        local = {p.name: p for p in self.traces.files()}
+        local = {p.name: p for store in self.stores for p in store.files()}
         changed = [p for name, p in local.items() if (synced.get(name) or [None])[0] != p.stat().st_size]
         for name in [n for n in synced if n not in local]:  # pruned on the phone; the Drive copy stays
             del synced[name]

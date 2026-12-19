@@ -62,6 +62,16 @@ def current_scope() -> dict[str, Any]:
     return {"gate": getattr(_scope, "gate", None), "trace": getattr(_scope, "trace", None)}
 
 
+def log(ev: str, **fields: Any) -> None:
+    """Add an event to this thread's trace, if it has one (e.g. which AI model was tried and why it failed)."""
+    trace = getattr(_scope, "trace", None)
+    if trace:
+        try:
+            trace(ev, **fields)
+        except Exception:  # diagnostics must never break the work
+            pass
+
+
 def _enter(url: str) -> float:
     gate = getattr(_scope, "gate", None)
     if gate:

@@ -1,4 +1,5 @@
-"""Diagnostics: a detailed, timestamped record of each background task, for analysis afterwards.
+"""Diagnostics: a detailed, timestamped record of each background task, and of each job run in the
+foreground (Parse, Save), for analysis afterwards.
 
 Each task writes one JSON-lines file (one event per line) on the phone first, flushed after
 every event and synced to storage every few seconds, so it survives the app being killed. The
@@ -10,7 +11,8 @@ Events (``ev``) include: ``start`` (app version, device), ``phases``, ``phase`` 
 bytes, seconds, error), ``file`` (one file uploaded: bytes, seconds), ``heartbeat`` (every 30 s:
 progress and bytes since the last one, so a stall shows as heartbeats without progress), ``app``
 (foreground / background), ``network`` (Wi-Fi / mobile changes), ``service`` (background
-service), ``end`` (status, message, traceback). Every line has ``t`` (Unix time) and ``s``
+service), ``step`` (a job run's pipeline step: name, ok, seconds, error), ``model`` (an AI model tried:
+which, outcome, error, seconds), ``end`` (status, message, traceback). Every line has ``t`` (Unix time) and ``s``
 (seconds since the task started). No file contents, passwords or tokens are written.
 
 Read them with ``tools/trace_report.py``.
@@ -114,6 +116,19 @@ class TraceStore:
                 old.unlink()
             except OSError:
                 pass
+
+
+def run_trace(store: TraceStore | None, job_id: str, what: str, title: str) -> Trace | None:
+    """A new trace for one foreground run of a job (``what``: "parse" or "save"), or None if it can't be
+    written: diagnostics never stop the job."""
+    if store is None:
+        return None
+    try:
+        trace = store.new(f"{job_id}-{what}")
+    except OSError:
+        return None
+    trace.event("start", title=f"{title}: {what}", job=job_id, **environment())
+    return trace
 
 
 def environment() -> dict[str, Any]:

@@ -218,3 +218,28 @@ def test_wrong_workstation_key_says_so(net):
     net["answers"][LOCAL.url] = HttpError("HTTP 401: Invalid API Key", 401)
     with pytest.raises(StepError, match="API key is missing or wrong"):
         llm.chat_json_with_fallback([LOCAL], "SYS", "log")
+
+
+def test_each_model_tried_is_logged_with_why_it_failed(net):
+    from taskdeck.shared import http
+
+    logged = []
+    net["up"] = {"generativelanguage.googleapis.com"}  # the workstation is down
+    net["answers"][CLOUD.url] = reply('{"day": 16}')
+    with http.scope(trace=lambda ev, **f: logged.append((ev, f))):
+        llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log")
+    models = [f for ev, f in logged if ev == "model"]
+    assert [(m["model"], m["outcome"]) for m in models] == [("AI Workstation", "not reachable"), ("Gemini", "answered")]
+    assert models[0]["host"] == "ws:8080" and "no answer in 3 s" in models[0]["error"]
+
+    logged.clear()
+    net["up"].add("ws")
+    net["answers"][LOCAL.url] = reply("not json")
+    with http.scope(trace=lambda ev, **f: logged.append((ev, f))):
+        llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log")
+    failed = next(f for ev, f in logged if ev == "model")
+    assert failed["outcome"] == "failed" and "didn't return any data" in failed["error"]
+    assert all("KEY" not in json.dumps(f) for _, f in logged)  # the API key is never logged
+
+
+import json  # noqa: E402

@@ -171,7 +171,7 @@ def report(events: list[dict[str, Any]], per_minute: bool = False) -> str:
             f"{len(throttles)} time{'s' * (len(throttles) != 1)}"
             + (f" (longest pause {max(e.get('pause', 0) for e in throttles):.0f} s)" if throttles else ""))
     context = [e for e in events if e["ev"] in ("phase", "phase_set", "note", "app", "network", "service",
-                                                "cancel_requested", "workers", "corrupt")]
+                                                "cancel_requested", "workers", "corrupt", "step", "model")]
     if context:
         say("")
         say("Timeline:")

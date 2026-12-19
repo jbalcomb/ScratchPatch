@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import traceback
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,8 @@ import flet as ft
 
 from taskdeck.core import GOOGLE_ACCOUNT, Context, FieldKind, JobPlugin, Problem, RunReport, Stage, Task
 from taskdeck.core.tasks import CANCELLED, FAILED
+from taskdeck.core.trace import run_trace
+from taskdeck.shared import http
 from taskdeck.shared import photos
 from taskdeck.shared.gdrive import DriveLocation
 
@@ -371,8 +374,8 @@ class JobScreen:
 
         self.ctx.on_status = on_status
         settings = self.app.job_settings(self.plugin.id)
-        report = await asyncio.to_thread(self._network_scoped(self.plugin.run, self.ctx), raw, on_progress,
-                                         self.ctx, settings)
+        report = await asyncio.to_thread(self._traced(self._network_scoped(self.plugin.run, self.ctx), "parse"),
+                                         raw, on_progress, self.ctx, settings)
         if generation != self.generation:  # inputs were edited while this was running
             self._set_running(False)
             self.status.value = "Input changed while running; run again."
@@ -495,6 +498,36 @@ class JobScreen:
         self._update()
         return False
 
+    def _traced(self, fn, what: str):
+        """fn, with a diagnostics trace of its own (in the worker thread): its steps, every network request,
+        each AI model tried and why one failed, and how it ended. Copied to Google Drive like the tasks'.
+        The user's inputs are not recorded."""
+        def run(*args):
+            try:
+                trace = run_trace(getattr(self.app, "run_traces", None), self.plugin.id, what,
+                                  getattr(self.plugin, "title", self.plugin.id))
+            except Exception:  # diagnostics never stop the job
+                trace = None
+            if trace is None:
+                return fn(*args)
+            result, error = None, ""
+            try:
+                with http.scope(trace=trace):
+                    result = fn(*args)
+                return result
+            except Exception:
+                error = traceback.format_exc()
+                raise
+            finally:
+                try:
+                    _end_trace(trace, result, error)
+                    diagnostics = getattr(self.app, "diagnostics", None)
+                    if diagnostics:
+                        diagnostics.sync_soon()
+                except Exception:  # diagnostics never change how the job ended
+                    pass
+        return run
+
     def _network_scoped(self, fn, ctx):
         """fn, run under the job's Wi-Fi-only setting (in the worker thread): network requests wait for Wi-Fi,
         with "Waiting for Wi-Fi…" in the status line, and Cancel stops the wait."""
@@ -607,8 +640,8 @@ class JobScreen:
         self.commit_button.content = "Saving…"
         self.commit_error.controls = []
         self.view.update()
-        outcome = await asyncio.to_thread(self._network_scoped(self.plugin.attempt_commit, None), payload,
-                                          self.app.job_settings(self.plugin.id))
+        outcome = await asyncio.to_thread(self._traced(self._network_scoped(self.plugin.attempt_commit, None),
+                                                       "save"), payload, self.app.job_settings(self.plugin.id))
         ok, message = outcome.ok, outcome.message
         if ok:
             self.commit_button.content = self.plugin.committed_label
@@ -640,6 +673,18 @@ class JobScreen:
                     confirm.confirm_label, icon=ft.Icons.WARNING_AMBER,
                     on_click=lambda e: self.app.page.run_task(self.commit, None, confirm.payload)))
         self.view.update()
+
+
+def _end_trace(trace: Any, result: Any, error: str) -> None:
+    """A job run's steps and how it ended (a RunReport from Parse, a CommitOutcome from Save)."""
+    for s in getattr(result, "steps", None) or []:
+        trace("step", name=s.name, ok=s.ok, secs=round(s.seconds, 2), **({"error": s.error} if s.error else {}))
+    ok = getattr(result, "ok", False)
+    message = getattr(result, "error", None) or getattr(result, "message", "") or ""
+    status = "cancelled" if getattr(result, "cancelled", False) else "done" if ok else "failed"
+    trace("end", status=status, message=message, secs=round(trace.clock() - trace.started, 1),
+          **({"traceback": error} if error else {}))
+    trace.close()
 
 
 def _error_card(message: str) -> ft.Control:

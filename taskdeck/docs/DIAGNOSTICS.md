@@ -1,13 +1,17 @@
 # Diagnostics: task traces
 
-Every background task (e.g. Extract Archive) writes a detailed trace for analysis afterwards. There is no
-screen for it in the app; it's for working out what went wrong or why something was slow.
+Every background task (e.g. Extract Archive) writes a detailed trace for analysis afterwards, and so does
+every **Parse** and **Save** of a job (e.g. Daily Log to Sheet: which AI model answered, and why the ones
+before it didn't). There is no screen for it in the app; it's for working out what went wrong or why
+something was slow.
 
 ## Where they are
 
 * **On the phone (the record):** `diagnostics/` next to TaskDeck's `state.json`, one `.jsonl` file per task,
-  named `YYYYMMDD-HHMMSS-<job>.jsonl`. Written line by line as the task runs (flushed on every event, synced to
-  storage every few seconds), so it survives the app being killed. The newest 20 are kept.
+  named `YYYYMMDD-HHMMSS-<job>.jsonl`; job runs are in `diagnostics/runs/`, named
+  `YYYYMMDD-HHMMSS-<job>-parse.jsonl` or `-save.jsonl`. Written line by line as the task runs (flushed on every event, synced to
+  storage every few seconds), so it survives the app being killed. The newest 20 of each are kept, so frequent job runs never push out a
+  task's trace.
 * **In Google Drive (a copy):** My Drive → **TaskDeck diagnostics**. Uploaded when a task ends, every 2 minutes
   while tasks run, and when TaskDeck starts (catching up after a crash or kill). A growing file replaces its
   earlier copy, and next to each trace goes `<name>.summary.txt`: the report below, readable at a glance (a long
@@ -33,9 +37,12 @@ One JSON object per line, each with `t` (Unix time), `s` (seconds since the task
 | `app` | TaskDeck went to the background / came back |
 | `network` | Wi-Fi / mobile data changes, and how many open connections were cut (`connections_cut`): on a change, requests in flight on the old network are ended at once and retried, instead of hanging until their timeout |
 | `service` | the background service started (or failed) |
+| `step` | a job run's pipeline steps: name, ok, seconds, error |
+| `model` | each AI model tried, in order: which one, its host, `answered` / `not reachable` / `failed`, the error, seconds |
 | `cancel_requested`, `end` | Cancel tapped; how it ended (status, message, Python traceback on failure) |
 
-No file contents, passwords, tokens or query strings are recorded.
+No file contents, passwords, tokens or query strings are recorded, nor what was typed into a job (the log
+text).
 
 ## Reading one
 

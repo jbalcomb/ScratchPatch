@@ -74,7 +74,9 @@ class TaskDeckApp:
         self.tasks.listeners.append(self.on_task)
         self.background = BackgroundKeeper(self)  # foreground service while tasks run (APK with the extension)
         self.tasks.listeners.append(self.background.on_task)
-        self.diagnostics = DiagnosticsSync(self, traces)  # traces are copied to Google Drive as they grow
+        # Each Parse and Save of a job gets a trace too, kept apart so frequent runs don't push out the tasks'.
+        self.run_traces = TraceStore(self.store.path.parent / "diagnostics" / "runs")
+        self.diagnostics = DiagnosticsSync(self, traces, self.run_traces)  # copied to Google Drive as they grow
         self.tasks.listeners.append(self.diagnostics.on_task)
         self.network = NetworkMonitor(self)  # Wi-Fi or mobile data, for the jobs' Wi-Fi-only setting
         self.google = accounts.GoogleAccount(self)
