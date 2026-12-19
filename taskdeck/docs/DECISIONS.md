@@ -24,7 +24,7 @@ working on a plug-in may take them as direction. Newest first.
   named by its hash.
 - Every record and file is also copied to Google Drive, one folder per day: the off-site copy, and where an
   agent in a cloud session reads them without reaching the tailnet. Files older than 90 days move from the
-  workstation to an external drive. Nothing expires.
+  workstation to the 8 TB drive on Velociraptor, pulled by an agent there whenever it's on. Nothing expires.
 - Limits protect the workstation without losing what matters: a soft limit that only starts archiving early,
   a hard limit set by the disk's free-space reserve, throttling for a runaway source only, and files from
   failed runs kept last of all.

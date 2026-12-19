@@ -252,8 +252,8 @@ Each is run, not just reasoned about:
 - The workstation's disk full.
 - A source's clock wrong by hours.
 - Drive unreachable, the service account's access removed, or Drive's daily upload limit (750 GB) reached.
-- An external drive unplugged in the middle of a pass; a drive that's full; a file whose copy on the drive
-  doesn't match its hash.
+- Velociraptor sleeping or shut down in the middle of a pass; the 8 TB drive missing or full; a file whose
+  copy on the drive doesn't match its hash; the 2 TB drive unplugged when the nightly backup runs.
 - The workstation's disk reaching the soft limit, then the reserve, with failed runs' files still kept.
 - A source looping (the same job every minute) and one sending ten times its usual volume.
 - Every program's records checked for secrets (§9).
@@ -265,7 +265,7 @@ Each is run, not just reasoned about:
 2. TaskDeck on the phone: the local journal, written by every job (all runs go through one place: `JobScreen`
    for Parse and Save, `TaskManager` for tasks), with files, and sending (§8) with the Settings status.
 3. The Drive copy (§11), the space limits and runaway throttling (§15.3–15.4), and the archive and backup
-   passes to the external drives (§15.2).
+   passes (§15.2): the archive agent on Velociraptor, the nightly backups to the 2 TB drive and Drive.
 4. The import of what's on the phone (§12).
 5. Daily Log reads Active Hours, and Reconcile fills it in from the journal.
 6. The workstation services, one at a time, starting with those TaskDeck calls (voice-rec, photo-ocr,
@@ -283,39 +283,54 @@ Nothing expires. Records and files are moved, never deleted, except on purpose (
 |---|---|---|
 | **Hot:** the workstation (`~/journal`) | every record; files from the last 90 days | records forever; files until archived |
 | **Off-site:** Google Drive (My Drive → ScratchPatch journal) | every record and every copied file (§11) | forever |
-| **Archive:** the 8 TB external drive (3 TB free today) | every copied file older than 90 days, by hash | forever |
-| **Backups:** the 2 TB external drive | the records database, the service's settings | the newest 30 nightly copies, then one a month |
+| **Archive:** the 8 TB drive on Velociraptor (3 TB free today) | every copied file older than 90 days, by hash | forever |
+| **Backups:** the 2 TB drive, plugged into imustai for good | the records database, the service's settings | the newest 30 nightly copies, then one a month |
 
 - Drive has about 5 TB with about 5 GB used, so it holds everything off-site at no cost. No paid cold
   storage.
 - A file leaves the workstation only when the archive drive and Drive both have it and both copies match its
   hash. So every file always has at least two copies, one of them off-site.
 - The records themselves are small (a few GB a year), so all of them stay hot, and searching always finds
-  everything. `journal asset <hash>` fetches an archived file from the archive drive if it's attached, or
-  from Drive.
+  everything. `journal asset <hash>` fetches an archived file from Velociraptor if it's on, or from Drive.
+- The records database's nightly backup also goes to Drive (it's small), so a fire or theft at home loses
+  nothing either.
 - The 1 TB drive is spare: a second copy of the archive if the 8 TB drive fills or starts to fail.
 
-### 15.2 The external drives are used on a schedule
+### 15.2 Archiving to Velociraptor
 
-- Each drive is known by its filesystem UUID, so it doesn't matter where it gets mounted.
-- When a drive is attached (checked every hour), the service runs that drive's pass: archive files (8 TB),
-  or write the backups (2 TB). Each pass resumes where the last one stopped and checks every hash it copies.
-- While a drive isn't attached, its work waits. If the archive pass is more than 14 days behind, or hot use is
-  over its soft limit, the notice says which drive to attach.
-- When a drive is over 90% full, a notice says so before its pass fails.
+The 8 TB drive stays attached to Velociraptor (Windows 10, on the tailnet), which isn't always on.
+
+- **An archive agent on Velociraptor pulls from the journal,** rather than the workstation pushing to it. It
+  runs as a scheduled task (at logon and every hour, like CrossMess's device agent there), so whenever
+  Velociraptor is on, it catches up.
+- Each pass asks the service which files are due (`GET /api/archive/due`), fetches each one in 8 MB pieces
+  (resumed after a drop, or after Velociraptor sleeps), writes it to the drive under its hash, reads it back
+  to check the hash, then confirms it (`POST /api/archive/confirm`). Only confirmed files count as archived.
+- The drive is found by its volume ID, not its letter, so a changed drive letter doesn't matter. If it isn't
+  there, the agent does nothing and says so in its check-in.
+- The agent checks in with the service on every pass (free space on the drive, files done, errors), and the
+  service reports it in `GET /api/health`.
+- If archiving falls more than 14 days behind (Velociraptor off, the drive missing), or hot use is over its
+  soft limit, the notice says Velociraptor's archive pass is behind and why.
+- When the drive is over 90% full, a notice says so before its pass fails, and it's time for the 1 TB spare
+  or a bigger drive.
+- Its token can only fetch files due for archiving and confirm them: it can't read records.
+
+The 2 TB drive's backups run on imustai itself, nightly, and need nothing from Velociraptor.
 
 ### 15.3 How much the workstation may use
 
 The rule throughout: **the journal never stops the actual work, never drops a record, and a file from a run
 that went wrong is the last thing to give way.** Missing a file when something fails costs more than disk.
 
-- **Soft limit: 10% of the workstation's disk.** Nothing is refused. Crossing it starts the archive pass
-  early (if the drive is attached) and sends one notice to `imustai-alerts` that the journal is growing
-  faster than planned.
+- **Soft limit: 10% of the workstation's disk** (180 GB of imustai's 1.8 TB). Nothing is refused. Crossing
+  it makes more files due for archiving (the oldest first, even under 90 days) and sends one notice to
+  `imustai-alerts` that the journal is growing faster than planned.
 - **Hard limit: the disk's reserve, not a percentage.** Files keep being copied as long as the disk keeps
-  the larger of 15% or 50 GB free for everything else on the workstation (a full disk breaks every service,
-  the journal included). Only when copying a file would break that reserve does the journal stop copying
-  ordinary files.
+  the larger of 15% or 50 GB free (270 GB on imustai) for everything else on the workstation: a full disk
+  breaks every service, the journal included. Only when copying a file would break that reserve does the
+  journal stop copying ordinary files. With 1.2 TB free today, that's about 900 GB of room, shared with
+  whatever else grows on the disk.
 - **Emergency allowance: 5 GB inside the reserve,** used only for files from failed runs, model fallbacks
   and errors, so those are still kept when nothing else is.
 - **What gives way under pressure, in order:**
@@ -372,6 +387,4 @@ breaking stored records.
 
 ## 16. Open questions
 
-- How much free disk imustai has (the soft limit and the reserve are worked out from it).
-- How the external drives connect: plugged into imustai by hand from time to time, or left plugged in and
-  only mounted on a schedule. §15.2 works either way, but the 14-day notice only makes sense for the first.
+None right now.
