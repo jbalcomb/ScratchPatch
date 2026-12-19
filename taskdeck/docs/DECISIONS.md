@@ -6,6 +6,38 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## Every job run is recorded in full, on the device first and then on the workstation
+*2026-12-19*
+
+**Decision**
+- Every run of every job (each Parse, each Save, each background task) writes one complete record: its
+  inputs, every model call with its prompt and answer, each step, the result and what was written where.
+  No job opts out. Credentials and private fields are never recorded.
+- The record is written on the device first (a local SQLite journal), so a missing connection loses nothing.
+  It's then sent in batches to a journal service on the AI Workstation, which keeps every record permanently.
+  Retries can't duplicate a record: each has an ID made on the device.
+- The service copies recent records to Google Drive, one file per day, so an agent in a cloud session can read
+  them without reaching the tailnet.
+- Details: [JOURNAL_PRD.md](JOURNAL_PRD.md).
+
+**Why:** TaskDeck is experimental and things need to be looked back at. A Daily Log's text was kept only in
+the phone's run history (the newest 100 runs, a list for the screen), so when the parser turned out to be
+missing Active Hours, only the logs still in that list could be read again. Why a model was skipped wasn't kept at all.
+Each job recorded something different or nothing.
+
+**Turned down**
+- A tab in the job's Google Sheet: it's a spreadsheet, not a log; it only covers that one job, and it can't
+  hold a run's events.
+- Logs kept on the phone only, or copied to Drive only when the Google account is unlocked: a lost phone or a
+  locked account loses them.
+- OpenTelemetry with Loki/Tempo, or SigNoz: built for sampled operational telemetry rather than keeping every
+  input, and many moving parts for one person. The journal uses OpenTelemetry's field names so a dashboard
+  can read it later.
+- Langfuse: covers model calls only, and needs Postgres, ClickHouse and Redis.
+- Sentry or GlitchTip: errors only.
+
+**Revisit:** if the journal outgrows SQLite, or if dashboards across the ScratchPatch services are wanted.
+
 ## Keys are stored once, by name; the AI Workstation will hold the master copy
 *2026-12-08*
 
