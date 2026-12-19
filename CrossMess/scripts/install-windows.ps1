@@ -16,12 +16,21 @@
      https://<this machine>.<tailnet>.ts.net:<port>.
   Rerunning it is safe: keys, tokens, senders and the audit log are kept.
 
+  With -Nats (Phase B) it also installs nats-server $NatsVersion (pinned and hash-checked like
+  ntfy) as a third task, "Courier NATS", with a key per device, serves its port on the tailnet
+  (plain TCP inside Tailscale's encryption), and has the gateway publish to NATS and ntfy both,
+  so devices can move to NATS one at a time. Once NATS is installed, reruns keep it.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Nats
 #>
 param(
     [int]$GatewayPort = 8766,
     [int]$NtfyPort = 2586,
+    [int]$NatsPort = 4222,
+    [switch]$Nats,
     [switch]$NoTailscale
 )
 $ErrorActionPreference = "Stop"
@@ -29,6 +38,9 @@ $ErrorActionPreference = "Stop"
 # Pinned: v2.35.0 (2026-10-30) fixes anonymous writes to protected topics via the Matrix gateway.
 $NtfyVersion = "2.35.0"
 $NtfySha256 = "f50b7f9fd4b4d485aad61e33465cc85ff457894c531ded144404d7b5e4972126"
+# Pinned: nats-server v2.15.3, SHA-256 of the release zip from its SHA256SUMS.
+$NatsVersion = "2.15.3"
+$NatsSha256 = "b202c46689a56b17e88939b6c53a25294021b000b9c7225209bcb1bbda347bad"
 
 $project = Split-Path -Parent $PSScriptRoot
 $src = Join-Path $project "src"
@@ -36,11 +48,39 @@ $data = Join-Path $project "data"
 $bin = Join-Path $project "bin"
 $config = Join-Path $HOME ".config\courier"
 $ntfy = Join-Path $bin "ntfy.exe"
+$natsExe = Join-Path $bin "nats-server.exe"
+$useNats = $Nats -or (Test-Path (Join-Path $config "nats\nats-server.conf"))
 
-# Stopping the task ends its pythonw launcher; ntfy.exe, its child, has to be stopped separately.
-function Stop-CourierNtfy {
-    if (Get-ScheduledTask -TaskName "Courier ntfy" -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName "Courier ntfy" }
-    Get-Process ntfy -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ntfy } | Stop-Process -Force
+# Stopping a task ends its pythonw launcher; the server it started has to be stopped separately.
+function Stop-CourierServer($TaskName, $ProcessName, $Exe) {
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $TaskName }
+    Get-Process $ProcessName -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | Stop-Process -Force
+}
+function Stop-CourierNtfy { Stop-CourierServer "Courier ntfy" "ntfy" $ntfy }
+function Stop-CourierNats { Stop-CourierServer "Courier NATS" "nats-server" $natsExe }
+
+# Download a release zip, refuse it unless its SHA-256 matches, and install one exe from it into bin\.
+function Install-PinnedExe($Name, $Version, $Url, $Sha256, $ExeName, $Target, $StopFirst) {
+    $versionFile = Join-Path $bin "$Name.version"
+    if ((Test-Path $Target) -and (Get-Content $versionFile -ErrorAction SilentlyContinue) -eq $Version) { return }
+    $zip = Join-Path $env:TEMP "$Name-$Version.zip"
+    Write-Host "Downloading $Url"
+    Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing
+    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+    if ($hash -ne $Sha256) {
+        Remove-Item $zip -Force
+        throw "$Name download has SHA-256 $hash, expected $Sha256. Not installing it."
+    }
+    $unpacked = Join-Path $env:TEMP "$Name-$Version"
+    if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
+    Expand-Archive $zip -DestinationPath $unpacked
+    $exe = Get-ChildItem $unpacked -Recurse -Filter $ExeName | Select-Object -First 1
+    if (-not $exe) { throw "No $ExeName inside $zip." }
+    & $StopFirst  # so the binary can be replaced
+    New-Item -ItemType Directory -Force $bin | Out-Null
+    Copy-Item $exe.FullName $Target -Force
+    Set-Content $versionFile $Version
+    Remove-Item -Recurse -Force $unpacked, $zip
 }
 
 $python = (Get-Command python -ErrorAction SilentlyContinue).Source
@@ -55,31 +95,20 @@ $venvPython = Join-Path $project ".venv\Scripts\python.exe"
 if (-not (Test-Path $venvPython)) { & $python -m venv (Join-Path $project ".venv") }
 & $venvPython -m pip install --quiet --disable-pip-version-check "cryptography>=42"
 if ($LASTEXITCODE) { throw "Installing cryptography into .venv failed (above)." }
+if ($useNats) {
+    & $venvPython -m pip install --quiet --disable-pip-version-check "nats-py>=2.17" "nkeys>=0.2"
+    if ($LASTEXITCODE) { throw "Installing nats-py and nkeys into .venv failed (above)." }
+}
 $pythonw = Join-Path $project ".venv\Scripts\pythonw.exe"
 
-# 2. ntfy, verified against the pinned hash
-$versionFile = Join-Path $bin "ntfy.version"
-if (-not (Test-Path $ntfy) -or (Get-Content $versionFile -ErrorAction SilentlyContinue) -ne $NtfyVersion) {
-    $name = "ntfy_${NtfyVersion}_windows_amd64"
-    $zip = Join-Path $env:TEMP "$name.zip"
-    $url = "https://github.com/binwiederhier/ntfy/releases/download/v$NtfyVersion/$name.zip"
-    Write-Host "Downloading $url"
-    Invoke-WebRequest $url -OutFile $zip -UseBasicParsing
-    $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-    if ($hash -ne $NtfySha256) {
-        Remove-Item $zip -Force
-        throw "ntfy download has SHA-256 $hash, expected $NtfySha256. Not installing it."
-    }
-    $unpacked = Join-Path $env:TEMP $name
-    if (Test-Path $unpacked) { Remove-Item -Recurse -Force $unpacked }
-    Expand-Archive $zip -DestinationPath $unpacked
-    $exe = Get-ChildItem $unpacked -Recurse -Filter ntfy.exe | Select-Object -First 1
-    if (-not $exe) { throw "No ntfy.exe inside $zip." }
-    Stop-CourierNtfy  # so the binary can be replaced
-    New-Item -ItemType Directory -Force $bin | Out-Null
-    Copy-Item $exe.FullName $ntfy -Force
-    Set-Content $versionFile $NtfyVersion
-    Remove-Item -Recurse -Force $unpacked, $zip
+# 2. ntfy (and nats-server), verified against the pinned hashes
+Install-PinnedExe "ntfy" $NtfyVersion `
+    "https://github.com/binwiederhier/ntfy/releases/download/v$NtfyVersion/ntfy_${NtfyVersion}_windows_amd64.zip" `
+    $NtfySha256 "ntfy.exe" $ntfy { Stop-CourierNtfy }
+if ($useNats) {
+    Install-PinnedExe "nats-server" $NatsVersion `
+        "https://github.com/nats-io/nats-server/releases/download/v$NatsVersion/nats-server-v$NatsVersion-windows-amd64.zip" `
+        $NatsSha256 "nats-server.exe" $natsExe { Stop-CourierNats }
 }
 
 # 3. Keys, tokens and ntfy's config, in a folder only you (and SYSTEM) can read
@@ -90,6 +119,10 @@ try {
     $gatewayKey = & $venvPython -m crossmess gateway-key
     & $venvPython -m crossmess ntfy-setup --ntfy-exe $ntfy --listen "127.0.0.1:$NtfyPort" | Out-Null
     if ($LASTEXITCODE) { throw "ntfy-setup failed (above)." }
+    if ($useNats) {
+        & $venvPython -m crossmess nats-setup --listen "127.0.0.1:$NatsPort" | Out-Null
+        if ($LASTEXITCODE) { throw "nats-setup failed (above)." }
+    }
 } finally { Pop-Location }
 
 # 4. Scheduled tasks, each restarted by a 5-minute watchdog if it died
@@ -115,6 +148,15 @@ function Wait-Healthy($Url, $Field) {
     return $false
 }
 
+function Wait-Port($Port) {
+    foreach ($i in 1..15) {
+        Start-Sleep -Seconds 1
+        $client = New-Object Net.Sockets.TcpClient
+        try { $client.Connect("127.0.0.1", $Port); return $true } catch {} finally { $client.Close() }
+    }
+    return $false
+}
+
 Stop-CourierNtfy  # picks up the new server.yml on start
 Register-CourierTask "Courier ntfy" `
     "-m crossmess ntfy-run --ntfy-exe `"$ntfy`" --log-file `"$data\ntfy.log`"" `
@@ -122,14 +164,24 @@ Register-CourierTask "Courier ntfy" `
 if (-not (Wait-Healthy "http://127.0.0.1:$NtfyPort/v1/health" "healthy")) {
     throw "ntfy didn't come up on port $NtfyPort. See $data\ntfy.log."
 }
-Register-CourierTask "Courier Gateway" `
-    ("-m crossmess serve --port $GatewayPort --ntfy http://127.0.0.1:$NtfyPort " +
-     "--ntfy-token-file `"$config\ntfy-gateway.token`" --data `"$data`" --log-file `"$data\gateway.log`"") `
-    "Courier gateway: screens, signs and publishes messages to ntfy."
+$gatewayArgs = ("-m crossmess serve --port $GatewayPort --ntfy http://127.0.0.1:$NtfyPort " +
+    "--ntfy-token-file `"$config\ntfy-gateway.token`" --data `"$data`" --log-file `"$data\gateway.log`"")
+$gatewayWhat = "Courier gateway: screens, signs and publishes messages to ntfy."
+if ($useNats) {
+    Stop-CourierNats  # picks up the new nats-server.conf on start
+    Register-CourierTask "Courier NATS" `
+        "-m crossmess nats-run --nats-exe `"$natsExe`" --log-file `"$data\nats.log`"" `
+        "Courier's Phase B broker (NATS JetStream, a key per device)."
+    if (-not (Wait-Port $NatsPort)) { throw "nats-server didn't come up on port $NatsPort. See $data\nats.log." }
+    $gatewayArgs += " --nats nats://127.0.0.1:$NatsPort --also-ntfy"
+    $gatewayWhat = "Courier gateway: screens, signs and publishes messages to NATS and ntfy."
+}
+Register-CourierTask "Courier Gateway" $gatewayArgs $gatewayWhat
 if (-not (Wait-Healthy "http://127.0.0.1:$GatewayPort/health" "ok")) {
     throw "The gateway didn't come up on port $GatewayPort. See $data\gateway.log."
 }
 Write-Host "ntfy is up on http://127.0.0.1:$NtfyPort and the gateway on http://127.0.0.1:$GatewayPort."
+if ($useNats) { Write-Host "NATS is up on nats://127.0.0.1:$NatsPort." }
 
 # 5. Tailscale
 $base = $null
@@ -140,10 +192,16 @@ if ($NoTailscale) {
     Write-Host "Tailscale isn't on PATH. Once it is:"
     Write-Host "  tailscale serve --bg --https=$GatewayPort http://127.0.0.1:$GatewayPort"
     Write-Host "  tailscale serve --bg --https=$NtfyPort http://127.0.0.1:$NtfyPort"
+    if ($useNats) { Write-Host "  tailscale serve --bg --tcp=$NatsPort tcp://127.0.0.1:$NatsPort" }
 } else {
     $failed = $false
     foreach ($port in $GatewayPort, $NtfyPort) {
         & $tailscale serve --bg --https=$port "http://127.0.0.1:$port"
+        if ($LASTEXITCODE) { $failed = $true }
+    }
+    if ($useNats) {
+        # NATS speaks its own protocol, so this is a TCP forward; Tailscale's WireGuard encrypts it.
+        & $tailscale serve --bg --tcp=$NatsPort "tcp://127.0.0.1:$NatsPort"
         if ($LASTEXITCODE) { $failed = $true }
     }
     if ($failed) {
@@ -160,7 +218,16 @@ Write-Host "Gateway URL:   ${base}:$GatewayPort"
 Write-Host "ntfy URL:      ${base}:$NtfyPort   (devices subscribe here)"
 Write-Host "Gateway key:   $gatewayKey   (devices verify envelopes with this)"
 Write-Host "Device token:  $config\ntfy-device.token   (read-only; copy it to each device agent)"
+if ($useNats) {
+    $natsBase = $base -replace "^https://", "nats://"
+    Write-Host "NATS URL:      ${natsBase}:$NatsPort   (devices moved to NATS subscribe here, each with its own key)"
+}
 Write-Host ""
 Write-Host "Add a sender:  cd $src; ..\.venv\Scripts\python -m crossmess add-sender NAME --kind script --channels clip --gateway ${base}:$GatewayPort"
-Write-Host "Logs:          $data\ntfy.log, $data\gateway.log, $data\audit.jsonl"
+if ($useNats) {
+    Write-Host "Add a device:  cd $src; ..\.venv\Scripts\python -m crossmess add-device NAME --channels clip,agent-inbox"
+    Write-Host "Logs:          $data\ntfy.log, $data\nats.log, $data\gateway.log, $data\audit.jsonl"
+} else {
+    Write-Host "Logs:          $data\ntfy.log, $data\gateway.log, $data\audit.jsonl"
+}
 Write-Host "Remove:        .\scripts\uninstall-windows.ps1"

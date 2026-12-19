@@ -15,7 +15,7 @@ from crossmess.store import private_key_from
 REASONS = {
     400: "the gateway refused it (channel outside this sender's scope, or a malformed message)",
     401: "the gateway doesn't know this sender (revoked, or the wrong credentials file)",
-    413: "too long for the broker (about 3 KB of text)",
+    413: "too long for the broker",
     422: "screening rejected the content",
     429: "sending too fast; wait a minute",
     502: "the gateway can't reach the broker right now; retry later",

@@ -11,6 +11,11 @@ So far: the signed envelope, the fixed screening stage, the Phase A gateway that
 over HTTP and publishes them to a private ntfy, and the device agent that acts on them (clipboard,
 notifications, inbox, links), with install scripts for Windows, Linux and (device agent only) macOS.
 
+**Where it runs now:** the gateway and NATS run in Docker on imustai, at https://crossmess.tailc54221.ts.net.
+- To send a message from a program or agent (including Flow Maker's phone notifications), see [SENDING.md](SENDING.md).
+- To run or change the service, see [deploy/imustai.md](deploy/imustai.md).
+- Phone copies of chosen channels go to the ntfy app through `phone.toml` (see `src/crossmess/phone.py`).
+
 ```
 sender ──make_submission──▶ gateway.admit ──signed envelope──▶ broker ──▶ agent.receive ──▶ toppings ──▶ action tier
             (sender_sig)      token check, screen, gw_sig                   verify, re-screen
@@ -31,7 +36,9 @@ sender ──make_submission──▶ gateway.admit ──signed envelope──�
 | `crossmess/client.py` | Sending side: loads a credentials file, signs, posts, and turns gateway refusals into plain reasons. |
 | `crossmess/mcp.py` | MCP server (stdio) with one tool, `send_to_devices`, so an AI agent can send as its own sender. |
 | `crossmess/ntfy_setup.py` | Writes ntfy's private `server.yml`: no anonymous access, a write-only gateway token, a read-only device token. |
-| `crossmess/__main__.py` | `python -m crossmess serve · gateway-key · add-sender · remove-sender · senders · send · mcp · ntfy-setup · ntfy-run · device-init · device · inbox`. |
+| `crossmess/nats_setup.py` | Phase B: `nats-server.conf` with one JetStream stream and server-enforced permissions per device key (`devices.json`); `nats-run` applies changes while it runs. |
+| `crossmess/nats_bus.py` | Phase B: the gateway's JetStream publisher (keeps consumers in step with the devices) and the device's pull loop (a queue message a device doesn't act on goes back for another). |
+| `crossmess/__main__.py` | `python -m crossmess serve · gateway-key · add-sender · remove-sender · senders · send · mcp · ntfy-setup · ntfy-run · nats-setup · nats-run · add-device · remove-device · devices · device-init · device-broker · device · inbox`. |
 
 Line endings: LF is canonical everywhere inside Courier (stored, signed, hashed, sent), like git's
 object store. Agents convert to the host's form only when text leaves Courier.
@@ -135,8 +142,8 @@ When a clipboard or open-url action is refused, you get a notification saying wh
 text itself). Toppings: filters `drop-labels`, `allow-origins`, `allow-senders`; mutations
 `single-line`, `trim`, `max-length`. Labels about origin and content stay with a message whatever
 the toppings do; guards about the body's shape (`multiline`, `shell_chars`, `long`) look at the
-body actually being delivered, so `single-line` can make a message copyable. In Phase A a `queue`
-message goes to every device like `fanout`; claiming arrives with NATS in Phase B.
+body actually being delivered, so `single-line` can make a message copyable. Over ntfy a `queue`
+message goes to every device like `fanout`; over NATS one device claims it.
 
 ## Send from the phone
 
@@ -148,6 +155,26 @@ Create its sender with `--paste-string` and paste the printed line into the job'
 ```
 
 The line is the credentials file in one line (`courier-sender:` + base64), so treat it as a secret.
+On imustai, run it as `docker exec crossmess-gateway python -m crossmess add-sender ...` (see
+[deploy/imustai.md](deploy/imustai.md)).
+
+## Notifications to the phone (ntfy app)
+
+The phone has no CrossMess agent. It runs the ntfy app, which follows imustai's own ntfy server, separate
+from the private ntfy of Phase A:
+
+- **Server:** https://ntfy.tailc54221.ts.net, container `develai-ntfy` in `~/develai/docker-compose.yml`,
+  localhost port 8180, `ts-ntfy` sidecar. Messages are kept for 72 hours.
+- **Topics the phone follows:** `imustai-alerts` (Gatus health checks, Diun image updates) and `flows`
+  (Flow Maker, through CrossMess).
+- **No login:** anything on the tailnet can read or post any topic, so never send a secret through it.
+
+For the channels listed in `~/crossmess/config/phone.toml`, the gateway posts a readable copy of each admitted
+message to that ntfy. The first line is the title and the sender is always named. A tap opens a link only if it
+is https on the channel's allowed hosts and screening didn't flag it, and text that looks like a secret is
+held back (rules in `src/crossmess/phone.py`). The phone trusts the gateway and ntfy rather than checking a
+signature, so route only channels whose senders you'd accept that for. To add a channel, add a
+`[channels.NAME]` table, run `docker restart crossmess-gateway`, and subscribe the phone to its topic.
 
 ## Send from an AI agent (MCP)
 
@@ -170,7 +197,52 @@ admitted the message and which labels it got. Prompt injection can still make an
 something, which is why every agent message carries `origin_agent` and devices can filter on it
 with `drop-labels` or `allow-origins`.
 
+## Move to NATS (Phase B)
+
+ntfy gives every device the same read token. NATS JetStream gives each device its own key, which
+the server limits to that device's channels, so a leaked key exposes one device and
+`remove-device` cuts off only that one. It also lets one device claim a `queue` message.
+
+Devices move one at a time: while some still use ntfy, the gateway publishes to both.
+
+1. On the gateway machine, add NATS. It installs nats-server 2.15.3 (hash-checked), adds the
+   "Courier NATS" task (or `courier-nats` service), serves port 4222 on the tailnet, and switches
+   the gateway to `serve --nats ... --also-ntfy`. Reruns keep NATS.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Nats
+   ```
+   ```bash
+   bash scripts/install-linux.sh --nats
+   ```
+
+2. For each device, create its key on the gateway machine and copy the `NAME.device.nk` it writes
+   to that device's `~/.config/courier`:
+
+   ```powershell
+   ..\.venv\Scripts\python -m crossmess add-device laptop --channels clip,agent-inbox
+   ```
+
+3. On the device, rerun its install script with the NATS URL and its name. An existing
+   `device.toml` keeps its policy: only a `[nats]` table is added (`device-broker`), and the
+   previous file is saved as `device.toml.bak`.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\install-device-windows.ps1 -Nats nats://<machine>.<tailnet>.ts.net:4222 -Name laptop
+   ```
+   ```bash
+   bash scripts/install-device-linux.sh --nats nats://<machine>.<tailnet>.ts.net:4222 laptop   # or install-device-macos.sh
+   ```
+
+To go back, run `python -m crossmess device-broker ntfy` and restart the agent. `devices` lists
+the keys and `remove-device NAME` revokes one; `nats-run` applies both within seconds. NATS
+traffic is plain TCP inside Tailscale's WireGuard tunnel, like the rest of Courier's traffic.
+
+While the gateway publishes to both brokers, envelopes stay within ntfy's 4 KB limit. If
+either broker refuses a message, the gateway answers 502 and the sender retries with the same id.
+NATS and the device agents both drop a repeat, so nothing arrives twice.
+
 ## Next
 
-Phase A is complete, and the MCP server from Phase B is in. Still to do in Phase B: NATS JetStream
-in place of ntfy (per-device credentials, queue claiming) and a native agent for phones.
+Phase A is complete. From Phase B, the MCP server and the NATS transport are in. Still to do: move
+the remaining devices to NATS and then retire ntfy, and a native agent for phones.
