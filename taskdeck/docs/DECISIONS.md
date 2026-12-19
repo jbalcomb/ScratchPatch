@@ -6,37 +6,45 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
-## Every job run is recorded in full, on the device first and then on the workstation
+## Every run is recorded in full, with its files, in one journal for every project
 *2026-12-19*
 
 **Decision**
-- Every run of every job (each Parse, each Save, each background task) writes one complete record: its
+- Every run of every ScratchPatch program writes one complete record: TaskDeck's Parses, Saves and
+  background tasks, each request a workstation service handles, each scheduled job. A record holds the
   inputs, every model call with its prompt and answer, each step, the result and what was written where.
-  No job opts out. Credentials and private fields are never recorded.
-- The record is written on the device first (a local SQLite journal), so a missing connection loses nothing.
-  It's then sent in batches to a journal service on the AI Workstation, which keeps every record permanently.
-  Retries can't duplicate a record: each has an ID made on the device.
-- The service copies recent records to Google Drive, one file per day, so an agent in a cloud session can read
-  them without reaching the tailnet.
-- Details: [JOURNAL_PRD.md](JOURNAL_PRD.md).
+  Nothing opts out. Credentials and private fields are never recorded.
+- The files a run read or wrote are part of its record, stored once by hash: without them a run can't be
+  replayed.
+- When one program calls another, the records are linked (a `traceparent` header), so a request is followed
+  end to end.
+- A record is written where the work happens first (a local SQLite journal), so a missing connection loses
+  nothing. It's then sent to the journal service on the AI Workstation, which keeps records and files
+  permanently. Retries can't duplicate anything: each record has an ID made where it started, each file is
+  named by its hash.
+- The service copies recent records and their files to Google Drive, one folder per day, so an agent in a
+  cloud session can read them without reaching the tailnet.
+- Details: [journal/PRD.md](../../journal/PRD.md).
 
-**Why:** TaskDeck is experimental and things need to be looked back at. A Daily Log's text was kept only in
-the phone's run history (the newest 100 runs, a list for the screen), so when the parser turned out to be
-missing Active Hours, only the logs still in that list could be read again. Why a model was skipped wasn't kept at all.
-Each job recorded something different or nothing.
+**Why:** the projects are experimental and things need to be looked back at. A Daily Log's text was kept
+only in the phone's run history (the newest 100 runs, a list for the screen), so when the parser turned out
+to be missing Active Hours, only the logs still in that list could be read again. Why a model was skipped
+wasn't kept at all. Each program recorded something different or nothing, and none kept the files.
 
 **Turned down**
-- A tab in the job's Google Sheet: it's a spreadsheet, not a log; it only covers that one job, and it can't
-  hold a run's events.
-- Logs kept on the phone only, or copied to Drive only when the Google account is unlocked: a lost phone or a
+- A tab in a job's Google Sheet: it's a spreadsheet, not a log; it would cover one job, and it can't hold a
+  run's events or files.
+- A journal for TaskDeck only: the services do most of the work, and a request crosses several of them.
+- Records without their files: a run about a photo or a recording can't be replayed without it.
+- Logs kept on the device only, or copied to Drive only when the Google account is unlocked: a lost phone or a
   locked account loses them.
 - OpenTelemetry with Loki/Tempo, or SigNoz: built for sampled operational telemetry rather than keeping every
-  input, and many moving parts for one person. The journal uses OpenTelemetry's field names so a dashboard
-  can read it later.
+  input, and many moving parts for one person. The journal uses OpenTelemetry's field names and its
+  `traceparent` header so a dashboard can read it later.
 - Langfuse: covers model calls only, and needs Postgres, ClickHouse and Redis.
 - Sentry or GlitchTip: errors only.
 
-**Revisit:** if the journal outgrows SQLite, or if dashboards across the ScratchPatch services are wanted.
+**Revisit:** if the journal outgrows SQLite or the workstation's disk, or if dashboards are wanted.
 
 ## Keys are stored once, by name; the AI Workstation will hold the master copy
 *2026-12-08*
