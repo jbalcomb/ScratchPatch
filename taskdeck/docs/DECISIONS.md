@@ -22,8 +22,12 @@ working on a plug-in may take them as direction. Newest first.
   nothing. It's then sent to the journal service on the AI Workstation, which keeps records and files
   permanently. Retries can't duplicate anything: each record has an ID made where it started, each file is
   named by its hash.
-- The service copies recent records and their files to Google Drive, one folder per day, so an agent in a
-  cloud session can read them without reaching the tailnet.
+- Every record and file is also copied to Google Drive, one folder per day: the off-site copy, and where an
+  agent in a cloud session reads them without reaching the tailnet. Files older than 90 days move from the
+  workstation to an external drive. Nothing expires.
+- Limits protect the workstation without losing what matters: a soft limit that only starts archiving early,
+  a hard limit set by the disk's free-space reserve, throttling for a runaway source only, and files from
+  failed runs kept last of all.
 - Details: [journal/PRD.md](../../journal/PRD.md).
 
 **Why:** the projects are experimental and things need to be looked back at. A Daily Log's text was kept
@@ -43,6 +47,9 @@ wasn't kept at all. Each program recorded something different or nothing, and no
   `traceparent` header so a dashboard can read it later.
 - Langfuse: covers model calls only, and needs Postgres, ClickHouse and Redis.
 - Sentry or GlitchTip: errors only.
+- Paid cold storage (Backblaze B2, S3 Glacier): Drive's free space and three external drives cover it.
+- A fixed cap on the files kept: losing the file from a run that failed costs more than the disk.
+- Keeping some sources out of the Drive copy: Drive already holds more sensitive material than these records.
 
 **Revisit:** if the journal outgrows SQLite or the workstation's disk, or if dashboards are wanted.
 

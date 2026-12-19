@@ -19,8 +19,9 @@ and Tab Ledger in Chrome.
 A record is written where the work happens first, so nothing is lost without a connection. It's then sent to
 the journal service on the AI Workstation, which keeps it and its files permanently. When one program calls
 another (TaskDeck sends a photo to photo-ocr, which asks llama.cpp), their records are linked, so one request
-can be followed end to end. The service also copies recent records and their files to Google Drive, where an
-agent in a cloud session (which can't reach the tailnet) can read them.
+can be followed end to end. The service also copies every record and file to Google Drive, which is both the
+off-site copy and where an agent in a cloud session (which can't reach the tailnet) reads them. Older files
+move to an external drive; nothing expires (§15).
 
 ## 2. Why
 
@@ -47,8 +48,9 @@ can't:
 - Records across programs linked, so one request is followed end to end.
 - Nothing lost to a missing connection, a dropped request, a killed app, a restarted container, or a lost phone
   (once sent).
-- Kept permanently on the workstation, files included.
-- Readable by an agent without access to the tailnet: a copy of recent records and their files in Google Drive.
+- Kept permanently, files included, with an off-site copy, and within limits that protect the workstation
+  without losing what matters (§15).
+- Readable by an agent without access to the tailnet: everything is copied to Google Drive.
 - Lets a program fill in a field it learns to read later from past inputs (Daily Log's Active Hours is first).
 
 **Non-goals (for now)**
@@ -112,9 +114,14 @@ once the journal is in place (§14).
 
 A record without the files it was about can't be replayed, so the files are part of the record.
 
-- **Every file a run reads or writes is stored:** photos, audio, PDFs, archives, exports, images sent to a
+- **Every file a run reads or writes is kept:** photos, audio, PDFs, archives, exports, images sent to a
   model, files written to Drive. Each is stored once, by its SHA-256 hash: the same photo in ten runs is kept
   once.
+- **A file already kept permanently elsewhere isn't copied again:** a photo in Immich, a file in Google Drive,
+  voice-rec's own copy of a recording. The record names where it is (Immich asset ID, Drive file ID, path)
+  with its hash, and the journal checks the hash when it records it and again when it archives (§15). Only
+  files that exist nowhere else are copied: temporary files, downloads, crops and images sent to a model,
+  transcoded audio, anything the user may delete.
 - **On the device:** a file the run might lose (a temporary file, a photo the user may delete, an upload in
   progress) is copied into the local journal's file area when the run uses it. A file that stays where it is
   (in Downloads, in the gallery) is read from there when it's sent, and its hash is checked; if it changed or
@@ -124,8 +131,8 @@ A record without the files it was about can't be replayed, so the files are part
   confirms after a dropped connection. The service checks the hash before keeping it.
 - **Phone data:** records go over any connection. Files over 10 MB wait for Wi-Fi when the job that used them
   is set to Wi-Fi only.
-- **On the workstation:** `~/journal/assets/<first 2 hash characters>/<hash>`. The service reports its disk
-  use in `GET /api/health`, and a notification goes to `imustai-alerts` when the disk is 80% full.
+- **On the workstation:** `~/journal/assets/<first 2 hash characters>/<hash>`. How much it may use, and where
+  older files go, is in §15.
 
 ## 7. On the device: the local journal
 
@@ -185,8 +192,7 @@ Its own project, `journal/`, with the same pattern as `taskdeck-keys`:
 - Local port **8104**, reached as `https://imustai.tailc54221.ts.net:8450` through Tailscale Serve. These are
   the next free ports in the README's table today; they get recorded there and in the platform registry doc
   when the service is built. Services on the workstation reach it on localhost.
-- Data in `~/journal` (folder 0700, files 0600). A nightly SQLite backup copy, the newest 14 kept; files are
-  never changed once written, so they need no copies of their own beyond the workstation's backups.
+- Data in `~/journal` (folder 0700, files 0600). Backups are in §15.
 - Each source has a token: TaskDeck pairs the way the keys service does (`python -m journal pair`); a
   workstation service gets one in its own `.env` (`JOURNAL_TOKEN`). TaskDeck stores its token as a credential,
   so it syncs with the other keys once the keys service is in use.
@@ -214,12 +220,14 @@ Agents in cloud sessions can't reach the tailnet, but they can read Google Drive
   record of that day, events included), refreshed every 10 minutes while the day has new records.
 - Next to it, `YYYY-MM-DD.summary.txt`: one line per run (time, source, job, status, which model answered and
   why any were skipped, the error), for reading at a glance.
-- The day's files go in `assets/YYYY-MM-DD/`, named by hash with their extension, up to 25 MB each. A bigger
-  file is listed with its hash, and `journal asset <hash> --to-drive` copies it when it's needed.
-- Days older than 60 days are removed from Drive; the workstation keeps them.
+- The day's files go in `assets/YYYY-MM-DD/`, named by hash with their extension, whatever their size (large
+  ones in resumable pieces). Nothing is removed from Drive: it's also the journal's off-site copy (§15).
+- Nothing is kept out of the Drive copy: James's Drive already holds more sensitive material than these
+  records, so excluding sources isn't worth the complexity.
 - The service uses a Google service account kept on the workstation (not in the repo), with the Drive folder
   shared to it. James shares the folder once during setup.
-- If Drive can't be reached, it tries again on the next refresh; nothing waits for it.
+- If Drive can't be reached, it tries again on the next refresh; nothing waits for it. Drive accepts at most
+  750 GB of uploads a day per account; a backlog bigger than that spreads over several days.
 
 ## 12. Using it
 
@@ -243,7 +251,11 @@ Each is run, not just reasoned about:
 - A file changed or deleted on the phone before it was sent.
 - The workstation's disk full.
 - A source's clock wrong by hours.
-- Drive unreachable, or the service account's access removed.
+- Drive unreachable, the service account's access removed, or Drive's daily upload limit (750 GB) reached.
+- An external drive unplugged in the middle of a pass; a drive that's full; a file whose copy on the drive
+  doesn't match its hash.
+- The workstation's disk reaching the soft limit, then the reserve, with failed runs' files still kept.
+- A source looping (the same job every minute) and one sending ten times its usual volume.
 - Every program's records checked for secrets (§9).
 
 ## 14. Build order
@@ -252,7 +264,8 @@ Each is run, not just reasoned about:
    README.
 2. TaskDeck on the phone: the local journal, written by every job (all runs go through one place: `JobScreen`
    for Parse and Save, `TaskManager` for tasks), with files, and sending (§8) with the Settings status.
-3. The Drive copy (§11).
+3. The Drive copy (§11), the space limits and runaway throttling (§15.3–15.4), and the archive and backup
+   passes to the external drives (§15.2).
 4. The import of what's on the phone (§12).
 5. Daily Log reads Active Hours, and Reconcile fills it in from the journal.
 6. The workstation services, one at a time, starting with those TaskDeck calls (voice-rec, photo-ocr,
@@ -260,7 +273,105 @@ Each is run, not just reasoned about:
 7. TaskDeck Desktop (C++) and Tab Ledger (JavaScript), with their own small clients for the same API.
 8. Retire TaskDeck's trace files and their Drive copy once the journal has run alongside them for two weeks.
 
-## 15. Open questions
+## 15. Space, retention and archiving
 
-- How much disk space on imustai the journal may use before old files move elsewhere (a second disk, cold
-  storage). Nothing is deleted either way.
+Nothing expires. Records and files are moved, never deleted, except on purpose (`journal purge`, below).
+
+### 15.1 Where things are kept
+
+| Tier | What | Kept |
+|---|---|---|
+| **Hot:** the workstation (`~/journal`) | every record; files from the last 90 days | records forever; files until archived |
+| **Off-site:** Google Drive (My Drive → ScratchPatch journal) | every record and every copied file (§11) | forever |
+| **Archive:** the 8 TB external drive (3 TB free today) | every copied file older than 90 days, by hash | forever |
+| **Backups:** the 2 TB external drive | the records database, the service's settings | the newest 30 nightly copies, then one a month |
+
+- Drive has about 5 TB with about 5 GB used, so it holds everything off-site at no cost. No paid cold
+  storage.
+- A file leaves the workstation only when the archive drive and Drive both have it and both copies match its
+  hash. So every file always has at least two copies, one of them off-site.
+- The records themselves are small (a few GB a year), so all of them stay hot, and searching always finds
+  everything. `journal asset <hash>` fetches an archived file from the archive drive if it's attached, or
+  from Drive.
+- The 1 TB drive is spare: a second copy of the archive if the 8 TB drive fills or starts to fail.
+
+### 15.2 The external drives are used on a schedule
+
+- Each drive is known by its filesystem UUID, so it doesn't matter where it gets mounted.
+- When a drive is attached (checked every hour), the service runs that drive's pass: archive files (8 TB),
+  or write the backups (2 TB). Each pass resumes where the last one stopped and checks every hash it copies.
+- While a drive isn't attached, its work waits. If the archive pass is more than 14 days behind, or hot use is
+  over its soft limit, the notice says which drive to attach.
+- When a drive is over 90% full, a notice says so before its pass fails.
+
+### 15.3 How much the workstation may use
+
+The rule throughout: **the journal never stops the actual work, never drops a record, and a file from a run
+that went wrong is the last thing to give way.** Missing a file when something fails costs more than disk.
+
+- **Soft limit: 10% of the workstation's disk.** Nothing is refused. Crossing it starts the archive pass
+  early (if the drive is attached) and sends one notice to `imustai-alerts` that the journal is growing
+  faster than planned.
+- **Hard limit: the disk's reserve, not a percentage.** Files keep being copied as long as the disk keeps
+  the larger of 15% or 50 GB free for everything else on the workstation (a full disk breaks every service,
+  the journal included). Only when copying a file would break that reserve does the journal stop copying
+  ordinary files.
+- **Emergency allowance: 5 GB inside the reserve,** used only for files from failed runs, model fallbacks
+  and errors, so those are still kept when nothing else is.
+- **What gives way under pressure, in order:**
+  1. Hot copies of files already safe on the archive drive and in Drive (always allowed to go).
+  2. Archiving the oldest hot files early.
+  3. Sampling a source that's running away (§15.4).
+  4. Not copying files from routine successful runs: the record is kept, with the file's hash and where it
+     was, marked "file not kept: store full".
+
+  Files from failed runs and errors come last, and records are never dropped.
+
+### 15.4 A source that's running away
+
+Limits apply to the source at fault, not to everyone. A source counts as running away when it's far outside
+its own normal behaviour:
+
+- its bytes per hour are more than 10 times its own busiest normal hour (its 30-day 95th percentile), and
+  over 1 GB an hour, so a quiet source's first big day isn't flagged;
+- or the same job runs over and over, minutes apart, with the same result or the same error (a loop);
+- or it writes files much bigger than it ever has before.
+
+Then:
+- **Only that source is throttled.** Its records are always kept.
+- **Its files:** the first ones of the burst are kept in full, then a sample (one in ten), plus every file
+  from a failed run.
+- **An alert** goes to `imustai-alerts` naming the source, the job and what triggered the throttle.
+- **The throttle lifts** when the source's rate has been back to normal for an hour, or when James lifts it
+  with `journal unthrottle <source>`.
+
+### 15.5 On the phone
+
+The same rules, against the phone's free space: 500 MB of journal is the soft limit, and the hard limit
+keeps 1 GB free for the phone. Unsent records are always kept. A file that can't be copied is recorded with
+its hash and where it was, and Settings says so.
+
+### 15.6 Removing something on purpose
+
+`journal purge <record or hash>` removes a record or file everywhere it's kept: the workstation, Drive, the
+archive drive (on its next pass), and the backups as they rotate. It's for a secret that slipped past
+redaction, or anything James wants gone. Each purge is itself recorded (what, when, why), without the
+content.
+
+### 15.7 Watching the journal itself
+
+- A Gatus check on `GET /api/health`, which reports disk use against both limits, the oldest unsent record
+  per source, when each drive's pass last ran, and when the Drive copy last succeeded.
+- Alerts to `imustai-alerts` for: a source's backlog not draining for a day, the soft limit, the reserve
+  reached, a runaway throttle, an archive pass more than 14 days behind, the Drive copy failing for a day.
+
+### 15.8 Changes to the record format
+
+Every record carries a format version. Readers accept every older version, so the format can change without
+breaking stored records.
+
+## 16. Open questions
+
+- How much free disk imustai has (the soft limit and the reserve are worked out from it).
+- How the external drives connect: plugged into imustai by hand from time to time, or left plugged in and
+  only mounted on a schedule. §15.2 works either way, but the 14-day notice only makes sense for the first.
