@@ -50,8 +50,8 @@ docker exec crossmess-gateway python -m crossmess remove-device NAME
 
 ## Update after a code change
 
-The folder is a git worktree of `~/develai/ScratchPatch` on branch `crossmess-imustai` (switch it to `main` once
-that branch is merged). Keys and data live outside it, in `~/crossmess`, so the checkout can change freely:
+The folder is a git worktree of `~/develai/ScratchPatch` on the project branch `CrossMess` (work is committed
+there, then merged into `main`). Keys and data live outside it, in `~/crossmess`, so the checkout can change freely:
 
 ```bash
 cd ~/develai/ScratchPatch-CrossMess && git pull --ff-only
