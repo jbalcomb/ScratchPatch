@@ -154,7 +154,7 @@ def save_record(record: dict, backend: SheetBackend) -> str:
         if same:
             n = same[0]
             old = values[n - 1][:len(row)]
-            # Active Hours (None) isn't written, so it isn't compared
+            # A cell that isn't written (None: e.g. no Active Hours in the log) isn't compared
             diff = differences(old, [old[i] if v is None and i < len(old) else v for i, v in enumerate(row)])
             if not diff:
                 return f"Already in the sheet (row {n}); nothing changed"

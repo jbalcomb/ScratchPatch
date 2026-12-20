@@ -95,7 +95,8 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   * Date there more than once: the save is refused until the sheet is reconciled.
   * A split day is matched by date and session. Its session 1 replaces a one-row day (after the tap), and a
     one-row save of a day that's already split is refused.
-  * Active Hours (column P) is never written, so saving leaves whatever was typed there.
+  * Active Hours (column P) comes from the log's "6 batches for 8 hours and 24 minutes" line, written as
+    8:24. A log without that line leaves the cell as it is, so a value typed in by hand stays.
 * **Reconcile Daily Log sheet** (a second job, using the same settings) checks the tab and previews the fixes:
   removes blank rows, keeps one row per date (per session on a split day; identical copies: the first; differing copies: the most
   complete, listing what differs), rewrites dates typed as text in another form (e.g. 2026-10-18) as M/D/YYYY, and sorts by date. Rows without a readable
@@ -142,7 +143,7 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   * Never estimated: mileage readings, batch and order counts, earnings, gas, Active Hours, and days off.
   * The gap is a median, so the odd unusual day barely moves it. A gap over 3 hours, or a Miles Driven
     below 0 or over 500, is treated as a typo and left out.
-* **Active Hours** (column P) is copied across as it is. It's meant to be Instacart's time on batches;
+* **Active Hours** (column P) is copied across to the Estimated tab as it is. It's meant to be Instacart's time on batches;
   the reconcile check points out rows where it equals Online Hours, which means it was copied from there.
   Reconcile also points out impossible mileage: a reading over 999 (speech-to-text has written "four
   hundred two" as 4002 three times), a negative or huge Miles Driven, and a range that went up with no gas
@@ -168,7 +169,7 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   in the **Session** column (Q); a normal day leaves it empty. What happened during the break doesn't count:
   session 1 ends at its offline time and range (Arrival Time `-`), and session 2 starts at its back-online
   time and range (Departure Time `-`). Onclock Hours and Miles Driven cover each session's own span.
-  Instacart reports batches, orders and earnings for the whole day, so they go on the last session's row,
+  Instacart reports batches, orders, earnings and active hours for the whole day, so they go on the last session's row,
   with `-` on the others. The Estimated tab never fills in the `-` at a break, and the Report counts a split
   day as one day.
 * After a successful save the log is cleared, ready for the next one.

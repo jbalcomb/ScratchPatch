@@ -24,6 +24,7 @@ class Column:
     label: str  # shown in the preview
     optional: bool = False  # missing value is normal (not listed under "Not found")
     short: str = ""  # for compact lists on a phone screen (e.g. the reconcile "Missing:" lines)
+    keep: bool = False  # no value: saving leaves the sheet's cell as it is (it may have been typed in by hand)
 
 
 # The single source of truth for the sheet layout: validates headers and builds the row.
@@ -43,7 +44,7 @@ COLUMNS: tuple[Column, ...] = (
     Column(13, "Gas At Mileage", "gas_at", "Gas at mileage", optional=True, short="Gas at"),
     Column(14, "Post-Gas Mileage", "gas_after", "Post-gas mileage", optional=True, short="Gas after"),
     Column(15, "Miles Driven", "miles_driven", "Miles driven", short="Miles"),
-    # Column 16 (Active Hours) is typed in by hand: never written here, so saving a row leaves it as it is.
+    Column(16, "Active Hours", "active_hours", "Active hours", optional=True, short="Active", keep=True),
     Column(17, "Session", "session", "Session", optional=True, short="Session"),
 )
 
@@ -145,6 +146,14 @@ def day_off_record(text: str, today: date | None = None) -> dict[str, Any] | Non
     return {**{c.field: "-" for c in COLUMNS}, "date": when, "session": None}
 
 
+def active_hours(minutes: Any) -> str | None:
+    """Instacart's time on batches, from the model's minutes, as the sheet shows it: 504 -> "8:24"."""
+    m = num(minutes)
+    if m is None or m <= 0 or m != int(m):
+        return None
+    return f"{int(m) // 60}:{int(m) % 60:02d}"
+
+
 def hours_between(start: str | None, end: str | None) -> float | None:
     """Hours from start to end, rounded to 2 decimals; a negative span crossed midnight."""
     if not start or not end:
@@ -236,6 +245,7 @@ def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
         "gas_at": ", ".join(str(f["at"]) for f in fills) or None,
         "gas_after": ", ".join(str(f["after"]) for f in fills) or None,
         "miles_driven": miles_driven(dep_m, arr_m, fills),
+        "active_hours": active_hours(raw.get("active_minutes")),
     }
 
 
@@ -255,7 +265,8 @@ def build_records(raw: dict, today: date | None = None) -> list[dict[str, Any]]:
     A split day's break is left out: a session that ends at a break has its offline time and range as its end
     ("-" for arrival time), and one that starts after a break has its back-online time and range as its start
     ("-" for departure time). Onclock hours and miles driven cover each session's own span. Instacart reports
-    batches, orders and earnings for the whole day, so they go on the last session's row, "-" on the others."""
+    batches, orders, earnings and active hours for the whole day, so they go on the last session's row, "-" on
+    the others."""
     gaps = breaks(raw)
     if not gaps:
         return [build_record(raw, today)]
@@ -289,6 +300,7 @@ def build_records(raw: dict, today: date | None = None) -> list[dict[str, Any]]:
             "gas_at": ", ".join(str(f["at"]) for f in fills) or None,
             "gas_after": ", ".join(str(f["after"]) for f in fills) or None,
             "miles_driven": miles_driven(start_m, end_m, fills),
+            "active_hours": day["active_hours"] if last else "-",
             "session": k,
         })
     return out
@@ -345,9 +357,10 @@ def header_problems(actual: list[Any]) -> list[str]:
 
 
 def build_row(record: dict) -> list[Any]:
-    """The sheet row; None in a column that isn't in :data:`COLUMNS` (Active Hours), which writing leaves alone."""
+    """The sheet row. None (writing leaves the cell alone) for a column not in :data:`COLUMNS`, or a ``keep``
+    column without a value, e.g. Active Hours from a log without its line."""
     row: list[Any] = [None] * max(c.number for c in COLUMNS)
     for c in COLUMNS:
         value = record.get(c.field)
-        row[c.number - 1] = "" if value is None else value
+        row[c.number - 1] = (None if c.keep else "") if value is None else value
     return row

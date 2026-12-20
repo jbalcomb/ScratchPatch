@@ -20,6 +20,7 @@ Keys (use null when a value is missing):
   batches: integer
   orders: integer
   earnings: number, no currency symbol
+  active_minutes: integer, the total time in "N batches for X hours and Y minutes", in minutes
   gas_fills: list of {"at": number, "after": number, "session": integer}, one per fill-up
   breaks: list of {"offline_time": "HH:MM", "offline_mileage": number, "online_time": "HH:MM", "online_mileage": number},
     one per time the driver went offline and later came back online; [] when they didn't
@@ -29,6 +30,7 @@ Labels in the log:
   "Arrival time" = arrival_time (back home).
   "Starting mileage" = departure_mileage; "Ending mileage" = arrival_mileage.
   "N orders for $X" = orders N and earnings X.
+  "N batches for X hours and Y minutes" = batches N and active_minutes X*60+Y (numbers may be words: "Six").
   A break: an "Offline at" (and "Offline mileage") followed later by "Back online at" (and "Back online
   mileage"). A gas fill-up's session is 1 before the first break, 2 after it, and so on.
 Only fill a key from its own label; if that label is absent, use null.
