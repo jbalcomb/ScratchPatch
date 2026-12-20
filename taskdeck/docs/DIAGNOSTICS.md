@@ -15,7 +15,10 @@ something was slow.
 * **In Google Drive (a copy):** My Drive → **TaskDeck diagnostics**. Uploaded when a task ends, every 2 minutes
   while tasks run, and when TaskDeck starts (catching up after a crash or kill). A growing file replaces its
   earlier copy, and next to each trace goes `<name>.summary.txt`: the report below, readable at a glance (a long
-  trace has thousands of lines). Needs Google Drive connected (Settings → Accounts); otherwise the files wait on the phone.
+  trace has thousands of lines). Needs Google Drive connected (Settings → Accounts) and the credentials unlocked; otherwise
+  the files wait on the phone, and are copied as soon as the credentials are next unlocked. **Settings →
+  Diagnostics** says how many are waiting, when the last copy was made, and why the last try didn't copy
+  anything; **Copy now** tries again.
   Ignores the jobs' Wi-Fi-only setting (traces are small).
 
 ## What's in them

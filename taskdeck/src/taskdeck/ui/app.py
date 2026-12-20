@@ -3,6 +3,7 @@ History, Settings, the command palette and keyboard shortcuts."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 import time
@@ -292,6 +293,7 @@ class TaskDeckApp:
         self.render()
         self.page.update()
         self.sync_keys()
+        self.diagnostics.sync_soon()  # traces that waited for the credentials
         return True
 
     def lock_credentials(self) -> None:
@@ -742,6 +744,8 @@ class TaskDeckApp:
                 *self.google.settings_rows(),
                 *self.credentials_section(),
                 *([section_title("Background work"), *self.background.settings_rows()] if self.background.enabled else []),
+                section_title("Diagnostics"),
+                self.diagnostics_row(),
                 section_title("Keyboard shortcuts"),
                 *[ft.Row([ft.Text(k, width=170, font_family="monospace", size=12), ft.Text(v)]) for k, v in shortcuts],
                 self.updates_box,
@@ -752,6 +756,22 @@ class TaskDeckApp:
             scroll=ft.ScrollMode.AUTO,
             expand=True,
         )
+
+    def diagnostics_row(self) -> ft.Control:
+        """Whether the traces are reaching My Drive → TaskDeck diagnostics, and why not."""
+        status = ft.Text(self.diagnostics.status_text())
+
+        async def copy_now(e) -> None:
+            if self.google.locked and not await self.unlock():
+                return
+            status.value = "Copying…"
+            self.page.update()
+            await asyncio.to_thread(self.diagnostics.sync)
+            status.value = self.diagnostics.status_text()
+            self.page.update()
+
+        return ft.ListTile(leading=ft.Icon(ft.Icons.BUG_REPORT_OUTLINED), title=ft.Text("Traces to Google Drive"),
+                           subtitle=status, trailing=ft.TextButton("Copy now", on_click=copy_now))
 
     # ---- live code updates -------------------------------------------------------------
 

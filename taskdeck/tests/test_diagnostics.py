@@ -427,3 +427,29 @@ def test_a_job_run_is_traced_and_synced_with_the_tasks(tmp_path):
         JobScreen._traced(screen, fails, "save")({})
     end = events(max(runs.files(), key=lambda p: p.stat().st_mtime_ns))[-1]
     assert end["status"] == "failed" and "Sheet headers" in end["traceback"]
+
+
+def test_settings_says_why_traces_arent_reaching_drive(tmp_path):
+    fake = FakeDrive()
+    store = TraceStore(tmp_path / "diag")
+    store.new("daily_log-parse").event("x")
+    app = sync_app(tmp_path, fake)
+    sync = DiagnosticsSync(app, store)
+    assert sync.status_text() == "1 trace waiting · nothing copied yet"
+
+    app.google.connected = False
+    sync.sync()
+    assert sync.status_text().endswith("Google Drive isn't connected (Accounts, above)")
+    app.google.connected, app.google.locked = True, True
+    sync.sync()
+    assert sync.status_text().endswith("Waiting for the credentials to be unlocked")
+
+    app.google.locked = False
+    fake.send = lambda *a, **k: (_ for _ in ()).throw(http.HttpError("Can't reach www.googleapis.com"))
+    sync.sync()
+    assert "Upload failed: Can't reach www.googleapis.com" in sync.status_text()
+
+    del fake.send  # the connection is back
+    assert sync.sync() == 1
+    text = sync.status_text()
+    assert text.startswith("All traces copied · last copied ") and "failed" not in text
