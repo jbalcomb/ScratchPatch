@@ -45,6 +45,8 @@ Temporary Credit Adjustment = Refunds
 BKOFAMERICA ATM = Cash
 
 # Motor Fuel (Instacart work)
+# This Sunoco in Madison is always beer (two six-packs), never gas.
+SUNOCO 0408780500 = Beer
 SUNOCO = Motor Fuel
 GET GO = Motor Fuel
 CIRCLE K = Motor Fuel
