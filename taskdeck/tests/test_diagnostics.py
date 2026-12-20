@@ -200,6 +200,23 @@ def test_sync_uploads_new_and_grown_traces(tmp_path):
     assert sync.sync() == 0  # not connected: later
 
 
+def test_a_trace_whose_upload_answer_was_lost_is_replaced_not_copied(tmp_path):
+    fake = FakeDrive()
+    store = TraceStore(tmp_path / "diag")
+    a = store.new("a")
+    a.event("one")
+    app = sync_app(tmp_path, fake)
+    sync = DiagnosticsSync(app, store)
+    assert sync.sync() == 1
+    app.store.set("diagnostics:synced", {})  # as if Drive saved both files but the phone never heard back
+    a.event("two")
+    assert sync.sync() == 1
+    folder = next(i for i, it in fake.items.items() if it["name"] == FOLDER)
+    names = [it["name"] for it in fake.items.values() if it.get("parent") == folder]
+    assert sorted(names) == sorted([a.path.name, a.path.stem + ".summary.txt"])
+    assert fake.tree(folder)[a.path.name].count(b"\n") == 2
+
+
 def test_sync_survives_errors(tmp_path):
     fake = FakeDrive()
     fake.send = lambda *a, **k: (_ for _ in ()).throw(http.HttpError("Can't reach www.googleapis.com"))

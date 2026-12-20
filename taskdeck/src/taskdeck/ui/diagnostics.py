@@ -106,12 +106,20 @@ class DiagnosticsSync:
         snapshot_dir = self.app.temp_dir / "diagnostics"
         snapshot_dir.mkdir(parents=True, exist_ok=True)
         count = 0
+        there: dict[str, str] | None = None  # files already in the folder, by name: looked up once, if needed
         try:
             for path in changed:
                 snap = snapshot_dir / path.name  # a still-growing file is copied, so its size holds still
                 shutil.copyfile(path, snap)
                 size = snap.stat().st_size
                 _, old_id, old_summary = (list(synced.get(path.name) or []) + [None, None, None])[:3]
+                if not (old_id and old_summary):
+                    # Not recorded, but maybe there already: an upload whose answer was lost (the connection
+                    # dropped after Drive saved it) is replaced, not copied a second time.
+                    if there is None:
+                        there = drive.children(folder)[1]
+                    old_id = old_id or there.get(path.name)
+                    old_summary = old_summary or there.get(path.stem + ".summary.txt")
                 file_id = self._upload(drive, snap, folder, path.name, old_id)
                 synced[path.name] = [size, file_id, old_summary]  # recorded at once: replaced next time, not copied
                 self.app.store.set(SYNCED, synced)
