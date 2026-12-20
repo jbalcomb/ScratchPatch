@@ -301,7 +301,7 @@ SETTINGS = {"llm_url": "http://ws:8080/v1/chat/completions", "service_account_js
 
 
 def test_parse_is_side_effect_free_and_previews(monkeypatch):
-    monkeypatch.setattr(extract, "ask_model", lambda text, settings: (dict(SAMPLE_RAW), "Gemini"))
+    monkeypatch.setattr(extract, "ask_model", lambda text, settings, **kw: (dict(SAMPLE_RAW), "Gemini"))
     monkeypatch.setattr(daily_log, "build_records", lambda raw: build_records(raw, TODAY))
     monkeypatch.setattr(sheets, "make_backend", lambda s: pytest.fail("parse must not touch the sheet"))
     report = daily_log.PLUGIN.run({"log": SAMPLE_LOG}, settings=SETTINGS)
@@ -590,7 +590,7 @@ def test_several_days_parse_and_save_in_order(monkeypatch):
 
     asked = []
 
-    def ask_model(log, settings):
+    def ask_model(log, settings, **kw):
         asked.append(log.splitlines()[0])
         month, day = (10, 16) if "October" in log else (12, 4)
         return {**SAMPLE_RAW, "month": month, "day": day}, "AI Workstation"
@@ -763,7 +763,7 @@ def test_split_day_gas_stops_go_to_their_session():
 
 
 def test_a_split_day_parses_and_saves_two_rows(monkeypatch):
-    monkeypatch.setattr(extract, "ask_model", lambda text, settings: (dict(SPLIT_RAW), "Gemini"))
+    monkeypatch.setattr(extract, "ask_model", lambda text, settings, **kw: (dict(SPLIT_RAW), "Gemini"))
     monkeypatch.setattr(daily_log, "build_records", lambda raw: build_records(raw, SPLIT_TODAY))
     report = daily_log.PLUGIN.run({"log": SPLIT_LOG}, settings=SETTINGS)
     assert report.ok, report.error

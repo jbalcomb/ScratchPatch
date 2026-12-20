@@ -38,7 +38,7 @@ One JSON object per line, each with `t` (Unix time), `s` (seconds since the task
 | `heartbeat` | every 30 s: progress and bytes moved since the last heartbeat (a stall shows as heartbeats with `moved: 0`) |
 | `note` | pauses: "Paused: no connection", "Waiting for Wi-Fi", "No progress for N minutes" (shown in the app after a minute without progress), and when they clear |
 | `app` | TaskDeck went to the background / came back |
-| `network` | Wi-Fi / mobile data changes, and how many open connections were cut (`connections_cut`): on a change, requests in flight on the old network are ended at once and retried, instead of hanging until their timeout |
+| `network` | Wi-Fi / mobile data changes, and how many open connections were cut (`connections_cut`): on a change, requests in flight on the old network are ended at once and retried, instead of hanging until their timeout; in a job run, `outcome` `waiting` / `back` / `not back` when every AI model failed for lack of a connection and the parse waited for it (seconds waited) |
 | `service` | the background service started (or failed) |
 | `step` | a job run's pipeline steps: name, ok, seconds, error |
 | `model` | each AI model tried, in order: which one, its host, `answered` / `not reachable` / `failed`, the error, seconds |

@@ -62,9 +62,10 @@ def endpoints(settings: dict[str, Any]) -> list[ModelEndpoint]:
     return out
 
 
-def ask_model(text: str, settings: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Return (raw extraction, label of the model that answered)."""
-    raw, used = chat_json_with_fallback(endpoints(settings), PROMPT, text)
+def ask_model(text: str, settings: dict[str, Any], on_wait=None, cancelled=None) -> tuple[dict[str, Any], str]:
+    """Return (raw extraction, label of the model that answered). If the phone loses its connection, waits
+    for it (on_wait says so; cancelled() raises to stop)."""
+    raw, used = chat_json_with_fallback(endpoints(settings), PROMPT, text, on_wait=on_wait, cancelled=cancelled)
     return raw, used.label
 
 

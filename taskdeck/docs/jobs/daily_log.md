@@ -48,6 +48,12 @@ Tailscale IP).
 2. If the workstation is unreachable or returns an error, and a Gemini key is set, the log goes to Gemini.
 3. The preview title says which one answered ("Row for 10/16/2026 · parsed by Gemini").
 4. If both fail, the error names each failure, and the pasted text is kept.
+5. If every model failed only because nothing could be reached (the phone lost its connection, for example
+   switching between Wi-Fi and mobile data while the workstation was working), the status line says
+   "No connection: waiting up to 5 minutes for it to come back…". Once a model can be reached again, all of
+   them are tried once more from the start; if the connection isn't back in 5 minutes, the error says so.
+   Cancel stops the wait. A model that answered with an error (a quota, a crash) means the phone was online,
+   so there's no wait.
 
 Gemini models are tried in order: the configured model(s), then always `gemini-flash-lite-latest`. **The free
 tier has a per-model daily limit; on 2026-10-19 it was only 20 requests/day for `gemini-3.8-flash`**, so a second

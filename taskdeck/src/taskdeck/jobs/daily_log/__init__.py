@@ -33,7 +33,10 @@ def extract_values(ctx):
             raw, by = None, "the day-off rule"
         else:
             try:
-                raw, by = extract.ask_model(log, ctx.settings)
+                where = f"log {i} of {len(ctx['logs'])}" if many else ""
+                raw, by = extract.ask_model(
+                    log, ctx.settings, cancelled=ctx.check_cancelled,
+                    on_wait=lambda text, where=where: ctx.status(" · ".join(p for p in (where, text) if p)))
             except StepError as exc:
                 raise StepError(f"Log {i} ({log.splitlines()[0][:40]}): {exc}" if many else str(exc)) from None
         ctx["raw"].append(raw)
