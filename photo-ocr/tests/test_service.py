@@ -946,7 +946,8 @@ def test_the_review_page_says_it_is_working(api):
 
 def test_a_line_printed_twice_is_said_plainly_everywhere(api, model):
     import parsing
-    assert "Never merge or skip a repeated line" in parsing.PROMPT
+    # 2eca1f64 ("never merge or skip a repeated line") measured worse in the bake-off: 3b79c2c2 is live again
+    assert "Never merge or skip a repeated line" not in parsing.PROMPT and parsing.prompt_version(parsing.PROMPT) == "3b79c2c2"
     model.receipt = dict(RECEIPT, total=8.48)  # BANANAS printed twice, read once
     api.svc.create_receipt([("r.png", png(1))])
     api.svc.parse_pending()

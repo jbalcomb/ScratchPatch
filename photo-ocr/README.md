@@ -368,6 +368,15 @@ The report has a section per kind:
 Receipts also get **errors by category**, the same categories the service logs (see *Reading errors*), and
 the date counts as right when the date labeled is a reading of the date the model says is printed.
 
+**Receipt prompt history** (bake-off on 46 approved receipts, 2026-12-12):
+
+| Prompt | Change | Fully right | Line errors | Verdict |
+|---|---|---|---|---|
+| `5f647367` | summary lines aren't items; a savings field | 80% | 9 | good |
+| `3b79c2c2` | overlap only where photos meet; the same text twice is two items | 80% | 9 | **live** |
+| `2eca1f64` | "every printed line is its own item, never merge or skip" | 54% | 81 | withdrawn: copied headings, savings and specials lines as items |
+| `8c70d48f` | what is an item and what isn't (no store named) | not yet measured | | candidate |
+
 **Comparing prompts** before deploying one: past prompts are kept in `prompts/receipt-<version>.txt` (the
 version is what the review page shows). Run the current prompt and an older one over the same set; each
 prompt's results are a column of their own in the report:
