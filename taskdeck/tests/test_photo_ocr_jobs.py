@@ -750,3 +750,21 @@ def test_product_camera_photos_go_once_sent(service, settings, tmp_path, monkeyp
     report = run(photos.PRODUCT, settings, photos=str(shot))
     assert report.ok, report.error
     assert not shot.exists()
+
+
+def test_a_check_that_fails_for_a_moment_is_tried_again(service, settings, tmp_path):
+    """The phone's network blinks while waiting (Wi-Fi to mobile data, Tailscale reconnecting): the reading still
+    arrives; only failures READ_TRIES times in a row give up."""
+    plain, fails = service.answer, {"left": photos.READ_TRIES - 1}
+
+    def answer(req):
+        if req["method"] == "GET" and req["path"] == "/api/receipts/17" and fails["left"]:
+            fails["left"] -= 1
+            return 503, {"error": "Can't reach the workstation for a moment"}
+        return plain(req)
+
+    service.answer = answer
+    service.pending_polls = 0
+    report = run(photos.CAPTURE, settings, photos=photo_files(tmp_path, "r.jpg"))
+    assert report.ok, report.error
+    assert report.result.title.startswith("Receipt #17: Giant Eagle")
