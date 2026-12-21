@@ -10,7 +10,8 @@ import time
 from taskdeck.core import JobPlugin, Pipeline, Result, Stage, StepError, step
 from taskdeck.shared.google import GoogleError
 
-from . import estimate, reconcile, sheets
+from . import checks, estimate, reconcile, sheets
+from .record import num
 from .config import SETTINGS
 
 
@@ -33,7 +34,8 @@ def make_plan(ctx):
 def preview(ctx):
     plan, est, values = ctx["plan"], ctx["estimated"], ctx["values"]
     lines = [f"• {c}" for c in plan.changes] or ["Nothing to fix: one row per date, in order, no blank rows."]
-    remarks = plan.remarks + estimate.suspect_miles(values[1:]) + estimate.suspect_active_hours(values[0], values[1:])
+    remarks = (plan.remarks + estimate.suspect_miles(values[1:]) + estimate.suspect_active_hours(values[0], values[1:])
+               + checks.sheet_issues(values, reconcile.parse_date, num(ctx.settings.get("car_mpg"))))
     if remarks:
         lines += ["", "Check by hand (“-” = known missing):"]
         lines += [f"• {r}" for r in remarks]

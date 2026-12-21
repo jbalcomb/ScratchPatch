@@ -31,7 +31,7 @@ SAMPLE_RAW = {
     "offline_time": "2146", "arrival_time": "22:09", "arrival_mileage": 303, "batches": None, "orders": 13,
     "earnings": "$187.82", "gas_fills": [{"at": 32, "after": 540}],
 }
-HEADERS = [""] * 17
+HEADERS = [""] * 19
 for _c in COLUMNS:
     HEADERS[_c.number - 1] = _c.header or ""
 
@@ -73,10 +73,11 @@ def test_worked_example_record_and_row():  # acceptance 1 (§8)
         "date": "10/16/2026", "departure_time": "10:38", "departure_mileage": 52, "online_time": "11:00",
         "offline_time": "21:46", "arrival_time": "22:09", "arrival_mileage": 303, "batches": None, "orders": 13,
         "earnings": 187.82, "online_hours": 10.77, "onclock_hours": 11.52, "gas_at": "32", "gas_after": "540",
-        "miles_driven": 257, "active_hours": None,
+        "miles_driven": 257, "active_hours": None, "gas_before_shift": None, "gas_after_shift": None,
+        "weekday": None, "fuel": [],
     }
     assert build_row(rec) == ["10/16/2026", "10:38", 52, "11:00", "21:46", "22:09", 303, "", 13, 187.82, 10.77,
-                              11.52, "32", "540", 257, None, ""]
+                              11.52, "32", "540", 257, None, "", None, None]
 
 
 def test_no_gas_stop():  # acceptance 2
@@ -122,6 +123,8 @@ def test_headers_missing_and_swapped():  # acceptance 6
         "O1 should be “Miles Driven” but is “”",
         "P1 should be “Active Hours” but is “”",
         "Q1 should be “Session” but is “”",
+        "R1 should be “Gas Before Shift” but is “”",
+        "S1 should be “Gas After Shift” but is “”",
     ]
     swapped = HEADERS.copy()
     swapped[1], swapped[2] = swapped[2], swapped[1]
@@ -216,7 +219,7 @@ def test_save_refuses_when_date_already_twice():
 from taskdeck.jobs.daily_log import reconcile, reconcile_job  # noqa: E402
 
 def pad(cells):
-    return list(cells) + [""] * (17 - len(cells))
+    return list(cells) + [""] * (19 - len(cells))
 
 
 DAY15 = ["10/15/2026", "11:13", 191, "11:29", "21:01", "21:28", 53, 6, 10, 115.34, 9.53, 10.25, "-", "-", 138]
@@ -417,7 +420,7 @@ def test_service_account_backend_writes_exact_range():
     backend.client, backend.tab = FakeClient([HEADERS]), "Sheet1"
     assert backend.rows() == [HEADERS]
     backend.write(5, [ROW, ["x"]])
-    assert backend.client.writes == [("'Sheet1'!A5:Q6", [ROW, ["x"] + [""] * 16])]
+    assert backend.client.writes == [("'Sheet1'!A5:S6", [ROW, ["x"] + [""] * 18])]
     assert ROW[15] is None  # sent as null: the API leaves Active Hours as it is
 
 
@@ -436,7 +439,7 @@ def test_plan_accepts_dates_without_leading_zeros():
 
 def row(**cells):
     """A sheet row from record fields, everything else empty."""
-    out = [""] * 17
+    out = [""] * 19
     for c in COLUMNS:
         if c.field in cells:
             out[c.number - 1] = cells[c.field]
@@ -510,8 +513,9 @@ def test_day_off_rule():
     for text in ("12/3 Off", "12/3/2026 OFF", "Dec 3 off", "Wednesday, December 3rd - off", "12-3 Off."):
         record = day_off_record(text, today)
         assert record and record["date"] == "12/03/2026", text
-        assert all(record[c.field] == "-" for c in COLUMNS if c.field not in ("date", "session"))
-        assert record["session"] is None
+        off_shift = ("gas_before_shift", "gas_after_shift")  # left as they are: gas may be typed in by hand
+        assert all(record[c.field] == "-" for c in COLUMNS if c.field not in ("date", "session") + off_shift)
+        assert record["session"] is None and all(record[f] is None for f in off_shift)
     for text in ("12/3 off\nOnline at 10:00", "12/3", "off", "12/3 offline at 9", "Friday October 16th\n13 orders",
                  "12/3 day off", "12/3 didn't work"):  # just "Off"
         assert day_off_record(text, today) is None, text
@@ -615,7 +619,8 @@ def test_several_days_stop_at_a_row_that_needs_an_ok(monkeypatch):
     from taskdeck.jobs.daily_log import PLUGIN
     from taskdeck.jobs.daily_log.record import day_off_record
 
-    first = build_record({**SAMPLE_RAW, "month": 10, "day": 16}, TODAY)
+    # The same day's values on 10/17 don't fit after 10/16 (the sanity checks would ask): not what this tests.
+    first = {**build_record({**SAMPLE_RAW, "month": 10, "day": 16}, TODAY), "_checked": True}
     second = {**first, "date": "10/17/2026"}
     third = day_off_record("10/18 Off", TODAY)
     backend = FakeBackend(HEADERS)
@@ -744,13 +749,15 @@ def test_a_split_day_is_one_row_per_session_without_the_break():
         "date": "12/13/2026", "departure_time": "08:46", "departure_mileage": 395, "online_time": "09:09",
         "offline_time": "16:14", "arrival_time": "-", "arrival_mileage": 312, "batches": "-", "orders": "-",
         "earnings": "-", "online_hours": 7.08, "onclock_hours": 7.47, "gas_at": None, "gas_after": None,
-        "miles_driven": 83, "active_hours": "-", "session": 1,
+        "miles_driven": 83, "active_hours": "-", "session": 1, "gas_before_shift": None, "gas_after_shift": None,
+        "weekday": None, "fuel": [],
     }
     assert two == {
         "date": "12/13/2026", "departure_time": "-", "departure_mileage": 266, "online_time": "18:52",
         "offline_time": "22:23", "arrival_time": "22:52", "arrival_mileage": 183, "batches": 6, "orders": 11,
         "earnings": 127.19, "online_hours": 3.52, "onclock_hours": 4.0, "gas_at": None, "gas_after": None,
-        "miles_driven": 83, "active_hours": "8:24", "session": 2,
+        "miles_driven": 83, "active_hours": "8:24", "session": 2, "gas_before_shift": None, "gas_after_shift": None,
+        "weekday": None, "fuel": [],
     }
     assert missing_fields(one) == missing_fields(two) == []
     assert build_records({**SPLIT_RAW, "breaks": []}, SPLIT_TODAY)[0].get("session") is None

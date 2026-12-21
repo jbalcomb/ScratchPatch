@@ -17,6 +17,9 @@ header is wrong:
 
 When last checked, the sheet only had B–L. **Add M1, N1 and O1 before the first save.** A1 (the date column) is not checked.
 
+After O: **P Active Hours**, **Q Session**, **R Gas Before Shift**, **S Gas After Shift** (R and S added
+2026-12-21).
+
 ### 2. Google service account (current approach: key stored on the phone)
 1. In Google Cloud Console, create a project (or use an existing one) and enable the **Google Sheets API**.
 2. *IAM & Admin → Service accounts → Create*. No roles are needed.
@@ -156,9 +159,47 @@ phone (OAuth)**, which removes the service-account key. It goes in `jobs/daily_l
   stop recorded. Parsing warns about the first and the last before you save, and leaves Miles driven empty
   rather than negative.
 
+## Sanity checks
+
+Each parsed log is checked before you save it, so a misheard number can be fixed while the log is still
+there. They only warn: **Save anyway** saves.
+
+* **In the preview:** the weekday in the log's first line against the date; times in order (a time after
+  midnight counts as the next morning); leaving to going online (5–45 min); miles per online hour, or per
+  on-the-clock hour when online hours aren't known (10–30); Active Hours not more than online hours; orders
+  not fewer than batches; earnings per order ($7–$25); fill-ups where the range goes up, ends no higher than
+  a full tank (620), and starts below 120. With **Car's average mpg** set (37.4 on 2026-12-21), a gas line
+  with an amount is checked against the range it added (about $2.50–$6 a gallon). Several days pasted
+  together, and a split day's sessions, are also checked against each other.
+* **At Save:** the same, against the sheet: the limits are learned from its rows (2nd to 98th percentile,
+  widened by 20%, once 15 days have a value), and the day is checked against the day before and after.
+  The range can't go up from one shift's end to the next shift's start without gas bought in between, nor
+  drop by more than 100 a day between shifts (errands and the gym; the learned limit only widens this). A
+  date in between with no row at all skips this check. Save asks only about what the preview didn't show.
+* **In Reconcile:** all of it, over the whole sheet, listed under "Check by hand".
+
+On 2026-12-21 the checks found, in the sheet: fill-ups at 149 (9/12) and 144 (9/25); 9/13 session 1 at
+33 miles an hour; 10/31 online 38 minutes after leaving; and five times the range went up between shifts
+with no gas logged (9/15 → 9/18, 9/20 → 9/22, 9/26 → 10/3, 10/4 → 10/6, 12/6 → 12/7).
+
+### Gas bought outside a shift
+
+Log it in that day's log, or the next working day's for a fill-up on a day off:
+
+* `Gas before shift at 44, filled to 142, $11.03`: since the last shift ended, before this one.
+* `Gas after shift at 30, filled to 590`: after getting home.
+
+The amount is optional. It goes in **Gas Before Shift** (column R) or **Gas After Shift** (S) as
+`44 → 142`; several are separated by commas. It doesn't count toward Miles Driven (that's only the
+shift's own driving), but it explains the range going up between days. `-` in R or S means gas was bought
+but the readings aren't known, which stops the warning. A save leaves R and S as they are when the log
+doesn't have them, so they can be typed in by hand. On a split day, gas before goes on the first session's
+row and gas after on the last.
+
 ## Open questions (from the PRD, still open)
 
-- Gas math beyond miles driven (gallons, cost, MPG)?
+- Gas math beyond miles driven (gallons, cost)? The car's mpg is now a setting, used only to check a
+  gas line's amount.
 - Will Batch Count be written into the log, or stay blank?
 
 ## Several days at once, and days off

@@ -27,5 +27,8 @@ SETTINGS = (
                credential="google_service_account",
                help="Tap Paste after copying the whole .json key text, or Import the file. Share the sheet with the key's "
                     "client_email as Editor."),
+    Field.number("car_mpg", "Car's average mpg",
+                 help="From the dashboard, e.g. 37.4. With a gas line's amount (“…, $11.03”), the range it added is "
+                      "checked against it. Leave blank to skip that check."),
     WIFI_ONLY,
 )

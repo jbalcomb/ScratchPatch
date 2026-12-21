@@ -46,6 +46,12 @@ COLUMNS: tuple[Column, ...] = (
     Column(15, "Miles Driven", "miles_driven", "Miles driven", short="Miles"),
     Column(16, "Active Hours", "active_hours", "Active hours", optional=True, short="Active", keep=True),
     Column(17, "Session", "session", "Session", optional=True, short="Session"),
+    # Gas bought outside a shift ("44 → 142"): not part of the day's Miles Driven, but it explains the range
+    # going up between one day's end and the next day's start (see checks.py).
+    Column(18, "Gas Before Shift", "gas_before_shift", "Gas before shift", optional=True, short="Gas before",
+           keep=True),
+    Column(19, "Gas After Shift", "gas_after_shift", "Gas after shift", optional=True, short="Gas after shift",
+           keep=True),
 )
 
 
@@ -143,7 +149,9 @@ def day_off_record(text: str, today: date | None = None) -> dict[str, Any] | Non
     rest = " ".join(re.sub(r"[^a-z' ]+", " ", rest).split())
     if rest not in DAY_OFF_WORDS:
         return None
-    return {**{c.field: "-" for c in COLUMNS}, "date": when, "session": None}
+    weekday = re.search(r"\b" + _WEEKDAYS + r"\b", t)
+    return {**{c.field: "-" for c in COLUMNS}, "date": when, "session": None, "gas_before_shift": None,
+            "gas_after_shift": None, "weekday": weekday.group(0) if weekday else None, "fuel": []}
 
 
 def active_hours(minutes: Any) -> str | None:
@@ -223,6 +231,24 @@ def gas_fills(raw: Any, session: int | None = None) -> list[dict]:
     return fills
 
 
+def off_shift(raw: Any, when: str) -> list[dict]:
+    """The model's fill-ups outside the shift (``when``: "before" or "after")."""
+    return [f for f in gas_fills([f for f in raw or [] if isinstance(f, dict) and str(f.get("when")).lower() == when])]
+
+
+def fuel(raw: dict) -> list[dict]:
+    """Every fill-up the log gives an amount for, for the sanity check against mpg (not written to the sheet)."""
+    out = []
+    for f in list(raw.get("gas_fills") or []) + list(raw.get("off_shift_gas") or []):
+        if isinstance(f, dict) and num(f.get("cost")) and num(f.get("at")) is not None and num(f.get("after")) is not None:
+            out.append({"at": num(f["at"]), "after": num(f["after"]), "cost": num(f["cost"])})
+    return out
+
+
+def _arrows(fills: list[dict]) -> str | None:
+    return ", ".join(f"{f['at']} → {f['after']}" for f in fills) or None
+
+
 def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
     """Turn the model's raw extraction into the record shown in the preview and written to the sheet."""
     fills = gas_fills(raw.get("gas_fills"))
@@ -246,6 +272,11 @@ def build_record(raw: dict, today: date | None = None) -> dict[str, Any]:
         "gas_after": ", ".join(str(f["after"]) for f in fills) or None,
         "miles_driven": miles_driven(dep_m, arr_m, fills),
         "active_hours": active_hours(raw.get("active_minutes")),
+        "gas_before_shift": _arrows(off_shift(raw.get("off_shift_gas"), "before")),
+        "gas_after_shift": _arrows(off_shift(raw.get("off_shift_gas"), "after")),
+        # Not sheet columns: for the sanity checks (checks.py).
+        "weekday": raw.get("weekday") if isinstance(raw.get("weekday"), str) else None,
+        "fuel": fuel(raw),
     }
 
 
@@ -302,6 +333,10 @@ def build_records(raw: dict, today: date | None = None) -> list[dict[str, Any]]:
             "miles_driven": miles_driven(start_m, end_m, fills),
             "active_hours": day["active_hours"] if last else "-",
             "session": k,
+            "gas_before_shift": day["gas_before_shift"] if first else None,
+            "gas_after_shift": day["gas_after_shift"] if last else None,
+            "weekday": day["weekday"],
+            "fuel": day["fuel"] if first else [],
         })
     return out
 
