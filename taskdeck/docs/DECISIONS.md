@@ -317,8 +317,10 @@ hand isn't going to happen.
 - They run in the preview (default limits: parsing doesn't read the sheet), at Save (against the day before
   and after in the sheet, with limits learned from it; it asks only about what the preview didn't show), and
   in Reconcile over the whole sheet.
-- Limits come from the driver's own days, the 2nd to 98th percentile widened by 20%, once there are 15 days
-  with a value; defaults until then. Miles per active hour waits for 20 days with Active Hours. The
+- Limits come from the driver's own days once there are 15 days with a value; defaults until then. Each is
+  a 99% prediction interval worked out on the log scale with Student's t (exp(mean ± t·sd·√(1 + 1/n))).
+  Backtested on the sheet: learned from 15 random days it flagged 0–3% of the rest (worst draws 3–6%,
+  real errors included); the first version, the 2nd–98th percentile widened by 20%, flagged up to 11%. Miles per active hour waits for 20 days with Active Hours. The
   between-shifts limit only widens its default (most days use nothing between shifts).
 - They only warn. "Save anyway" saves.
 
