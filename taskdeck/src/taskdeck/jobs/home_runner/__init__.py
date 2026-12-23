@@ -1,4 +1,4 @@
-"""Jobs that run on the workstation through Home Runner (home-runner/ in this repo):
+"""Jobs that run through Home Runner (home-runner/ in this repo):
 Home Jobs (status, logs, cancel), Discord: Capture Channel, and Bank → Budget."""
 
 from . import bank_job, discord_job, status_job

@@ -41,7 +41,7 @@ command = ["{python}", "-m", "discord_capture", "sync", "--db", "../data/discord
 # Needs the runner's Python to have `rsa` (install with PYTHON=~/flow-maker/.venv/bin/python on imustai).
 # Cancelling stops the browser's flow too (Flow Maker treats SIGTERM like Ctrl+C).
 [jobs.bank-to-budget]
-title = "Bank → Budget: download from Bank of America, store, update the sheet"
+title = "Bank → Budget: download the bank accounts, store, update the sheet"
 cwd = "../flow-maker/src"
 command = ["{python}", "-m", "flow_maker", "run", "bofa-to-budget", "--sheet", "{sheet}"]
 params = { sheet = 'preview|write' }

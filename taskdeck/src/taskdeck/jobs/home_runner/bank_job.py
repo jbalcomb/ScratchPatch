@@ -1,6 +1,6 @@
-"""Bank → Budget: start Flow Maker's bofa-to-budget pipeline on the workstation through Home Runner.
+"""Bank → Budget: start Flow Maker's bofa-to-budget pipeline through Home Runner.
 
-The browser on the Chromers laptop signs in to Bank of America and downloads every account, the budget
+The browser on the Chromers laptop signs in to the bank and downloads every account, the budget
 service stores the new transactions, and TaskDeck's Update budget works out the sheet (and writes it, if
 asked). The first button only looks: how the last run went, and whether one is already going. The second
 starts it. Follow it in Home Jobs.
@@ -17,7 +17,7 @@ PREVIEW, WRITE = "Preview only (write nothing)", "Write to sheet"
 SHEET_MODES = {PREVIEW: "preview", WRITE: "write"}
 
 
-@step(Stage.EXECUTE, name="ask the workstation")
+@step(Stage.EXECUTE, name="ask Home Runner")
 def fetch(ctx):
     ctx["last"] = (client.run_quick(ctx.settings, LAST_JOB) or [None])[0]
     ctx["active"] = active_run(ctx.settings)
@@ -27,8 +27,8 @@ def fetch(ctx):
 def preview(ctx):
     last, active, mode = ctx["last"], ctx["active"], ctx["sheet"]
     rows = last_run_rows(last) if last else [("Last run", "none yet")]
-    rows.append(("Will run", "the browser signs in to Bank of America and downloads every account (about 4 min), "
-                             "the budget service stores what's new, then the sheet is "
+    rows.append(("Will run", "Flow Maker has the Chromers browser sign in to the bank and download every account "
+                             "(about 4 min), the budget service stores what's new, then the sheet is "
                              + ("written" if SHEET_MODES[mode] == "write" else "worked out but not written")))
     warning = None
     if active:
@@ -64,11 +64,11 @@ def active_run(settings):
 class BankToBudget(JobPlugin):
     id = "bank_to_budget"
     title = "Bank → Budget"
-    description = ("Have the workstation download the Bank of America accounts, store the new transactions "
-                   "in the budget, and update the budget sheet.")
+    description = ("Have Flow Maker download every bank account, store the new transactions in the budget "
+                   "service, and update the budget sheet.")
     category = "Money"
     icon = "ACCOUNT_BALANCE_OUTLINED"
-    tags = ("bank", "bofa", "bank of america", "budget", "transactions", "download", "sheet", "flow", "workstation")
+    tags = ("bank", "budget", "transactions", "download", "sheet", "flow maker", "chromers", "home runner")
     fields = (Field.choice("sheet", "Budget sheet", tuple(SHEET_MODES)),)
     settings = SETTINGS
     settings_from = SETTINGS_JOB

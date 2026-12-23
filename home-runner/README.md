@@ -1,8 +1,8 @@
 # Home Runner
 
-A small HTTP service on the workstation that runs a fixed list of jobs on request, so the
+A small HTTP service that runs a fixed list of jobs on request, so the
 TaskDeck app can start them from anywhere on your tailnet. Its jobs: Discord Capture's, and Flow Maker's
-**Bank → Budget** pipeline (Bank of America downloads into the budget service, then the budget sheet).
+**Bank → Budget** pipeline (bank downloads into the budget service, then the budget sheet).
 
 Pure Python 3.11+ standard library: no dependencies to install.
 

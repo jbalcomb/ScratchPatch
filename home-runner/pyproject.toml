@@ -1,7 +1,7 @@
 [project]
 name = "home-runner"
 version = "0.1.0"
-description = "Authenticated HTTP service that runs a fixed list of jobs on the workstation, for TaskDeck."
+description = "Authenticated HTTP service that runs a fixed list of jobs for TaskDeck."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []

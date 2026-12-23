@@ -201,7 +201,7 @@ def test_bank_run_already_going_cannot_be_started_twice(bank_runner):
     assert not any(c[2] and c[2]["job"] == "bank-to-budget" for c in bank_runner["calls"])
 
 
-def test_runner_url_defaults_to_the_workstation():
+def test_runner_url_defaults_to_home_runner_on_imustai():
     settings = bank_job.PLUGIN.resolve_settings({"runner_key": "k"})
     assert settings["runner_url"] == "https://imustai.tailc54221.ts.net:8765"
     assert not bank_job.PLUGIN.check_ready(settings)
