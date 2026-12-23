@@ -1,0 +1,99 @@
+"""Bank → Budget: start Flow Maker's bofa-to-budget pipeline on the workstation through Home Runner.
+
+The browser on the Chromers laptop signs in to Bank of America and downloads every account, the budget
+service stores the new transactions, and TaskDeck's Update budget works out the sheet (and writes it, if
+asked). The first button only looks: how the last run went, and whether one is already going. The second
+starts it. Follow it in Home Jobs.
+"""
+
+from taskdeck.core import Field, JobPlugin, Pipeline, Result, Stage, StepError, step
+
+from . import client
+from .config import SETTINGS, SETTINGS_ACTIONS, SETTINGS_JOB, url_problems
+from .status_job import online_problems, status_line
+
+JOB, LAST_JOB = "bank-to-budget", "bank-to-budget-last"
+PREVIEW, WRITE = "Preview only (write nothing)", "Write to sheet"
+SHEET_MODES = {PREVIEW: "preview", WRITE: "write"}
+
+
+@step(Stage.EXECUTE, name="ask the workstation")
+def fetch(ctx):
+    ctx["last"] = (client.run_quick(ctx.settings, LAST_JOB) or [None])[0]
+    ctx["active"] = active_run(ctx.settings)
+
+
+@step(Stage.PRESENT)
+def preview(ctx):
+    last, active, mode = ctx["last"], ctx["active"], ctx["sheet"]
+    rows = last_run_rows(last) if last else [("Last run", "none yet")]
+    rows.append(("Will run", "the browser signs in to Bank of America and downloads every account (about 4 min), "
+                             "the budget service stores what's new, then the sheet is "
+                             + ("written" if SHEET_MODES[mode] == "write" else "worked out but not written")))
+    warning = None
+    if active:
+        warning = f"A bank run is already {status_line(active)} (run #{active['id']}). Follow it in Home Jobs."
+    elif last and last.get("status") == "needs-attention":
+        warning = "The last run needs attention: an account was refused. A new run that stores it clears that."
+    ctx.result = Result(title="Bank → Budget", rows=rows, warning=warning,
+                        payload=None if active else {"sheet": SHEET_MODES[mode]})
+
+
+def last_run_rows(last):
+    rows = [("Last run", f"{last.get('status')}, {(last.get('started') or '?')[:16].replace('T', ' ')}"
+                         f" ({last.get('seconds', 0)} s)")]
+    result = last.get("result") or {}
+    for account, x in (result.get("accounts") or {}).items():
+        rows.append((account.capitalize(), ("" if x.get("ok", x.get("status") in ("stored", "ok", "empty")) else "REFUSED: ")
+                     + (x.get("message") or x.get("status") or "")))
+    sheet = result.get("sheet") or {}
+    if sheet.get("title"):
+        rows.append(("Sheet", sheet["title"] + (" (written)" if sheet.get("written") else " (preview, not written)")))
+    if sheet.get("warning"):
+        rows.append(("Sheet warning", sheet["warning"]))
+    if last.get("error"):
+        rows.append(("Stopped", last["error"]))
+    return rows
+
+
+def active_run(settings):
+    runs = client.call(settings, "GET", "/runs?limit=20")
+    return next((r for r in runs if r.get("job") == JOB and r.get("status") in client.ACTIVE), None)
+
+
+class BankToBudget(JobPlugin):
+    id = "bank_to_budget"
+    title = "Bank → Budget"
+    description = ("Have the workstation download the Bank of America accounts, store the new transactions "
+                   "in the budget, and update the budget sheet.")
+    category = "Money"
+    icon = "ACCOUNT_BALANCE_OUTLINED"
+    tags = ("bank", "bofa", "bank of america", "budget", "transactions", "download", "sheet", "flow", "workstation")
+    fields = (Field.choice("sheet", "Budget sheet", tuple(SHEET_MODES)),)
+    settings = SETTINGS
+    settings_from = SETTINGS_JOB
+    settings_actions = SETTINGS_ACTIONS
+    run_label = "Check"
+    commit_label = "Start bank run"
+    committed_label = "Started"
+
+    def check_ready(self, settings):
+        return super().check_ready(settings) + url_problems(settings)
+
+    def check_ready_online(self, settings):
+        return online_problems(settings)
+
+    def build_pipeline(self):
+        return Pipeline([fetch, preview])
+
+    def commit(self, payload, settings):
+        # Asked again, not taken from the preview: two taps must never mean two bank sign-ins.
+        active = active_run(settings)
+        if active:
+            raise StepError(f"A bank run is already {status_line(active)} (run #{active['id']}).")
+        run = client.start(settings, JOB, {"sheet": payload["sheet"]})
+        where = f", {run['ahead']} run(s) ahead of it" if run.get("ahead") else ""
+        return f"Run #{run['id']} {run['status']}{where}. Follow it in Home Jobs (run {run['id']})."
+
+
+PLUGIN = BankToBudget()

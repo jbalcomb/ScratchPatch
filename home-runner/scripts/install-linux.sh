@@ -8,6 +8,7 @@
 #
 #   scripts/install-linux.sh            # port 8765
 #   scripts/install-linux.sh 9000
+#   PYTHON=~/flow-maker/.venv/bin/python scripts/install-linux.sh   # jobs run with this Python ({python})
 set -euo pipefail
 
 port="${1:-8765}"
@@ -16,8 +17,8 @@ src="$project/src"
 log="$project/data/runner.log"
 unit="$HOME/.config/systemd/user/home-runner.service"
 
-python="$(command -v python3 || true)"
-[ -n "$python" ] || { echo "python3 not found." >&2; exit 1; }
+python="${PYTHON:-$(command -v python3 || true)}"
+[ -n "$python" ] && [ -x "$python" ] || { echo "python3 not found (${PYTHON:-on PATH})." >&2; exit 1; }
 "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))' \
     || { echo "$python is older than 3.11." >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "systemd not found; run '$python -m home_runner serve' from $src your own way." >&2; exit 1; }

@@ -34,3 +34,21 @@ params = { channel = '[0-9]{17,20}' }
 title = "Discord: fetch new messages in every channel"
 cwd = "../discord-capture/src"
 command = ["{python}", "-m", "discord_capture", "sync", "--db", "../data/discord.sqlite3", "-v"]
+
+# Flow Maker's bofa-to-budget pipeline: the Chromers browser signs in to Bank of America and downloads
+# every account, the budget service stores the new transactions, then TaskDeck's Update budget works out
+# the sheet (sheet = preview: writes nothing; write: also writes the tabs). Acts on the real bank site.
+# Needs the runner's Python to have `rsa` (install with PYTHON=~/flow-maker/.venv/bin/python on imustai).
+# Cancelling stops the browser's flow too (Flow Maker treats SIGTERM like Ctrl+C).
+[jobs.bank-to-budget]
+title = "Bank → Budget: download from Bank of America, store, update the sheet"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "run", "bofa-to-budget", "--sheet", "{sheet}"]
+params = { sheet = 'preview|write' }
+timeout = 1800
+
+[jobs.bank-to-budget-last]
+title = "Bank → Budget: the last run"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "runs", "bofa-to-budget", "--json", "--limit", "1"]
+quick = true

@@ -42,6 +42,7 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
   | 8447 | 8101 | recommender screens (TaskDeck Playlist recording) |
   | 8448 | 8100 | recommender context and boosts |
   | 8449 | 8102 | taskdeck-keys |
+  | 8765 | 8765 | home-runner (systemd user service, not Docker) |
 
   Local ports already taken: 8090 develai-status-api, 8092 budget, 8093 photo-ocr, 8095 voice-rec, 8096
   pdf-parser, 8097 llama-embed, 8098 h3-proxy, 8099 h3 (sd-server), 8100-8101 recommender, 8102 taskdeck-keys, 11435 llama.cpp;

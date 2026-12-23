@@ -1,7 +1,8 @@
 # Home Runner
 
 A small HTTP service on the workstation that runs a fixed list of jobs on request, so the
-TaskDeck app can start them from anywhere on your tailnet. Its first jobs are Discord Capture's.
+TaskDeck app can start them from anywhere on your tailnet. Its jobs: Discord Capture's, and Flow Maker's
+**Bank → Budget** pipeline (Bank of America downloads into the budget service, then the budget sheet).
 
 Pure Python 3.11+ standard library: no dependencies to install.
 
@@ -18,6 +19,14 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 ```bash
 # Linux: a systemd user service (Restart=always)
 bash scripts/install-linux.sh
+```
+
+**On imustai** it runs from the worktree `~/develai/ScratchPatch-HomeRunner` (branch `home-runner`),
+with Flow Maker's venv Python, which has the `rsa` package the budget sheet step needs:
+
+```bash
+cd ~/develai/ScratchPatch-HomeRunner/home-runner
+PYTHON=~/flow-maker/.venv/bin/python bash scripts/install-linux.sh
 ```
 
 The script creates the access key, starts the runner, checks that it answers, and runs
@@ -54,6 +63,15 @@ tailnet; follow its link and rerun. The uninstall scripts remove the service and
 A run's status is `queued`, `running`, `succeeded`, `failed`, `cancelled`, or `interrupted`
 (the runner stopped while the run was active). History is in `data/runner.sqlite3`, and each
 run's output is in `data/runs/<id>.log`.
+
+## Bank → Budget
+
+TaskDeck's **Bank → Budget** job (category Money; pin it from All jobs) first asks for
+`bank-to-budget-last` (Flow Maker's record of the last pipeline run, wherever it was started), and
+whether a bank run is already queued or running. **Start bank run** then queues `bank-to-budget` with
+`sheet` = `preview` (work out the sheet, write nothing) or `write`. It won't start a second bank run
+while one is going. Follow it, or cancel it, in Home Jobs: cancelling stops the browser's flow on the
+Chromers laptop as well. A run takes a few minutes and is stopped after 30.
 
 ## Adding a job
 

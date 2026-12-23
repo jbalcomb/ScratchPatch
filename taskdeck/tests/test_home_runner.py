@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from taskdeck.core import StepError
-from taskdeck.jobs.home_runner import client, discord_job, status_job
+from taskdeck.jobs.home_runner import bank_job, client, discord_job, status_job
 from taskdeck.shared.http import HttpError
 
 SETTINGS = {"runner_url": "https://ws.tail.ts.net:8765", "runner_key": "k"}
@@ -136,3 +136,66 @@ def test_settings_are_shared_and_required():
     problems = status_job.PLUGIN.check_ready({"runner_url": "http://localhost:8765"})
     assert any("Runner key" in p.message for p in problems)
     assert any("phone itself" in p.message for p in problems)
+
+
+LAST_BANK_RUN = {"id": "bofa-to-budget-20261217-194715", "status": "done", "started": "2026-12-17T19:47:15",
+                 "seconds": 1, "error": None,
+                 "result": {"accounts": {"checking": {"status": "stored", "message": "upload #18: 68 rows, 26 new"},
+                                         "savings": {"status": "error", "ok": False, "message": "doesn't carry on"}},
+                            "sheet": {"title": "Budget updated through 12/16", "written": False,
+                                      "warning": "Goes negative: Daily on 12/17."}}}
+
+
+@pytest.fixture
+def bank_runner(monkeypatch):
+    """A fake Home Runner for Bank → Budget; ``state["runs"]`` is what GET /runs lists."""
+    state = {"calls": [], "runs": [], "last": [LAST_BANK_RUN]}
+
+    def fake_request(method, url, json_body=None, headers=None, timeout=30):
+        state["calls"].append((method, url.removeprefix(SETTINGS["runner_url"]), json_body))
+        path = url.removeprefix(SETTINGS["runner_url"])
+        if path == "/runs" and method == "POST" and json_body["job"] == "bank-to-budget-last":
+            return {"id": 1, "status": "succeeded", "result": state["last"]}
+        if path == "/runs" and method == "POST":
+            return {"id": 9, "job": json_body["job"], "status": "queued", "ahead": 0}
+        if path.startswith("/runs?"):
+            return state["runs"]
+        raise AssertionError(f"unexpected {method} {path}")
+
+    monkeypatch.setattr(client, "request", fake_request)
+    return state
+
+
+def test_bank_check_shows_the_last_run_then_starts(bank_runner):
+    job = bank_job.PLUGIN
+    report = job.run({"sheet": bank_job.WRITE}, settings=SETTINGS)
+    assert report.ok, report.error
+    rows = dict(report.result.rows)
+    assert rows["Last run"] == "done, 2026-12-17 19:47 (1 s)"
+    assert rows["Checking"] == "upload #18: 68 rows, 26 new" and rows["Savings"].startswith("REFUSED")
+    assert rows["Sheet warning"] == "Goes negative: Daily on 12/17."
+    assert "then the sheet is written" in rows["Will run"]
+    assert report.result.payload == {"sheet": "write"} and report.result.warning is None
+
+    ok, message = job.try_commit(report.result.payload, SETTINGS)
+    assert ok and message.startswith("Run #9 queued.")
+    assert bank_runner["calls"][-1] == ("POST", "/runs", {"job": "bank-to-budget", "params": {"sheet": "write"}})
+
+
+def test_bank_preview_is_the_default_and_a_first_run_is_fine(bank_runner):
+    bank_runner["last"] = []
+    report = bank_job.PLUGIN.run({}, settings=SETTINGS)
+    assert report.ok, report.error
+    assert dict(report.result.rows)["Last run"] == "none yet"
+    assert report.result.payload == {"sheet": "preview"}
+
+
+def test_bank_run_already_going_cannot_be_started_twice(bank_runner):
+    bank_runner["runs"] = [{"id": 8, "job": "bank-to-budget", "status": "running",
+                            "started_at": datetime.now(timezone.utc).isoformat()}]
+    report = bank_job.PLUGIN.run({"sheet": bank_job.PREVIEW}, settings=SETTINGS)
+    assert report.result.payload is None and "already running" in report.result.warning
+    # A stale preview's button still asks first.
+    ok, message = bank_job.PLUGIN.try_commit({"sheet": "preview"}, SETTINGS)
+    assert not ok and "already running" in message
+    assert not any(c[2] and c[2]["job"] == "bank-to-budget" for c in bank_runner["calls"])

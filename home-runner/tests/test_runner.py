@@ -119,5 +119,24 @@ class RunnerTests(unittest.TestCase):
             registry.load(bad)
 
 
+class ShippedJobsTests(unittest.TestCase):
+    """The jobs.toml in this folder: it loads, its folders exist, and the bank job only takes its two modes."""
+
+    def setUp(self):
+        self.jobs = registry.load(Path(__file__).resolve().parents[1] / "jobs.toml")
+
+    def test_bank_job_takes_only_preview_or_write(self):
+        job = self.jobs["bank-to-budget"]
+        self.assertFalse(job.quick)
+        self.assertEqual(job.argv({"sheet": "write"})[1:], ["-m", "flow_maker", "run", "bofa-to-budget", "--sheet", "write"])
+        for bad in ({}, {"sheet": "skip"}, {"sheet": "write --dry-run"}, {"sheet": "write", "only": "Daily"}):
+            with self.assertRaises(registry.BadRequest):
+                job.argv(bad)
+
+    def test_flow_maker_jobs_point_at_its_code(self):
+        for name in ("bank-to-budget", "bank-to-budget-last"):
+            self.assertTrue((self.jobs[name].cwd / "flow_maker" / "__main__.py").is_file(), name)
+
+
 if __name__ == "__main__":
     unittest.main()
