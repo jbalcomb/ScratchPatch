@@ -6,10 +6,12 @@ from . import client
 
 SETTINGS_JOB = "home_jobs"
 
+DEFAULT_URL = "https://imustai.tailc54221.ts.net:8765"  # Home Runner on the AI Workstation
+
 SETTINGS = (
-    Field.text("runner_url", "Runner URL", required=True,
-               help="The workstation's Home Runner, e.g. https://workstation.your-tailnet.ts.net:8765 "
-                    "(the install script prints it)."),
+    Field.text("runner_url", "Runner URL", required=True, default=DEFAULT_URL,
+               help="The workstation's Home Runner (the install script prints it). "
+                    f"The AI Workstation's is {DEFAULT_URL}."),
     Field.text("runner_key", "Runner key", secret=True, required=True, credential="home_runner_key",
                help="Printed by the install script; on the workstation, `python -m home_runner key` shows it again."),
 )
