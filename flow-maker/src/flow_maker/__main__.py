@@ -125,4 +125,8 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     stop_on_sigterm()
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt as e:
+        print(f"Stopped: {e or 'Ctrl+C'}. The browser's flow was told to stop too.", file=sys.stderr)
+        sys.exit(130)
