@@ -6,6 +6,53 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## Every run is recorded in full, with its files, in one journal for every project
+*2026-12-19*
+
+**Decision**
+- Every run of every ScratchPatch program writes one complete record: TaskDeck's Parses, Saves and
+  background tasks, each request a workstation service handles, each scheduled job. A record holds the
+  inputs, every model call with its prompt and answer, each step, the result and what was written where.
+  Nothing opts out. Credentials and private fields are never recorded.
+- The files a run read or wrote are part of its record, stored once by hash: without them a run can't be
+  replayed.
+- When one program calls another, the records are linked (a `traceparent` header), so a request is followed
+  end to end.
+- A record is written where the work happens first (a local SQLite journal), so a missing connection loses
+  nothing. It's then sent to the journal service on the AI Workstation, which keeps records and files
+  permanently. Retries can't duplicate anything: each record has an ID made where it started, each file is
+  named by its hash.
+- Every record and file is also copied to Google Drive, one folder per day: the off-site copy, and where an
+  agent in a cloud session reads them without reaching the tailnet. Files older than 90 days move from the
+  workstation to the 8 TB drive on Velociraptor, pulled by an agent there whenever it's on. Nothing expires.
+- Limits protect the workstation without losing what matters: a soft limit that only starts archiving early,
+  a hard limit set by the disk's free-space reserve, throttling for a runaway source only, and files from
+  failed runs kept last of all.
+- Details: [journal/PRD.md](../../journal/PRD.md).
+
+**Why:** the projects are experimental and things need to be looked back at. A Daily Log's text was kept
+only in the phone's run history (the newest 100 runs, a list for the screen), so when the parser turned out
+to be missing Active Hours, only the logs still in that list could be read again. Why a model was skipped
+wasn't kept at all. Each program recorded something different or nothing, and none kept the files.
+
+**Turned down**
+- A tab in a job's Google Sheet: it's a spreadsheet, not a log; it would cover one job, and it can't hold a
+  run's events or files.
+- A journal for TaskDeck only: the services do most of the work, and a request crosses several of them.
+- Records without their files: a run about a photo or a recording can't be replayed without it.
+- Logs kept on the device only, or copied to Drive only when the Google account is unlocked: a lost phone or a
+  locked account loses them.
+- OpenTelemetry with Loki/Tempo, or SigNoz: built for sampled operational telemetry rather than keeping every
+  input, and many moving parts for one person. The journal uses OpenTelemetry's field names and its
+  `traceparent` header so a dashboard can read it later.
+- Langfuse: covers model calls only, and needs Postgres, ClickHouse and Redis.
+- Sentry or GlitchTip: errors only.
+- Paid cold storage (Backblaze B2, S3 Glacier): Drive's free space and three external drives cover it.
+- A fixed cap on the files kept: losing the file from a run that failed costs more than the disk.
+- Keeping some sources out of the Drive copy: Drive already holds more sensitive material than these records.
+
+**Revisit:** if the journal outgrows SQLite or the workstation's disk, or if dashboards are wanted.
+
 ## Keys are stored once, by name; the AI Workstation will hold the master copy
 *2026-12-08*
 
@@ -252,6 +299,43 @@ earnings go on the last session's row, `-` on the others. The Report counts a sp
 **Why:** what happens during a break could be anything, anywhere, so its miles and time say nothing about
 the work. Instacart's report is for the whole day and doesn't split by session, and splitting the totals by
 hand isn't going to happen.
+
+### A day's values are sanity-checked before the log is thrown away, and again across the sheet
+*2026-12-21*
+
+**Decision**
+- Every parsed log is checked: the weekday against the date, times in order, minutes from leaving to going
+  online, miles per hour worked, Active Hours not over online hours, orders not fewer than batches, earnings
+  per order, and fill-ups that make sense (the range goes up, no more than a full tank, not bought above
+  about 120 of range). With the car's mpg set, a gas line's amount is checked against the range it added.
+- Across days: the range can't go up between one shift's end and the next shift's start unless gas was
+  bought in between, and can't drop by more than about 100 a day between shifts. The check is skipped when a
+  date in between has no row.
+- Gas bought outside a shift is logged ("Gas before shift at 44, filled to 142, $11.03") and kept in two
+  columns, R and S, which don't count toward Miles Driven. `-` there means gas was bought but its readings
+  aren't known.
+- They run in the preview (default limits: parsing doesn't read the sheet), at Save (against the day before
+  and after in the sheet, with limits learned from it; it asks only about what the preview didn't show), and
+  in Reconcile over the whole sheet.
+- Limits come from the driver's own days once there are 15 days with a value; defaults until then. Each is
+  a 99% prediction interval worked out on the log scale with Student's t (exp(mean ± t·sd·√(1 + 1/n))).
+  Backtested on the sheet: learned from 15 random days it flagged 0–3% of the rest (worst draws 3–6%,
+  real errors included); the first version, the 2nd–98th percentile widened by 20%, flagged up to 11%. Miles per active hour waits for 20 days with Active Hours. The
+  between-shifts limit only widens its default (most days use nothing between shifts).
+- They only warn. "Save anyway" saves.
+
+**Why:** working back through the September and October rows by hand turned up a day's mileage on the next
+day's row, a log dated Sunday the 14th (a Monday), $4,269 that was $42.69, and a 9/15 with 25 miles in four
+hours that needed an unlogged fill-up to make sense. Each was easy to see in the numbers and impossible to
+fix once the log had been deleted.
+
+**Turned down**
+- Fixed limits: they'd be wrong for a different car or area, and wouldn't follow the driver's habits.
+- Blocking a save: a long rural batch can be real.
+- Off-shift gas in the Gas At / Post-Gas columns: those count toward Miles Driven.
+- Reading the sheet while parsing: parsing stays offline and side-effect free; Save reads it anyway.
+
+**Revisit:** when there are enough days with Active Hours to make miles per active hour the main check.
 
 ---
 

@@ -15,7 +15,10 @@ something was slow.
 * **In Google Drive (a copy):** My Drive → **TaskDeck diagnostics**. Uploaded when a task ends, every 2 minutes
   while tasks run, and when TaskDeck starts (catching up after a crash or kill). A growing file replaces its
   earlier copy, and next to each trace goes `<name>.summary.txt`: the report below, readable at a glance (a long
-  trace has thousands of lines). Needs Google Drive connected (Settings → Accounts); otherwise the files wait on the phone.
+  trace has thousands of lines). Needs Google Drive connected (Settings → Accounts) and the credentials unlocked; otherwise
+  the files wait on the phone, and are copied as soon as the credentials are next unlocked. **Settings →
+  Diagnostics** says how many are waiting, when the last copy was made, and why the last try didn't copy
+  anything; **Copy now** tries again.
   Ignores the jobs' Wi-Fi-only setting (traces are small).
 
 ## What's in them
@@ -35,7 +38,7 @@ One JSON object per line, each with `t` (Unix time), `s` (seconds since the task
 | `heartbeat` | every 30 s: progress and bytes moved since the last heartbeat (a stall shows as heartbeats with `moved: 0`) |
 | `note` | pauses: "Paused: no connection", "Waiting for Wi-Fi", "No progress for N minutes" (shown in the app after a minute without progress), and when they clear |
 | `app` | TaskDeck went to the background / came back |
-| `network` | Wi-Fi / mobile data changes, and how many open connections were cut (`connections_cut`): on a change, requests in flight on the old network are ended at once and retried, instead of hanging until their timeout |
+| `network` | Wi-Fi / mobile data changes, and how many open connections were cut (`connections_cut`): on a change, requests in flight on the old network are ended at once and retried, instead of hanging until their timeout; in a job run, `outcome` `waiting` / `back` / `not back` when every AI model failed for lack of a connection and the parse waited for it (seconds waited) |
 | `service` | the background service started (or failed) |
 | `step` | a job run's pipeline steps: name, ok, seconds, error |
 | `model` | each AI model tried, in order: which one, its host, `answered` / `not reachable` / `failed`, the error, seconds |

@@ -14,6 +14,7 @@ from . import api
 UPLOAD_TIMEOUT = 180  # several full-size phone photos over Tailscale
 READ_POLL_SECONDS = 3  # how often to ask whether the photos have been read
 READ_TIMEOUT_SECONDS = 300  # a model swap on the workstation can take a minute; then the result says "still reading"
+READ_TRIES = 5  # a check that fails is tried again this many times in a row (a phone's network blinks) before giving up
 
 
 def _photo_paths(ctx) -> list[str]:
@@ -59,23 +60,29 @@ def _sent_images(parts) -> list[bytes]:
 def wait_for_reading(path: str):
     """A step that asks the service every READ_POLL_SECONDS whether everything sent (``ctx["sent_all"]``) has
     been read (``path`` with ``{id}``), up to READ_TIMEOUT_SECONDS. Leaves ``ctx["readings"]``, one per thing
-    sent: its record, or None if not read in time (or not sent); ``ctx["reading_errors"]`` when asking failed."""
+    sent: its record, or None if not read in time (or not sent); ``ctx["reading_errors"]`` when asking failed
+    READ_TRIES times in a row (the phone's connection can drop for a moment, e.g. between Wi-Fi and mobile data, or
+    while Tailscale reconnects)."""
 
     @step(Stage.EXECUTE, name="wait for reading")
     def wait(ctx):
         sent = ctx["sent_all"]
         ctx["readings"], ctx["reading_errors"] = [None] * len(sent), [None] * len(sent)
         waiting = {i for i, s in enumerate(sent) if s}
+        failures = {i: 0 for i in waiting}
         deadline = time.monotonic() + READ_TIMEOUT_SECONDS
         while waiting:
             for i in sorted(waiting):
                 ctx.check_cancelled()
                 try:
                     record = api.call(ctx.settings, "GET", path.format(id=sent[i].get("id")))
-                except StepError as exc:  # the photos are sent; only the wait for this one stops
-                    ctx["reading_errors"][i] = str(exc)
-                    waiting.discard(i)
+                except StepError as exc:  # the photos are sent; asked again next round, until it fails too often
+                    failures[i] += 1
+                    if failures[i] >= READ_TRIES:
+                        ctx["reading_errors"][i] = str(exc)
+                        waiting.discard(i)
                     continue
+                failures[i] = 0
                 if record.get("status") != "pending":
                     ctx["readings"][i] = record
                     waiting.discard(i)

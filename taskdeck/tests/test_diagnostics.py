@@ -200,6 +200,23 @@ def test_sync_uploads_new_and_grown_traces(tmp_path):
     assert sync.sync() == 0  # not connected: later
 
 
+def test_a_trace_whose_upload_answer_was_lost_is_replaced_not_copied(tmp_path):
+    fake = FakeDrive()
+    store = TraceStore(tmp_path / "diag")
+    a = store.new("a")
+    a.event("one")
+    app = sync_app(tmp_path, fake)
+    sync = DiagnosticsSync(app, store)
+    assert sync.sync() == 1
+    app.store.set("diagnostics:synced", {})  # as if Drive saved both files but the phone never heard back
+    a.event("two")
+    assert sync.sync() == 1
+    folder = next(i for i, it in fake.items.items() if it["name"] == FOLDER)
+    names = [it["name"] for it in fake.items.values() if it.get("parent") == folder]
+    assert sorted(names) == sorted([a.path.name, a.path.stem + ".summary.txt"])
+    assert fake.tree(folder)[a.path.name].count(b"\n") == 2
+
+
 def test_sync_survives_errors(tmp_path):
     fake = FakeDrive()
     fake.send = lambda *a, **k: (_ for _ in ()).throw(http.HttpError("Can't reach www.googleapis.com"))
@@ -427,3 +444,29 @@ def test_a_job_run_is_traced_and_synced_with_the_tasks(tmp_path):
         JobScreen._traced(screen, fails, "save")({})
     end = events(max(runs.files(), key=lambda p: p.stat().st_mtime_ns))[-1]
     assert end["status"] == "failed" and "Sheet headers" in end["traceback"]
+
+
+def test_settings_says_why_traces_arent_reaching_drive(tmp_path):
+    fake = FakeDrive()
+    store = TraceStore(tmp_path / "diag")
+    store.new("daily_log-parse").event("x")
+    app = sync_app(tmp_path, fake)
+    sync = DiagnosticsSync(app, store)
+    assert sync.status_text() == "1 trace waiting · nothing copied yet"
+
+    app.google.connected = False
+    sync.sync()
+    assert sync.status_text().endswith("Google Drive isn't connected (Accounts, above)")
+    app.google.connected, app.google.locked = True, True
+    sync.sync()
+    assert sync.status_text().endswith("Waiting for the credentials to be unlocked")
+
+    app.google.locked = False
+    fake.send = lambda *a, **k: (_ for _ in ()).throw(http.HttpError("Can't reach www.googleapis.com"))
+    sync.sync()
+    assert "Upload failed: Can't reach www.googleapis.com" in sync.status_text()
+
+    del fake.send  # the connection is back
+    assert sync.sync() == 1
+    text = sync.status_text()
+    assert text.startswith("All traces copied · last copied ") and "failed" not in text

@@ -230,7 +230,7 @@ def test_each_model_tried_is_logged_with_why_it_failed(net):
         llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log")
     models = [f for ev, f in logged if ev == "model"]
     assert [(m["model"], m["outcome"]) for m in models] == [("AI Workstation", "not reachable"), ("Gemini", "answered")]
-    assert models[0]["host"] == "ws:8080" and "no answer in 3 s" in models[0]["error"]
+    assert models[0]["host"] == "ws:8080" and models[0]["error"] == "couldn't connect"  # refused at once
 
     logged.clear()
     net["up"].add("ws")
@@ -243,3 +243,63 @@ def test_each_model_tried_is_logged_with_why_it_failed(net):
 
 
 import json  # noqa: E402
+
+
+# ---- the phone loses its connection mid-parse -------------------------------------------------------------
+
+def cut_then_back(net, checks_until_back):
+    """The workstation's connection is cut mid-request and Gemini can't be reached; the network returns
+    after ``checks_until_back`` looks (None: never)."""
+    net["answers"][LOCAL.url] = HttpError("Can't reach ws:8080: [Errno 103] Software caused connection abort")
+    net["up"] = {"ws"}
+    looks = {"n": 0}
+
+    def reachable(url, timeout=3):
+        if "ws" in url and not looks["n"]:
+            return True  # the first check: still online when the log was sent
+        looks["n"] += 1
+        back = checks_until_back is not None and looks["n"] > checks_until_back + 1
+        if back:
+            net["answers"][LOCAL.url] = reply('{"day": 17}')
+        return back
+    return reachable
+
+
+def test_a_lost_connection_is_waited_out_and_the_models_tried_again(net, monkeypatch):
+    from taskdeck.shared import http
+
+    monkeypatch.setattr(llm, "reachable", cut_then_back(net, checks_until_back=3))
+    said, logged = [], []
+    with http.scope(trace=lambda ev, **f: logged.append((ev, f))):
+        data, used = llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log", on_wait=said.append)
+    assert data == {"day": 17} and used.label == "AI Workstation"
+    assert said == ["No connection: waiting up to 5 minutes for it to come back…", ""]
+    assert [f["outcome"] for ev, f in logged if ev == "network"] == ["waiting", "back"]
+
+
+def test_a_connection_that_doesnt_come_back_says_so(net, monkeypatch):
+    monkeypatch.setattr(llm, "reachable", cut_then_back(net, checks_until_back=None))
+    with pytest.raises(StepError) as exc:
+        llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log", network_wait=20)
+    assert str(exc.value).startswith("The phone lost its connection and it didn't come back within 20 seconds.")
+    assert "Errno 103" in str(exc.value)
+
+
+def test_cancel_stops_the_wait(net, monkeypatch):
+    from taskdeck.core import Cancelled
+
+    monkeypatch.setattr(llm, "reachable", cut_then_back(net, checks_until_back=None))
+
+    def cancelled():
+        raise Cancelled()
+    with pytest.raises(Cancelled):
+        llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log", cancelled=cancelled)
+
+
+def test_a_model_that_answers_with_an_error_isnt_a_lost_connection(net):
+    net["up"] = {"generativelanguage.googleapis.com"}  # workstation down, but Gemini answered: online
+    net["answers"][CLOUD.url] = HttpError("HTTP 429: quota exceeded", 429)
+    said = []
+    with pytest.raises(StepError, match="Couldn't parse the log"):
+        llm.chat_json_with_fallback([LOCAL, CLOUD], "SYS", "log", on_wait=said.append)
+    assert said == []

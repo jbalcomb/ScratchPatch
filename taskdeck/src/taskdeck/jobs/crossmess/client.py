@@ -85,7 +85,7 @@ GATEWAY_ERRORS = {
     401: "The gateway doesn't know this sender: it was removed, or the credentials are wrong.",
     413: "Too long for the broker (about 3 KB of text in Phase A).",
     429: "Sending too fast; the gateway allows 30 messages a minute per sender. Try again shortly.",
-    502: "The gateway couldn't reach its broker (ntfy). Try again; check the Courier tasks on the gateway machine.",
+    502: "The gateway couldn't reach its broker. Try again; check crossmess-gateway and crossmess-nats on the gateway machine.",
 }
 
 

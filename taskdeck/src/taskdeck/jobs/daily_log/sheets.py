@@ -19,6 +19,7 @@ from taskdeck.shared.google import (
     GoogleError, ServiceAccountCredentials, ServiceAccountKey, SheetsClient, a1_range, key_problems,
 )
 
+from . import checks
 from .reconcile import differences, find_date, last_filled_row, parse_date, session_of
 from .record import build_row, column_letter, header_problems
 
@@ -119,7 +120,19 @@ def read_checked(backend: SheetBackend) -> list[list[Any]]:
     return values
 
 
-def save_record(record: dict, backend: SheetBackend) -> str:
+def check_first(record: dict, values: list[list[Any]], name: str, mpg: float | None) -> None:
+    """Before writing: the sanity checks against the sheet (the days before and after, the limits learned from
+    it). Asks about any the preview didn't already show; "Save anyway" saves."""
+    if record.get("_checked"):
+        return
+    shown = set(record.get("_warned") or [])
+    new = [i for i in checks.record_issues(record, values, parse_date, mpg) if i.ident not in shown]
+    if new:
+        raise NeedsConfirmation(f"Check {name} before saving: " + " ".join(i.text for i in new),
+                                "Save anyway", {**record, "_checked": True})
+
+
+def save_record(record: dict, backend: SheetBackend, mpg: float | None = None) -> str:
     """Write the day's row below the last filled row, never a second row for the same date (or, on a split
     day, the same date and session).
 
@@ -154,12 +167,15 @@ def save_record(record: dict, backend: SheetBackend) -> str:
         if same:
             n = same[0]
             old = values[n - 1][:len(row)]
-            # Active Hours (None) isn't written, so it isn't compared
+            # A cell that isn't written (None: e.g. no Active Hours in the log) isn't compared
             diff = differences(old, [old[i] if v is None and i < len(old) else v for i, v in enumerate(row)])
             if not diff:
                 return f"Already in the sheet (row {n}); nothing changed"
+            check_first(record, values, name, mpg)
             raise NeedsConfirmation(f"Row {n} already has {name}, with different values: "
-                                    + "; ".join(diff) + ".", f"Replace row {n}", {**record, "_replace_row": n})
+                                    + "; ".join(diff) + ".", f"Replace row {n}",
+                                    {**record, "_replace_row": n, "_checked": True})
+        check_first(record, values, name, mpg)
         n = last_filled_row(values) + 1
         backend.write(n, [row])
         return f"Saved row for {name} (row {n})"

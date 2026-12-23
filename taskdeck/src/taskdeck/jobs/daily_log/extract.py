@@ -9,6 +9,7 @@ from taskdeck.shared.llm import GEMINI_URL, ModelEndpoint, chat_json_with_fallba
 
 PROMPT = """You extract data from a delivery driver's daily log. Reply with ONLY a JSON object, no other text.
 Keys (use null when a value is missing):
+  weekday: the day name in the log's first line ("Sunday"), or null
   month: number 1-12
   day: number
   departure_time: "HH:MM" 24-hour
@@ -20,7 +21,10 @@ Keys (use null when a value is missing):
   batches: integer
   orders: integer
   earnings: number, no currency symbol
-  gas_fills: list of {"at": number, "after": number, "session": integer}, one per fill-up
+  active_minutes: integer, the total time in "N batches for X hours and Y minutes", in minutes
+  gas_fills: list of {"at": number, "after": number, "session": integer, "cost": number}, one per fill-up during the shift
+  off_shift_gas: list of {"when": "before" or "after", "at": number, "after": number, "cost": number}, one per
+    "Gas before shift" / "Gas after shift" line; [] when there are none
   breaks: list of {"offline_time": "HH:MM", "offline_mileage": number, "online_time": "HH:MM", "online_mileage": number},
     one per time the driver went offline and later came back online; [] when they didn't
 Labels in the log:
@@ -29,8 +33,12 @@ Labels in the log:
   "Arrival time" = arrival_time (back home).
   "Starting mileage" = departure_mileage; "Ending mileage" = arrival_mileage.
   "N orders for $X" = orders N and earnings X.
+  "N batches for X hours and Y minutes" = batches N and active_minutes X*60+Y (numbers may be words: "Six").
   A break: an "Offline at" (and "Offline mileage") followed later by "Back online at" (and "Back online
   mileage"). A gas fill-up's session is 1 before the first break, 2 after it, and so on.
+  "Gas before shift at X, filled to Y, $Z" = off_shift_gas {"when": "before", "at": X, "after": Y, "cost": Z};
+  "Gas after shift ..." the same with "when": "after". These are NOT gas_fills.
+  "$Z" on a gas line = its "cost" (null when there's no amount).
 Only fill a key from its own label; if that label is absent, use null.
 Notes: times like 2146 mean 21:46. Mileage values are fuel range shown on the dash, not odometer readings.
 For a fill-up, "at" is the range when gas was bought and "after" is the range after filling."""
@@ -60,9 +68,10 @@ def endpoints(settings: dict[str, Any]) -> list[ModelEndpoint]:
     return out
 
 
-def ask_model(text: str, settings: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    """Return (raw extraction, label of the model that answered)."""
-    raw, used = chat_json_with_fallback(endpoints(settings), PROMPT, text)
+def ask_model(text: str, settings: dict[str, Any], on_wait=None, cancelled=None) -> tuple[dict[str, Any], str]:
+    """Return (raw extraction, label of the model that answered). If the phone loses its connection, waits
+    for it (on_wait says so; cancelled() raises to stop)."""
+    raw, used = chat_json_with_fallback(endpoints(settings), PROMPT, text, on_wait=on_wait, cancelled=cancelled)
     return raw, used.label
 
 

@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import shutil
 import threading
+import time
 import traceback
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from taskdeck.core import trace_report
+from taskdeck.shared import dates
 from taskdeck.core.trace import TraceStore
 
 if TYPE_CHECKING:
@@ -25,6 +28,7 @@ if TYPE_CHECKING:
 FOLDER = "TaskDeck diagnostics"
 SYNCED = "diagnostics:synced"  # store: {file name: [size, Drive file id, summary's Drive file id]}
 FOLDER_ID = "diagnostics:folder"
+STATUS = "diagnostics:status"  # store: {"ok": last successful upload (Unix time), "problem": why the last one didn't}
 EVERY = 120.0  # seconds between syncs while a task runs
 
 
@@ -75,13 +79,18 @@ class DiagnosticsSync:
                     return uploaded
         except Exception as exc:  # no connection, signed out, Drive full...: try again next time
             self.last_error = f"{type(exc).__name__}: {exc}"
+            self._status(problem=f"Upload failed: {exc}")
             return uploaded
         finally:
             self._lock.release()
 
     def _sync_once(self) -> int:
         google = self.app.google
-        if not google.connected or google.locked:
+        if not google.connected:
+            self._status(problem="Google Drive isn't connected (Accounts, above)")
+            return 0
+        if google.locked:
+            self._status(problem="Waiting for the credentials to be unlocked")
             return 0
         synced: dict[str, list] = dict(self.app.store.get(SYNCED) or {})
         local = {p.name: p for store in self.stores for p in store.files()}
@@ -90,18 +99,27 @@ class DiagnosticsSync:
             del synced[name]
         if not changed:
             self.app.store.set(SYNCED, synced)
+            self._status(problem="")
             return 0
         drive = google.drive()
         folder = self._folder(drive)
         snapshot_dir = self.app.temp_dir / "diagnostics"
         snapshot_dir.mkdir(parents=True, exist_ok=True)
         count = 0
+        there: dict[str, str] | None = None  # files already in the folder, by name: looked up once, if needed
         try:
             for path in changed:
                 snap = snapshot_dir / path.name  # a still-growing file is copied, so its size holds still
                 shutil.copyfile(path, snap)
                 size = snap.stat().st_size
                 _, old_id, old_summary = (list(synced.get(path.name) or []) + [None, None, None])[:3]
+                if not (old_id and old_summary):
+                    # Not recorded, but maybe there already: an upload whose answer was lost (the connection
+                    # dropped after Drive saved it) is replaced, not copied a second time.
+                    if there is None:
+                        there = drive.children(folder)[1]
+                    old_id = old_id or there.get(path.name)
+                    old_summary = old_summary or there.get(path.stem + ".summary.txt")
                 file_id = self._upload(drive, snap, folder, path.name, old_id)
                 synced[path.name] = [size, file_id, old_summary]  # recorded at once: replaced next time, not copied
                 self.app.store.set(SYNCED, synced)
@@ -118,7 +136,35 @@ class DiagnosticsSync:
         finally:
             shutil.rmtree(snapshot_dir, ignore_errors=True)
         self.last_error = ""
+        self._status(ok=time.time(), problem="")
         return count
+
+    # ---- what Settings shows ---------------------------------------------------------------------------
+
+    def _status(self, **changes: Any) -> None:
+        try:
+            self.app.store.set(STATUS, {**(self.app.store.get(STATUS) or {}), **changes})
+        except Exception:  # the status line must never break a sync
+            pass
+
+    def waiting(self) -> int:
+        """Traces not yet copied to Drive, or grown since their last copy."""
+        synced = self.app.store.get(SYNCED) or {}
+        return sum(1 for store in self.stores for p in store.files()
+                   if (synced.get(p.name) or [None])[0] != p.stat().st_size)
+
+    def status_text(self) -> str:
+        """For Settings: ``3 traces waiting · last copied Dec 20, 14:05 · Google Drive isn't connected``."""
+        status = self.app.store.get(STATUS) or {}
+        n = self.waiting()
+        parts = [f"{n} trace{'s' * (n != 1)} waiting" if n else "All traces copied"]
+        if status.get("ok"):
+            parts.append("last copied " + dates.strftime(datetime.fromtimestamp(status["ok"]), "%b %-d, %H:%M"))
+        else:
+            parts.append("nothing copied yet")
+        if status.get("problem"):
+            parts.append(status["problem"])
+        return " · ".join(parts)
 
     @staticmethod
     def _upload(drive: Any, path: Any, folder: str, name: str, old_id: str | None) -> str:

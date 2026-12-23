@@ -8,10 +8,12 @@ from taskdeck.shared import tailscale
 from taskdeck.shared.http import HttpError, reachable
 from taskdeck.shared import steps
 
-from . import extract, reconcile, reconcile_job, sheets
+from . import checks, extract, reconcile, reconcile_job, sheets
 from .config import SETTINGS
 from .record import (COLUMNS, build_records, day_off_record, display_value, header_problems, mileage_warnings, missing_fields,
-                     split_logs)
+                     num, split_logs)
+
+_HIDDEN_WHEN_EMPTY = ("session", "gas_before_shift", "gas_after_shift")  # most days don't have them
 
 
 @step(Stage.VALIDATE)
@@ -33,7 +35,10 @@ def extract_values(ctx):
             raw, by = None, "the day-off rule"
         else:
             try:
-                raw, by = extract.ask_model(log, ctx.settings)
+                where = f"log {i} of {len(ctx['logs'])}" if many else ""
+                raw, by = extract.ask_model(
+                    log, ctx.settings, cancelled=ctx.check_cancelled,
+                    on_wait=lambda text, where=where: ctx.status(" · ".join(p for p in (where, text) if p)))
             except StepError as exc:
                 raise StepError(f"Log {i} ({log.splitlines()[0][:40]}): {exc}" if many else str(exc)) from None
         ctx["raw"].append(raw)
@@ -52,7 +57,7 @@ def calculate(ctx):
 
 def _rows(record: dict) -> list[tuple[str, str]]:
     return [(c.label, display_value(c.field, record.get(c.field))) for c in COLUMNS
-            if c.field != "session" or record.get("session")]
+            if c.field not in _HIDDEN_WHEN_EMPTY or record.get(c.field) not in (None, "", "-")]
 
 
 def _name(record: dict) -> str:
@@ -61,13 +66,23 @@ def _name(record: dict) -> str:
     return f"{name} session {record['session']}" if record.get("session") else name
 
 
+def sanity(records: list[dict], settings) -> list[str]:
+    """The sanity checks on what was parsed (checks.py, default limits: parsing doesn't read the sheet). Each
+    record remembers which were shown, so Save only asks about the ones found against the sheet."""
+    issues = checks.paste_issues(records, reconcile.parse_date, num(settings.get("car_mpg")))
+    for record in records:
+        record["_warned"] = [i.ident for i in issues]
+    return [i.text for i in issues]
+
+
 @step(Stage.PRESENT)
 def preview(ctx):
     records, by = ctx["records"], ctx["parsed_by"]
+    found = sanity(records, ctx.settings)
     if len(records) == 1:
         record = records[0]
         missing = missing_fields(record)
-        notes = ([f"Not found: {', '.join(missing)}."] if missing else []) + mileage_warnings(record)
+        notes = ([f"Not found: {', '.join(missing)}."] if missing else []) + mileage_warnings(record) + found
         ctx.result = Result(
             title=(f"Row for {record['date']}" if record.get("date") else "Row preview") + f" · parsed by {by[0]}",
             rows=_rows(record),
@@ -83,6 +98,7 @@ def preview(ctx):
         if missing:
             warnings.append(f"Row {i} ({_name(record)}) not found: {', '.join(missing)}.")
         warnings += [f"Row {i}: {w}" for w in mileage_warnings(record)]
+    warnings += found
     ctx.result = Result(title=f"{len(records)} rows, saved in this order", rows=rows,
                         warning=" ".join(warnings) or None, payload=records)
 
@@ -157,12 +173,13 @@ class DailyLog(JobPlugin):
         if not records or not all(isinstance(r, dict) and "date" in r for r in records):
             raise StepError("Nothing to save. Parse the log first.")
         backend = sheets.make_backend(settings)
+        mpg = num(settings.get("car_mpg"))
         if len(records) == 1:
-            return sheets.save_record(records[0], backend)
+            return sheets.save_record(records[0], backend, mpg)
         done: list[str] = []  # one at a time, in order; a row that needs an OK stops here and asks
         for i, record in enumerate(records):
             try:
-                done.append(sheets.save_record(record, backend))
+                done.append(sheets.save_record(record, backend, mpg))
             except NeedsConfirmation as ask:
                 before = f"Saved so far: {'; '.join(done)}. " if done else ""
                 raise NeedsConfirmation(before + str(ask), ask.confirm_label + (" and save the rest" if
