@@ -1,8 +1,12 @@
 """Flow Maker against fake Chromers and budget services (no browser, no bank)."""
 
+import _thread
 import base64
+import contextlib
+import io
 import json
 import os
+import signal
 import tempfile
 import threading
 import unittest
@@ -10,7 +14,7 @@ from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from flow_maker import catalog, pipelines, runs
+from flow_maker import __main__ as cli, catalog, pipelines, runs
 from flow_maker.pipelines import account_of
 
 TOKEN = "t0ken"
@@ -203,6 +207,31 @@ class FlowMakerTest(unittest.TestCase):
         self.assertIn(("pipeline", "bofa-to-budget"), items)
         self.assertEqual(items[("flow", "bofa-transactions")]["delivers"], "3 CSVs")
         self.assertIn("can't reach", items[("host", "home-runner")]["error"])
+
+    def test_sigterm_stops_the_browser_and_leaves_a_record(self):
+        """Home Runner cancels with SIGTERM: the flow must be stopped too, and the record not left running."""
+        self.fake.flow_status = "running"  # a flow that never finishes
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        cli.stop_on_sigterm()
+        timer = threading.Timer(0.3, _thread.interrupt_main, (signal.SIGTERM,))
+        timer.start()
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_it()
+        timer.join()
+        self.assertTrue(self.fake.stopped)
+        [r] = runs.history("bofa-to-budget")
+        self.assertEqual(r["status"], "failed")
+        self.assertIn("SIGTERM", r["error"])
+
+    def test_runs_json(self):
+        self.run_it()
+        self.run_it(dry_run=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.main(["runs", "bofa-to-budget", "--json", "--limit", "1"])
+        [r] = json.loads(out.getvalue())
+        self.assertTrue(r["result"]["dry_run"])
 
 
 if __name__ == "__main__":

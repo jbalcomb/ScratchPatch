@@ -33,11 +33,11 @@ python -m flow_maker run bofa-to-budget --from-run bofa-transactions-20261217-09
 python -m flow_maker run bofa-to-budget --sheet write   # and write the sheet (default: flow-maker.toml's `sheet`)
 python -m flow_maker retry RUN_ID                       # a refused account, again, once its gap is filled
 python -m flow_maker sheet                              # only the sheet step; --write to write it
-python -m flow_maker runs                               # history; show RUN_ID for one, as JSON
+python -m flow_maker runs                               # history (--json, --limit N); show RUN_ID for one, as JSON
 ```
 
 **This acts on real bank accounts** (sign-in and downloads; nothing is paid or changed there). Ctrl+C
-stops the browser's flow too.
+(or SIGTERM, which is how Home Runner cancels a run) stops the browser's flow too.
 
 Each run is recorded in `~/flow-maker/runs/<pipeline>-<YYYYMMDD-HHMMSS>/` (`FLOW_MAKER_HOME` to move it):
 `run.json` (rewritten after each step, so a killed run still shows how far it got) and the files it

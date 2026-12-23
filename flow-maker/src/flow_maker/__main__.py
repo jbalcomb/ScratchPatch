@@ -4,7 +4,7 @@
     python -m flow_maker run bofa-to-budget         run a pipeline (--dry-run: check, store nothing)
     python -m flow_maker retry RUN_ID               send a run's refused files again, then carry on
     python -m flow_maker sheet [--write]            only the budget sheet step (default: preview, writes nothing)
-    python -m flow_maker runs [PIPELINE]            past pipeline runs, newest first
+    python -m flow_maker runs [PIPELINE]            past pipeline runs, newest first (--json, --limit N)
     python -m flow_maker show RUN_ID                one run, as JSON
 """
 
@@ -12,10 +12,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 
 from . import catalog, pipelines, runs
 from .hosts import load_config
+
+
+def stop_on_sigterm() -> None:
+    """Treat SIGTERM like Ctrl+C. Home Runner stops a cancelled run with SIGTERM, and without this
+    Python would die on the spot: the browser's flow would carry on and the run record would say running."""
+    def handler(signum, frame):
+        raise KeyboardInterrupt("stopped (SIGTERM)")
+    signal.signal(signal.SIGTERM, handler)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,6 +48,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("sheet", help="only the budget sheet step: TaskDeck's Update budget (--write: and Write to sheet)")
     p.add_argument("--write", action="store_true", help="also write the tabs (as TaskDeck's Write to sheet)")
     p = sub.add_parser("runs", help="past pipeline runs"); p.add_argument("pipeline", nargs="?")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--json", action="store_true", help="the run records, as a JSON list")
     p = sub.add_parser("show", help="one pipeline run"); p.add_argument("id")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
@@ -96,7 +107,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Preview: {run.dir / 'budget-preview.txt'}\nSheet: {out['sheet']}")
         return 0
     if a.cmd == "runs":
-        for r in runs.history(a.pipeline):
+        if a.json:
+            print(json.dumps(runs.history(a.pipeline, limit=a.limit), indent=1))
+            return 0
+        for r in runs.history(a.pipeline, limit=a.limit):
             print(f"{r['id']:<36} {r['status']:<15} {r['seconds']:>5}s  {r.get('error') or ''}")
         return 0
     if a.cmd == "show":
@@ -110,4 +124,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    stop_on_sigterm()
     sys.exit(main())

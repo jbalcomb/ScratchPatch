@@ -80,11 +80,13 @@ Runner later needs to grow (pipelines as first-class runs, steps visible on the 
 
 1. ~~Chromers: run ids, `flow.start`, deliverables endpoints, `delivers` in `flow.list` (chromers repo).~~
    Done 2026-12-17, branch `flow-maker` in chromers-odyssey, running on lahuacadeltwee.
-2. ~~Flow Maker: hosts file, `list`, and `run bofa-to-budget` steps 1–3.~~ Done 2026-12-17; checked with a
-   dry run on a real earlier download. Not yet run for real end to end.
+2. ~~Flow Maker: hosts file, `list`, and `run bofa-to-budget` steps 1–3.~~ Done 2026-12-17; ran for real from
+   Velociraptor that evening (all three accounts stored, uploads #17-19, after a savings refusal and three
+   failed browser runs).
 3. TaskDeck headless runner; step 4.
 4. Courier report; step 5.
-5. Home Runner on `imustai` with the pipeline as a job; Home Jobs tile on the phone. Then the weekly schedule.
+5. Home Runner on `imustai` with the pipeline as a job; a Bank → Budget tile on the phone (home-runner branch,
+   2026-12-23). Then the weekly schedule.
 6. MCP server and the README/CLAUDE.md pointer.
 7. Later: object store; credentials service with phone approval.
 
