@@ -82,7 +82,8 @@ def open_issues(pipeline: str, home: Path | None = None) -> list[dict]:
     """Runs that need attention: each with the accounts still refused."""
     out = []
     for r in history(pipeline, limit=500, home=home):
-        if r.get("status") == "needs-attention":
+        # A dry run stores nothing, so what it would refuse isn't open: a real run or retry finds out.
+        if r.get("status") == "needs-attention" and not r.get("result", {}).get("dry_run"):
             left = {a: x for a, x in (r.get("result", {}).get("refused") or {}).items() if not x.get("resolved_by")}
             if left:
                 out.append({**r, "open": left})

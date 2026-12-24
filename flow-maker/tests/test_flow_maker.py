@@ -23,12 +23,47 @@ FILES = {"2026-12-17-BofA-CH-Daily-2.csv": b"daily", "2026-12-17-BofA-CH-Bills.c
          "2026-12-17-BofA-SV2.csv": b"save"}
 
 
+EMPTY = (b"The time period you have requested to download has no posted transactions.\n"
+         b"Please select a new date range.\n")
+
+
+def bofa(*txns):
+    """A Bank of America export: (MM/DD/YYYY, amount, running balance) per transaction, oldest first."""
+    lines = ["Description,,Summary Amt.", "Beginning balance as of x,,", "", "Date,Description,Amount,Running Bal."]
+    lines += [f'{d},"Payment {i}","{a:.2f}","{b:.2f}"' for i, (d, a, b) in enumerate(txns)]
+    return ("\n".join(lines) + "\n").encode()
+
+
+class Ledger:
+    """The budget service's rules, enough for these tests: an empty period is "empty"; a file with transactions
+    fits when nothing is stored yet, it shares a transaction with what is, or it starts from the last stored
+    balance. Only real (not dry) uploads store."""
+
+    def __init__(self, stored=None):
+        self.stored = {a: list(r) for a, r in (stored or {}).items()}
+
+    def judge(self, f, dry_run):
+        rows = pipelines.bofa_rows(base64.b64decode(f["data"]))
+        if not rows:
+            return "empty", "no transactions in this file"
+        have = self.stored.get(f["account"], [])
+        if have and not pipelines.follows_on(have, rows):
+            return "error", f"doesn't look like {f['account']}: it starts from somewhere else. days missing?"
+        if dry_run:
+            return "ok", f"{len(rows)} rows would be stored"
+        new = [r for r in rows if r not in have]
+        self.stored[f["account"]] = have + new
+        return "stored", f"{len(rows)} rows, {len(new)} new"
+
+
 class Fake:
     """One fake host: Chromers (flows, runs, files) and the budget service's /api/upload."""
 
     def __init__(self):
         self.flow_status = "done"
         self.refuse = set()  # accounts the budget service refuses
+        self.files = dict(FILES)  # what the flow run delivered
+        self.ledger = None  # a Ledger: judge files by content instead of by `refuse`
         self.uploads = []
         self.polls = 0
         self.stopped = False
@@ -56,7 +91,7 @@ class Fake:
                     return
                 prefix = "/api/runs/run-1/files/"
                 if self.path.startswith(prefix):
-                    return self.send(200, None, FILES[self.path[len(prefix):]])
+                    return self.send(200, None, fake.files[self.path[len(prefix):]])
                 self.send(404, {"ok": False})
 
             def do_POST(self):
@@ -69,6 +104,10 @@ class Fake:
                                 "message": "doesn't carry on from the balance" if f["account"] in fake.refuse
                                            else "stored as #1",
                                 "rows": 3, "new": 2} for f in body["files"]]
+                    if fake.ledger:
+                        for r, f in zip(results, body["files"]):
+                            r["status"], r["message"] = fake.ledger.judge(f, body.get("dry_run"))
+                            r["rows"] = len(pipelines.bofa_rows(base64.b64decode(f["data"])))
                     ok = all(r["status"] != "error" for r in results)
                     return self.send(200 if ok else 409, {"ok": ok, "results": results})
                 if not self.authed():
@@ -89,7 +128,7 @@ class Fake:
                          "error": "couldn't find Download" if status == "failed" else None,
                          "screenshot": "/api/runs/run-1/screenshot" if status == "failed" else None,
                          "files": [{"name": n, "bytes": len(d), "download": f"/api/runs/run-1/files/{n}"}
-                                   for n, d in FILES.items()] if status == "done" else []}
+                                   for n, d in fake.files.items()] if status == "done" else []}
                 else:
                     return self.send(400, {"ok": False, "error": f"unknown {cmd}"})
                 self.send(200, {"ok": True, "result": r})
@@ -138,6 +177,11 @@ class FlowMakerTest(unittest.TestCase):
         self.assertEqual(at(out, signed_in, bills), (2, "Downloading bills (account 1 of 3): open Download"))
         self.assertEqual(at(signed_in, bills, ("BofA SV2: step 1 open the account", None)),
                          (3, "Downloading savings (account 2 of 3): open the account"))
+        sub_step = ("BofA CH Bills: step 5.1 period: the last statement", None)
+        self.assertEqual(at(signed_in, sub_step),
+                         (2, "Downloading bills (account 1 of 3): period: the last statement"))
+        self.assertEqual(at(signed_in, ("BofA CH Bills: step 12.3.1 download", None))[1],
+                         "Downloading bills (account 1 of 3): download")
 
     def test_account_of(self):
         self.assertEqual(account_of("2026-12-17-BofA-CH-Daily-2.csv", ACCOUNTS), "checking")
@@ -205,6 +249,135 @@ class FlowMakerTest(unittest.TestCase):
         r2 = self.run_it()
         self.assertTrue(r2["ok"], r2)
         self.assertEqual(next(x for x in runs.history() if x["id"] == r["id"])["status"], "resolved")
+
+    # --- several files per account: the current period and the newest closed statement ---------------
+
+    STATEMENT = bofa(("11/18/2026", -10, 90), ("12/15/2026", -20, 70))  # closes at 70
+    CURRENT = bofa(("12/18/2026", -5, 65), ("12/22/2026", -15, 50))     # starts from 70
+
+    def two_files(self, daily_current, daily_statement, stored=None, first="current"):
+        names = {"current": "2026-12-24-BofA-CH-Daily.csv", "statement": "2026-12-24-BofA-CH-Daily-statement.csv"}
+        order = ["current", "statement"] if first == "current" else ["statement", "current"]
+        data = {"current": daily_current, "statement": daily_statement}
+        self.fake.files = {names[k]: data[k] for k in order}
+        self.fake.files.update({"2026-12-24-BofA-CH-Bills.csv": EMPTY, "2026-12-24-BofA-SV2.csv": EMPTY})
+        self.fake.ledger = Ledger(stored)
+        return names
+
+    def sent(self, since=0):
+        return [f["name"] for u in self.fake.uploads[since:] for f in u["files"]]
+
+    def test_empty_current_and_statement_is_stored(self):
+        names = self.two_files(EMPTY, self.STATEMENT)
+        r = self.run_it()
+        self.assertTrue(r["ok"], r)
+        daily = r["result"]["accounts"]["checking"]
+        self.assertEqual((daily["ok"], daily["status"], daily["stored"]), (True, "stored", True))
+        self.assertIn("2 rows, 2 new", daily["message"])
+        self.assertEqual(self.sent()[0], names["statement"])  # oldest first; the empty file has no dates
+        self.assertEqual(r["result"]["accounts"]["bills"]["status"], "empty")
+
+    def test_statement_goes_first_whatever_the_delivery_order(self):
+        for first in ("current", "statement"):
+            with self.subTest(delivered_first=first):
+                self.fake.uploads.clear()
+                names = self.two_files(self.CURRENT, self.STATEMENT, stored={"checking": [
+                    {"date": "2026-11-18", "description": "Payment 0", "amount": -1000, "balance": 9000}]},
+                    first=first)
+                r = self.run_it()
+                self.assertTrue(r["ok"], r)
+                daily = [n for n in self.sent() if "Daily" in n]
+                self.assertEqual(daily, [names["statement"], names["current"]])
+                self.assertEqual(r["result"]["accounts"]["checking"]["rows"], 4)
+
+    def test_current_alone_after_a_gap_is_refused(self):
+        self.two_files(self.CURRENT, EMPTY, stored={"checking": [
+            {"date": "2026-11-18", "description": "Payment 0", "amount": -1000, "balance": 9000}]})
+        r = self.run_it()
+        self.assertEqual(r["status"], "needs-attention")
+        self.assertEqual(r["result"]["accounts"]["checking"]["status"], "error")
+
+    def test_refused_statement_and_empty_current_needs_attention(self):
+        names = self.two_files(EMPTY, self.STATEMENT, stored={"checking": [
+            {"date": "2026-10-01", "description": "x", "amount": -100, "balance": 12345}]})
+        r = self.run_it()
+        self.assertEqual(r["status"], "needs-attention")
+        daily = r["result"]["accounts"]["checking"]
+        self.assertFalse(daily["ok"])
+        self.assertEqual(daily["status"], "error")  # the empty file's "empty" doesn't hide the refusal
+        self.assertIn(names["statement"], daily["message"])
+        self.assertEqual(r["result"]["refused"]["checking"]["files"], [names["statement"]])
+
+    def test_only_an_empty_file_does_not_resolve_an_earlier_refusal(self):
+        self.fake.refuse = {"checking"}
+        r = self.run_it()
+        self.assertEqual(r["status"], "needs-attention")
+        self.fake.refuse = set()
+        self.two_files(EMPTY, EMPTY)
+        self.fake.files = {"2026-12-24-BofA-CH-Daily.csv": EMPTY}
+        r2 = self.run_it(only=["Daily"])
+        self.assertEqual(r2["result"]["accounts"]["checking"]["status"], "empty")
+        self.assertEqual(r2["status"], "needs-attention")
+        self.assertEqual([x["id"] for x in runs.open_issues("bofa-to-budget")], [r["id"]])
+
+    def test_retry_sends_every_refused_file_oldest_first(self):
+        gap = {"checking": [{"date": "2026-10-01", "description": "x", "amount": -100, "balance": 12345}]}
+        names = self.two_files(self.CURRENT, self.STATEMENT, stored=gap)
+        r = self.run_it()
+        self.assertEqual(r["status"], "needs-attention")
+        self.assertEqual(sorted(r["result"]["refused"]["checking"]["files"]), sorted(names.values()))
+        # The gap is filled: the statement's opening now carries on from what's stored
+        self.fake.ledger = Ledger({"checking": [{"date": "2026-11-01", "description": "y", "amount": -1,
+                                                 "balance": 10000}]})
+        n = len(self.fake.uploads)
+        r2 = pipelines.run_pipeline(self.cfg, None, echo=lambda *_: None, retry_of=r["id"])
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(self.sent(n), [names["statement"], names["current"]])
+        self.assertEqual(runs.open_issues("bofa-to-budget"), [])
+
+    def test_retry_of_an_old_record_with_one_file(self):
+        self.fake.refuse = {"savings"}
+        r = self.run_it()
+        # Rewrite the record as older Flow Maker wrote it: one "file" per refused account
+        path = runs.HOME / "runs" / r["id"] / "run.json"
+        data = json.loads(path.read_text())
+        data["result"]["refused"] = {"savings": {"file": "2026-12-17-BofA-SV2.csv", "message": "gap"}}
+        path.write_text(json.dumps(data))
+        self.assertEqual([x["id"] for x in runs.open_issues("bofa-to-budget")], [r["id"]])
+        self.fake.refuse = set()
+        n = len(self.fake.uploads)
+        r2 = pipelines.run_pipeline(self.cfg, None, echo=lambda *_: None, retry_of=r["id"])
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(self.sent(n), ["2026-12-17-BofA-SV2.csv"])
+        self.assertEqual(next(x for x in runs.history() if x["id"] == r["id"])["status"], "resolved")
+
+    def test_dry_run_with_statement_and_current_is_not_falsely_refused(self):
+        names = self.two_files(self.CURRENT, self.STATEMENT, stored={"checking": [
+            {"date": "2026-11-18", "description": "Payment 0", "amount": -1000, "balance": 9000}]})
+        r = self.run_it(dry_run=True)
+        self.assertTrue(r["ok"], r)
+        daily = r["result"]["accounts"]["checking"]
+        self.assertTrue(daily["ok"])
+        self.assertIn(f"carries on from {names['statement']}", daily["message"])
+        self.assertEqual(self.fake.ledger.stored["checking"][0]["balance"], 9000)  # nothing was stored
+        # A current file that doesn't carry on from the statement is still caught
+        self.fake.uploads.clear()
+        self.two_files(bofa(("12/18/2026", -5, 1)), self.STATEMENT, stored={"checking": [
+            {"date": "2026-11-18", "description": "Payment 0", "amount": -1000, "balance": 9000}]})
+        r = self.run_it(dry_run=True)
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["result"]["accounts"]["checking"]["status"], "error")
+
+    def test_a_dry_run_refusal_is_not_an_open_issue(self):
+        self.fake.refuse = {"bills"}
+        r = self.run_it(dry_run=True)
+        self.assertEqual(r["status"], "needs-attention")
+        self.assertEqual(runs.open_issues("bofa-to-budget"), [])
+        n = len(self.fake.uploads)
+        r2 = pipelines.run_pipeline(self.cfg, None, echo=lambda *_: None, retry_of=r["id"])
+        self.assertFalse(r2["ok"])
+        self.assertIn("was a dry run", r2["error"])
+        self.assertEqual(len(self.fake.uploads), n)
 
     def test_unknown_file_name_stops(self):
         cfg = dict(self.cfg, pipelines={"bofa-to-budget": {**self.cfg["pipelines"]["bofa-to-budget"],

@@ -3,7 +3,10 @@
 bofa-to-budget
   1. start the Chromers flow (it signs in with the browser's saved password when needed)
   2. wait for it, then fetch every CSV it delivered
-  3. send each account's file to the budget service on its own. A refused file (its balance check failed:
+  3. send each file to the budget service on its own, an account's files oldest first by the dates inside them
+     (the newest closed statement before the current period: a later file only fits once the earlier one is
+     stored). An account's files make one result: refused if any file is, else stored if any file had
+     transactions, else empty. A refused file (its balance check failed:
      usually days missing between downloads) doesn't hold back the others, but it diverts the run: status
      needs-attention, no sheet step, and the reason reported. Nothing is ever forced in. It stays open until
      that account is stored: `flow_maker retry RUN_ID` once the gap is filled, or any later run that stores it.
@@ -13,8 +16,10 @@ bofa-to-budget
 
 from __future__ import annotations
 
+import csv
+import io
 import re
-
+from datetime import datetime
 from pathlib import Path
 
 from . import runs, sheet
@@ -58,7 +63,7 @@ def browser_stage(flow_run: dict, accounts: dict[str, str], count: int) -> tuple
         if name:
             if name not in seen:
                 seen.append(name)
-            last = re.sub(r"^step \d+ ", "", step[len(name) + 1:].strip())
+            last = re.sub(r"^step \d+(\.\d+)* ", "", step[len(name) + 1:].strip())
     if seen:
         at = min(len(seen), count)
         return 1 + at, f"Downloading {accounts[seen[-1]]} (account {at} of {count})" + (f": {last}" if last else "")
@@ -119,9 +124,6 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
         run.step(f"fetch {f['name']}", detail=f"{account}, {len(data)} bytes")
     if not files:
         raise PipelineError("the flow delivered no files")
-    seen = [a for _, a, _ in files]
-    if len(set(seen)) != len(seen):
-        raise PipelineError(f"two files for one account ({seen}); the flow's file names need checking")
 
     # 3. The budget service, one account at a time
     accounts_out = store(budget, run, [(name, account, data) for name, account, data in files], dry_run)
@@ -129,23 +131,115 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
     return finish_budget(cfg, run, "bofa-to-budget", result, dry_run, sheet_mode)
 
 
-def store(budget: Budget, run: Run, files: list[tuple[str, str, bytes]], dry_run: bool = False) -> dict:
-    """Each file on its own batch: one refused file doesn't stop the rest. Returns account -> outcome."""
-    out = {}
-    for name, account, data in files:
-        _, results = budget.upload([(name, account, data)], dry_run=dry_run)
-        for r in results:
-            good = r["status"] in ("stored", "ok", "empty")
-            run.step(f"{'check' if dry_run else 'store'} {r['name']}", ok=good, detail=f"{account}: {r['message']}")
-            out[account] = {"file": r["name"], "status": r["status"], "ok": good, "rows": r.get("rows"),
-                            "new": r.get("new"), "message": r["message"]}
+def bofa_rows(data: bytes) -> list[dict]:
+    """A Bank of America export's transactions, read the way the budget service reads them (budget.py,
+    parse_bofa_csv): date, description, amount and running balance, in cents. [] for anything else, such as
+    the bank's one-sentence file for a period with no posted transactions."""
+    rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace"))))
+    header = ["Date", "Description", "Amount", "Running Bal."]
+    start = next((i for i, r in enumerate(rows) if [c.strip() for c in r[:4]] == header), None)
+    if start is None:
+        return []
+
+    def cents(t):
+        t = t.strip().replace(",", "").replace("$", "")
+        return round(float(t) * 100) if t else None
+
+    out = []
+    for r in rows[start + 1:]:
+        date, desc, amount, balance = (r + ["", "", "", ""])[:4]
+        if not amount.strip():  # blank lines, "Beginning balance as of ..."
+            continue
+        try:
+            out.append({"date": datetime.strptime(date.strip(), "%m/%d/%Y").date().isoformat(),
+                        "description": " ".join(desc.split()), "amount": cents(amount), "balance": cents(balance)})
+        except ValueError:
+            continue
     return out
+
+
+def oldest_first(files: list[tuple[str, str, bytes]]) -> list[tuple[str, str, bytes]]:
+    """Each account's files by the earliest transaction date inside them; files with none (empty periods) last.
+    File name and delivery order don't count."""
+    def key(f):
+        dates = [r["date"] for r in bofa_rows(f[2])]
+        return (min(dates), max(dates)) if dates else ("9999", "9999")
+    return sorted(files, key=key)
+
+
+def follows_on(earlier: list[dict], later: list[dict]) -> bool:
+    """The budget service's balance rule between two of an account's own files: they share a transaction, or the
+    later one starts from the earlier one's closing balance."""
+    if not earlier or not later:
+        return False
+    key = lambda r: (r["date"], r["description"], r["amount"], r["balance"])
+    if {key(r) for r in earlier} & {key(r) for r in later}:
+        return True
+    first, last = later[0], earlier[-1]
+    return None not in (first["balance"], first["amount"], last["balance"]) and \
+        first["balance"] - first["amount"] == last["balance"]
+
+
+def combine(parts: list[dict]) -> dict:
+    """An account's files as one result (TaskDeck reads ok, status and message): refused if any file was, else
+    stored (rows and new added up) if any file had transactions, else empty."""
+    many = len(parts) > 1
+    label = lambda x: f"{x['file']}: {x['message']}" if many else x["message"]
+    bad = [x for x in parts if not x["ok"]]
+    full = [x for x in parts if x["status"] != "empty"]
+    if bad:
+        status, ok, shown = "error", False, bad
+    elif full:
+        status, ok, shown = ("ok" if all(x["status"] == "ok" for x in full) else "stored"), True, full
+    else:
+        status, ok, shown = "empty", True, parts[:1]
+    add = lambda k: sum(x[k] for x in full if isinstance(x.get(k), int)) if any(
+        isinstance(x.get(k), int) for x in full) else None
+    return {"ok": ok, "status": status, "message": "; ".join(label(x) for x in shown),
+            "rows": add("rows"), "new": add("new"),
+            # stored: a file with transactions was stored (only that settles an earlier refusal)
+            "stored": any(x["status"] == "stored" for x in parts),
+            "file": (bad or full or parts)[0]["file"], "files": parts}
+
+
+def store(budget: Budget, run: Run, files: list[tuple[str, str, bytes]], dry_run: bool = False) -> dict:
+    """Each file on its own batch (the budget service takes one file with transactions per account per batch):
+    one refused file doesn't stop the rest. An account's files go oldest first. Returns account -> outcome.
+
+    A dry run stores nothing, so a file that carries on from an earlier one of the same run (the current period
+    after the closed statement) can't fit what's stored yet. When the budget service refuses it for its
+    balance, it is checked here against that earlier file instead, by the service's own rule."""
+    parts: dict[str, list[dict]] = {}
+    previous: dict[str, tuple[str, list[dict]]] = {}  # account -> the last file with transactions that fitted
+    for name, account, data in oldest_first(files):
+        _, results = budget.upload([(name, account, data)], dry_run=dry_run)
+        rows = bofa_rows(data)
+        for r in results:
+            x = {"file": r["name"], "status": r["status"], "ok": r["status"] in ("stored", "ok", "empty"),
+                 "rows": r.get("rows"), "new": r.get("new"), "message": r["message"]}
+            prev = previous.get(account)
+            if (dry_run and not x["ok"] and prev and "already stored under" not in x["message"]
+                    and follows_on(prev[1], rows)):
+                x.update(status="ok", ok=True, rows=len(rows), new=None,
+                         message=f"{len(rows)} rows; carries on from {prev[0]}, so it fits once that is stored "
+                                 "(checked here: a dry run stores nothing for the budget service to check against)")
+            if x["ok"] and rows:
+                previous[account] = (r["name"], rows)
+            run.step(f"{'check' if dry_run else 'store'} {r['name']}", ok=x["ok"], detail=f"{account}: {x['message']}")
+            parts.setdefault(account, []).append(x)
+    return {account: combine(p) for account, p in parts.items()}
+
+
+def refused_files(x: dict) -> list[str]:
+    """The files of a refused account in a run record: `files` now, a single `file` in older records."""
+    return list(x.get("files") or ([x["file"]] if x.get("file") else []))
 
 
 def finish_budget(cfg: dict, run: Run, pipeline: str, result: dict, dry_run: bool, sheet_mode: str | None) -> dict:
     """After storing: settle earlier refusals, divert on any open one, else the sheet step."""
     accounts = result["accounts"]
-    refused = {a: {k: x[k] for k in ("file", "message")} for a, x in accounts.items() if not x["ok"]}
+    refused = {a: {"files": [f["file"] for f in x["files"] if not f["ok"]], "message": x["message"]}
+               for a, x in accounts.items() if not x["ok"]}
     result["refused"] = refused
     if dry_run:
         if refused:
@@ -153,7 +247,7 @@ def finish_budget(cfg: dict, run: Run, pipeline: str, result: dict, dry_run: boo
                                  result)
         return result
     for account, x in accounts.items():
-        if x["ok"]:
+        if x["ok"] and x["stored"]:  # an empty period stores nothing, so it proves nothing about a gap
             for cleared in runs.settle(pipeline, account, by=run.id):
                 run.step("resolved an earlier run", detail=f"{cleared}: {account} is stored now")
     earlier = [r for r in runs.open_issues(pipeline) if r["id"] != run.id]
@@ -179,18 +273,21 @@ def retry(cfg: dict, run: Run, record: str, sheet_mode: str | None = None, dry_r
     if not old:
         raise PipelineError(f"no run {record!r} (see: flow_maker runs)")
     pipeline = old["pipeline"]
+    if (old.get("result") or {}).get("dry_run"):
+        raise PipelineError(f"{record} was a dry run: it stored nothing, so there's nothing to retry. Run it for real.")
     left = {a: x for a, x in (old.get("result", {}).get("refused") or {}).items() if not x.get("resolved_by")}
     if not left:
         raise PipelineError(f"{record} has nothing left to retry (status {old['status']})")
     budget: Budget = client("budget", cfg["hosts"]["budget"])
     files = []
     for account, x in left.items():
-        path = runs.HOME / "runs" / record / Path(x["file"]).name
-        if not path.exists():
-            raise PipelineError(f"{x['file']} isn't kept in {record}'s folder")
-        files.append((x["file"], account, path.read_bytes()))
-        run.keep(x["file"], files[-1][2])
-        run.step(f"retry {x['file']}", detail=f"{account}, from {record}")
+        for name in refused_files(x):
+            path = runs.HOME / "runs" / record / Path(name).name
+            if not path.exists():
+                raise PipelineError(f"{name} isn't kept in {record}'s folder")
+            files.append((name, account, path.read_bytes()))
+            run.keep(name, files[-1][2])
+            run.step(f"retry {name}", detail=f"{account}, from {record}")
     result = {"retry_of": record, "dry_run": dry_run, "accounts": store(budget, run, files, dry_run)}
     return finish_budget(cfg, run, pipeline, result, dry_run, sheet_mode)
 
