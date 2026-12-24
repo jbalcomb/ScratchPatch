@@ -32,6 +32,8 @@ class Run:
         self.id = self.dir.name
         self.echo = echo
         self.started = time.time()
+        self.stages = 0  # how many stages `stage` counts to; 0 = it reports nothing
+        self._stage = None
         self.data = {"id": self.id, "pipeline": pipeline, "status": "running", "ok": False,
                      "started": datetime.now().isoformat(timespec="seconds"), "seconds": 0, "steps": [], "result": {}}
         self.save()
@@ -41,6 +43,13 @@ class Run:
                                    "detail": detail, **extra})
         self.echo(f"{'ok ' if ok else 'FAILED '} {name}" + (f": {detail}" if detail else ""))
         self.save()
+
+    def stage(self, number: int, text: str):
+        """Where the run is now, in plain words: "[2/6] Downloading bills (account 1 of 3)". TaskDeck follows a
+        run by its latest such line (jobs/home_runner/follow.py there), so keep the format."""
+        if self.stages and (number, text) != self._stage:
+            self._stage = (number, text)
+            self.echo(f"[{number}/{self.stages}] {text}")
 
     def keep(self, name: str, data: bytes) -> Path:
         p = self.dir / Path(name).name

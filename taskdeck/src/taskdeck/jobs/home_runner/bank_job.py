@@ -3,12 +3,15 @@
 The browser on the Chromers laptop signs in to the bank and downloads every account, the budget
 service stores the new transactions, and TaskDeck's Update budget works out the sheet (and writes it, if
 asked). The first button only looks: how the last run went, and whether one is already going. The second
-starts it. Follow it in Home Jobs.
+starts it, and the screen then follows it to the end. Opening the tile during a run follows it too.
 """
 
-from taskdeck.core import Field, JobPlugin, Pipeline, Result, Stage, StepError, step
+import re
+from functools import partial
 
-from . import client
+from taskdeck.core import Field, Follow, JobPlugin, Pipeline, Result, Stage, StepError, step
+
+from . import client, follow
 from .config import SETTINGS, SETTINGS_ACTIONS, SETTINGS_JOB, url_problems
 from .status_job import online_problems, status_line
 
@@ -32,7 +35,7 @@ def preview(ctx):
                              + ("written" if SHEET_MODES[mode] == "write" else "worked out but not written")))
     warning = None
     if active:
-        warning = f"A bank run is already {status_line(active)} (run #{active['id']}). Follow it in Home Jobs."
+        warning = f"A bank run is already {status_line(active)} (run #{active['id']}). Open this tile again to follow it."
     elif last and last.get("status") == "needs-attention":
         warning = "The last run needs attention: an account was refused. A new run that stores it clears that."
     ctx.result = Result(title="Bank → Budget", rows=rows, warning=warning,
@@ -91,9 +94,41 @@ class BankToBudget(JobPlugin):
         active = active_run(settings)
         if active:
             raise StepError(f"A bank run is already {status_line(active)} (run #{active['id']}).")
-        run = client.start(settings, JOB, {"sheet": payload["sheet"]})
-        where = f", {run['ahead']} run(s) ahead of it" if run.get("ahead") else ""
-        return f"Run #{run['id']} {run['status']}{where}. Follow it in Home Jobs (run {run['id']})."
+        return followed(client.start(settings, JOB, {"sheet": payload["sheet"]}), settings)
+
+    def resume(self, settings):
+        active = active_run(settings)
+        return followed(active, settings) if active else None
+
+
+def followed(run, settings):
+    return Follow(f"Bank run #{run['id']}", partial(follow.follow, settings=settings, run_id=run["id"], outcome=outcome),
+                  message=f"Bank run #{run['id']} started.")
+
+
+def outcome(settings, run, stopped_at):
+    """How a finished run went, in a few lines, from Flow Maker's record of it."""
+    records = client.run_quick(settings, LAST_JOB) or []
+    record = next((r for r in records if r.get("id") == follow.record_id(run)), None)
+    if record is None:
+        return ""
+    result = record.get("result") or {}
+    # What was stored comes from the steps, written as they happen: a run that stops later has no result.
+    stored = [s for s in record.get("steps") or [] if str(s.get("step", "")).startswith("store ")]
+    lines = [": ".join(row) for row in last_run_rows({**record, "error": None})[1:]]
+    if run["status"] == "succeeded":
+        return "\n".join(lines)
+    if record.get("status") == "needs-attention":
+        return "\n".join(["Needs attention: " + (record.get("error") or ""), *lines])
+    if run["status"] == "failed":
+        why = (record.get("error") or "no reason given").split(" Screenshot: ")[0]
+        why = re.sub(r"^flow \S+ failed: ", "", why)  # which flow means nothing on the phone
+        lines.insert(0, (f"Stopped at “{stopped_at}”. " if stopped_at else "") + why)
+    if stored and not result.get("accounts"):
+        lines += [("Stored " if s.get("ok") else "Refused ") + (s.get("detail") or "") for s in stored]
+    elif not stored and not stopped_at.startswith("Storing"):  # mid-upload it can't be known
+        lines.append("Nothing was stored.")
+    return "\n".join(lines)
 
 
 PLUGIN = BankToBudget()

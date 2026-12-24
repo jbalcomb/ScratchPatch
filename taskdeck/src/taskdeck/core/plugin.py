@@ -193,10 +193,22 @@ class NeedsConfirmation(StepError):
 
 
 @dataclass(frozen=True)
+class Follow:
+    """Work going on elsewhere that the job screen should show live: ``work(task)`` watches it as a background
+    task (progress, notification, Cancel) until it ends. Returned by :meth:`JobPlugin.commit` for what it
+    just started, and by :meth:`JobPlugin.resume` for what was already going."""
+
+    title: str
+    work: Callable[[Any], str]
+    message: str = ""  # commit's confirmation
+
+
+@dataclass(frozen=True)
 class CommitOutcome:
     ok: bool
     message: str
     confirm: NeedsConfirmation | None = None
+    follow: Follow | None = None
 
 
 @dataclass(frozen=True)
@@ -268,12 +280,18 @@ class JobPlugin:
     def has_commit(self) -> bool:
         return bool(self.commit_label)
 
-    def commit(self, payload: Any, settings: dict[str, Any]) -> str:
+    def commit(self, payload: Any, settings: dict[str, Any]) -> "str | Follow":
         """Perform the job's side effect. Raise StepError with a user-facing message on failure.
 
-        Returns a short confirmation message.
+        Returns a short confirmation message, or a :class:`Follow` when it started something that
+        carries on elsewhere, which the screen then shows live.
         """
         raise NotImplementedError
+
+    def resume(self, settings: dict[str, Any]) -> Follow | None:
+        """Something this job started earlier that is still going (e.g. the app was closed meanwhile), to show
+        live again. Asked in the background when the job opens; may use the network."""
+        return None
 
     def field_notes(self, raw: dict[str, Any], settings: dict[str, Any]) -> dict[str, str]:
         """Text shown under fields that depends on what's entered, e.g. where the output will go.
@@ -333,7 +351,10 @@ class JobPlugin:
     def attempt_commit(self, payload: Any, settings: dict[str, Any] | None = None) -> CommitOutcome:
         """Run :meth:`commit`, turning any failure into an unsuccessful outcome."""
         try:
-            return CommitOutcome(True, self.commit(payload, self.resolve_settings(settings)))
+            done = self.commit(payload, self.resolve_settings(settings))
+            if isinstance(done, Follow):
+                return CommitOutcome(True, done.message, follow=done)
+            return CommitOutcome(True, done)
         except NeedsConfirmation as exc:
             return CommitOutcome(False, str(exc), exc)
         except StepError as exc:

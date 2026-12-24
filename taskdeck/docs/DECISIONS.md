@@ -6,6 +6,18 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## A job shows what it started elsewhere, live
+*2026-12-24*
+
+**Decision:** `commit` may return a `Follow` (a title and `work(task)`) instead of a message. The job screen
+then replaces the preview with a background task that watches the run until it ends, saying what it is doing in
+words (`Task.say`), in the notification too. `resume` returns the same for a run that is still going when the
+job opens. Bank → Budget uses both. Losing the connection doesn't end it: the run is on another machine.
+
+**Why:** after "Start bank run" the screen only said "Started", during the run and after it had failed.
+
+**Turned down:** sending people to Home Jobs, which shows a run as of the last tap on Refresh.
+
 ## Every run is recorded in full, with its files, in one journal for every project
 *2026-12-19*
 

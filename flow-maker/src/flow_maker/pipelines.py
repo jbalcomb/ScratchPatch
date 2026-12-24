@@ -46,12 +46,37 @@ def account_of(file_name: str, accounts: dict[str, str]) -> str | None:
     return accounts[hits[0]] if hits else None
 
 
+def browser_stage(flow_run: dict, accounts: dict[str, str], count: int) -> tuple[int, str]:
+    """(stage, words) for a browser flow in progress, from its log: 1 is signing in, then one per account.
+    The log has the steps that are finished, so once signed in it is on the first account."""
+    seen, signed_in, last = [], False, ""
+    for entry in flow_run.get("log") or []:
+        step = entry.get("step") or ""
+        if step == "check signed in" and entry.get("ok"):
+            signed_in = "not signed in" not in (entry.get("detail") or "")
+        name = next((a for a in sorted(accounts, key=len, reverse=True) if step.startswith(a + ":")), None)
+        if name:
+            if name not in seen:
+                seen.append(name)
+            last = re.sub(r"^step \d+ ", "", step[len(name) + 1:].strip())
+    if seen:
+        at = min(len(seen), count)
+        return 1 + at, f"Downloading {accounts[seen[-1]]} (account {at} of {count})" + (f": {last}" if last else "")
+    if signed_in:
+        return 2, f"Downloading account 1 of {count}"
+    return 1, "Signing in to the bank"
+
+
 def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: bool = False,
                    from_run: str | None = None, poll: float = 5, sheet_mode: str | None = None) -> dict:
     spec = cfg["pipelines"]["bofa-to-budget"]
     chromers: Chromers = client("chromers", cfg["hosts"]["chromers"])
     budget: Budget = client("budget", cfg["hosts"]["budget"])
     accounts: dict[str, str] = spec["accounts"]
+
+    count = len(only) if only else len(accounts)
+    mode = sheet_mode or spec.get("sheet", "preview")
+    run.stages = 1 + count + 1 + (0 if dry_run or mode == "skip" else 1)  # sign in, accounts, store, sheet
 
     # 1-2. The flow, or (from_run) the files of a run that already happened
     if from_run:
@@ -60,9 +85,12 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
     else:
         flow_run_id = chromers.start(spec["flow"], only)
         run.step(f"start flow {spec['flow']}", detail=f"run {flow_run_id}", flow_run=flow_run_id)
+        run.stage(1, "Signing in to the bank")
         try:
             flow_run = chromers.wait(flow_run_id, every=poll,
-                                     on_change=lambda r: run.echo(f"   {spec['flow']}: {r['status']}"))
+                                     on_change=lambda r: run.echo(f"   {spec['flow']}: {r['status']}"),
+                                     on_poll=lambda r: r["status"] in ("starting", "running")
+                                     and run.stage(*browser_stage(r, accounts, count)))
         except KeyboardInterrupt:  # stop the browser too, not just this side
             try:
                 chromers.call("flow.stop")
@@ -76,6 +104,7 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
                             + shot)
     run.step(f"flow {flow_run['flow']} done", detail=f"{len(flow_run['files'])} files in {flow_run['seconds']}s")
 
+    run.stage(1 + count + 1, "Checking the files" if dry_run else "Storing the new transactions")
     files = []
     for f in flow_run["files"]:
         account = account_of(f["name"], accounts)
@@ -135,6 +164,8 @@ def finish_budget(cfg: dict, run: Run, pipeline: str, result: dict, dry_run: boo
         raise NeedsAttention("; ".join(why) + ". Fill the gap, then: flow_maker retry "
                              + (run.id if refused else earlier[0]["id"]), result)
     mode = sheet_mode or cfg["pipelines"][pipeline].get("sheet", "preview")
+    if mode != "skip":
+        run.stage(run.stages, "Writing the budget sheet" if mode == "write" else "Working out the budget sheet")
     try:
         result["sheet"] = sheet.update_budget(cfg, run, mode)
     except sheet.SheetError as e:

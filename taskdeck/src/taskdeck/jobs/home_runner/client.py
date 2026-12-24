@@ -11,6 +11,10 @@ from taskdeck.shared.http import HttpError, request
 ACTIVE = ("queued", "running")
 
 
+class Unreachable(StepError):
+    """Home Runner didn't answer (or couldn't just now): worth asking again."""
+
+
 def call(settings: dict[str, Any], method: str, path: str, body: Any = None, timeout: float = 20) -> Any:
     base = (settings.get("runner_url") or "").strip().rstrip("/")
     if not base:
@@ -23,8 +27,8 @@ def call(settings: dict[str, Any], method: str, path: str, body: Any = None, tim
             raise StepError("Home Runner refused the runner key. Show it with `python -m home_runner key` "
                             "where Home Runner is installed, and paste it into Home Jobs settings.") from None
         if exc.status is None:
-            raise StepError(f"{exc}. Is Home Runner running, and Tailscale connected on this phone?") from None
-        raise StepError(str(exc)) from None
+            raise Unreachable(f"{exc}. Is Home Runner running, and Tailscale connected on this phone?") from None
+        raise (Unreachable if exc.status >= 500 else StepError)(str(exc)) from None
 
 
 def run_quick(settings: dict[str, Any], job: str, params: dict[str, str] | None = None) -> Any:

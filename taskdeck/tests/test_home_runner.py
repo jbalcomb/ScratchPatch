@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from taskdeck.core import StepError
-from taskdeck.jobs.home_runner import bank_job, client, discord_job, status_job
+from taskdeck.jobs.home_runner import bank_job, client, discord_job, follow, status_job
 from taskdeck.shared.http import HttpError
 
 SETTINGS = {"runner_url": "https://ws.tail.ts.net:8765", "runner_key": "k"}
@@ -178,7 +178,7 @@ def test_bank_check_shows_the_last_run_then_starts(bank_runner):
     assert report.result.payload == {"sheet": "write"} and report.result.warning is None
 
     ok, message = job.try_commit(report.result.payload, SETTINGS)
-    assert ok and message.startswith("Run #9 queued.")
+    assert ok and message == "Bank run #9 started."
     assert bank_runner["calls"][-1] == ("POST", "/runs", {"job": "bank-to-budget", "params": {"sheet": "write"}})
 
 
@@ -205,3 +205,91 @@ def test_runner_url_defaults_to_home_runner_on_imustai():
     settings = bank_job.PLUGIN.resolve_settings({"runner_key": "k"})
     assert settings["runner_url"] == "https://imustai.tailc54221.ts.net:8765"
     assert not bank_job.PLUGIN.check_ready(settings)
+
+
+# ---- following a run live ----------------------------------------------------------------------
+
+def follow_run(monkeypatch, answers, records=(), cancel_after=None):
+    """Follow run 4 through ``answers`` (one per look; an exception is raised). Returns (task, what was shown, calls)."""
+    from taskdeck.core import TaskManager
+
+    shown, calls, answers = [], [], list(answers)
+    tasks = TaskManager(start_thread=lambda fn: fn())
+
+    def fake_request(method, url, json_body=None, headers=None, timeout=30):
+        path = url.removeprefix(SETTINGS["runner_url"])
+        calls.append((method, path))
+        if path == "/runs":
+            return {"id": 5, "status": "succeeded", "result": list(records)}
+        if path == "/runs/4/cancel":
+            return {"id": 4, "status": "running"}
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"id": 4, "started_at": datetime.now(timezone.utc).isoformat(), "log": [], **answer}
+
+    def listen(task):
+        shown.append((task.doing, task.fraction, task.note))
+        if cancel_after and task.doing.startswith(cancel_after) and not task.cancel_requested:
+            tasks.cancel(task)
+
+    monkeypatch.setattr(client, "request", fake_request)
+    monkeypatch.setattr("taskdeck.core.tasks.NOTIFY_EVERY", 0)
+    tasks.listeners.append(listen)
+    task = tasks.start("Bank run #4", "bank_to_budget",
+                       lambda t: follow.follow(t, SETTINGS, 4, bank_job.outcome, every=0.01))
+    return task, shown, calls
+
+
+SIGNING_IN = {"status": "running", "log": ["[1/6] Signing in to the bank"]}
+BILLS = {"status": "running", "log": ["[1/6] Signing in to the bank", "[2/6] Downloading bills (account 1 of 3): open Download"]}
+
+
+def test_following_a_run_shows_each_stage_and_how_it_went(monkeypatch):
+    done = {"status": "succeeded", "log": ["[6/6] Working out the budget sheet", f"Done in 200s. Record: {LAST_BANK_RUN['id']}"]}
+    offline = HttpError("Can't reach ws")
+    task, shown, _ = follow_run(monkeypatch, [{"status": "queued", "ahead": 1}, SIGNING_IN, offline, BILLS, done], [LAST_BANK_RUN])
+    assert task.status == "done", task.message
+    doing = [d for d, _, _ in shown]
+    assert "Waiting for another run to finish" in doing and "Signing in to the bank" in doing
+    assert ("Downloading bills (account 1 of 3): open Download", 1 / 6, "") in shown
+    assert any("still trying" in note for _, _, note in shown)  # a lost connection is said, and survived
+    assert task.message.startswith("Finished.\nChecking: upload #18: 68 rows, 26 new")
+    assert "Sheet: Budget updated through 12/16 (preview, not written)" in task.message
+
+
+def test_following_a_failed_run_says_where_and_why(monkeypatch):
+    record = {"id": "r-1", "status": "failed", "steps": [], "result": {},
+              "error": "flow bofa-transactions failed: Navigation timeout of 45000 ms exceeded. Screenshot: http://x/y"}
+    failed = {"status": "failed", "exit_code": 1, "log": [*SIGNING_IN["log"], "[2/6] Downloading account 1 of 3", "Record: r-1", "Stopped: x"]}
+    task, _, _ = follow_run(monkeypatch, [failed], [record])
+    assert task.status == "failed"
+    assert task.message == ("Stopped at “Downloading account 1 of 3”. Navigation timeout of 45000 ms exceeded.\n"
+                            "Nothing was stored.")
+
+
+def test_a_run_that_failed_after_storing_says_what_was_stored(monkeypatch):
+    record = {"id": "r-1", "status": "failed", "error": "the sheet step failed", "result": {"flow_run": "f"},
+              "steps": [{"step": "store a.csv", "ok": True, "detail": "bills: stored as #20"}]}
+    task, _, _ = follow_run(monkeypatch, [{"status": "failed", "log": ["Record: r-1"]}], [record])
+    assert "Stored bills: stored as #20" in task.message and "Nothing was stored" not in task.message
+
+
+def test_cancel_stops_the_run_itself(monkeypatch):
+    task, _, calls = follow_run(monkeypatch, [SIGNING_IN, SIGNING_IN, {"status": "cancelled", "log": []}], cancel_after="Signing")
+    assert calls.count(("POST", "/runs/4/cancel")) == 1
+    assert task.status == "cancelled" and task.message.startswith("Cancelled.")
+
+
+def test_following_gives_up_when_home_runner_stays_away_and_a_wrong_key_ends_it(monkeypatch):
+    monkeypatch.setattr(follow, "GIVE_UP", 0.05)
+    task, _, _ = follow_run(monkeypatch, [HttpError("Can't reach ws")] * 200)
+    assert task.status == "failed" and "may still be going" in task.message
+    task, _, calls = follow_run(monkeypatch, [HttpError("HTTP 401", 401)])
+    assert task.status == "failed" and "refused the runner key" in task.message and len(calls) == 1
+
+
+def test_opening_the_tile_during_a_run_follows_it(bank_runner):
+    assert bank_job.PLUGIN.resume(SETTINGS) is None
+    bank_runner["runs"] = [{"id": 8, "job": "bank-to-budget", "status": "running"}]
+    assert bank_job.PLUGIN.resume(SETTINGS).title == "Bank run #8"

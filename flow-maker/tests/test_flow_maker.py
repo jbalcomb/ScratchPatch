@@ -121,6 +121,24 @@ class FlowMakerTest(unittest.TestCase):
     def run_it(self, **kw):
         return pipelines.run_pipeline(self.cfg, "bofa-to-budget", echo=lambda *_: None, poll=0.01, **kw)
 
+    def test_says_which_stage_it_is_on(self):
+        said = []
+        pipelines.run_pipeline(self.cfg, "bofa-to-budget", echo=said.append, poll=0.01)
+        stages = [s for s in said if s.startswith("[")]
+        self.assertEqual(stages, ["[1/5] Signing in to the bank", "[5/5] Storing the new transactions"])
+
+    def test_browser_stage(self):
+        def at(*log):
+            return pipelines.browser_stage({"log": [{"step": s, "ok": True, "detail": d} for s, d in log]}, ACCOUNTS, 3)
+        out, signed_in = ("check signed in", "not signed in: running bofa-login"), ("check signed in", None)
+        self.assertEqual(at(), (1, "Signing in to the bank"))
+        self.assertEqual(at(out), (1, "Signing in to the bank"))
+        self.assertEqual(at(out, signed_in), (2, "Downloading account 1 of 3"))
+        bills = ("BofA CH Bills: step 2 open Download", None)
+        self.assertEqual(at(out, signed_in, bills), (2, "Downloading bills (account 1 of 3): open Download"))
+        self.assertEqual(at(signed_in, bills, ("BofA SV2: step 1 open the account", None)),
+                         (3, "Downloading savings (account 2 of 3): open the account"))
+
     def test_account_of(self):
         self.assertEqual(account_of("2026-12-17-BofA-CH-Daily-2.csv", ACCOUNTS), "checking")
         self.assertEqual(account_of("2026-12-17-BofA-SV2.csv", ACCOUNTS), "savings")

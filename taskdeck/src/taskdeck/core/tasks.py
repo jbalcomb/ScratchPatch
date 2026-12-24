@@ -109,6 +109,8 @@ class Task:
     # "account:google") means "connect that account again", and the screen offers a button for it.
     fix: str = ""
     note: str = ""  # a passing state while running, e.g. "Paused: no connection"
+    doing: str = ""  # what it is on now, in words, for work not counted in bytes or files (see say)
+    detail: str = ""  # a second line under it, e.g. how long it has been running
     phases: list[Phase] = field(default_factory=list)  # optional stages, each shown with its own bar
     result: Any = None  # anything the job wants to keep (e.g. the destination folder)
     inputs: dict = field(default_factory=dict)  # what it was started with, for History ("open with these inputs")
@@ -192,6 +194,17 @@ class Task:
             self.log("note", note=note)
             if self._manager:
                 self._manager._notify(self)
+
+    def say(self, doing: str, detail: str = "", done: int = 0, total: int = 0) -> None:
+        """Progress in words, e.g. "Downloading bills (account 1 of 3)", with ``done`` of ``total`` for the bar.
+        Saying anything counts as being alive: a long stage is not a stall."""
+        if doing != self.doing:
+            self.log("doing", doing=doing, done=done, total=total)
+        self.doing, self.detail = doing, detail
+        self._progress_at = time.time()
+        self._stalled = False
+        self.note = ""
+        self.report(done, total)
 
     def watch(self, now: float | None = None) -> None:
         """Called every heartbeat: says so when nothing has moved for a while (unless the task already

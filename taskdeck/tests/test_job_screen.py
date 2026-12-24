@@ -489,3 +489,42 @@ def test_grouped_fields_share_a_box_and_the_run_sorts_files_into_it(tmp_path):
     assert screen.fields["daily"].value == "C:/dl/stmt.csv" and not more.input.visible
     assert screen.app.drafts.get("budget_upload")["daily"] == "C:/dl/stmt.csv"
     assert screen.payload == {"files": []}  # sorting the files doesn't make the preview stale
+
+
+def test_a_job_that_started_something_elsewhere_shows_it_live(tmp_path):
+    """commit returns a Follow: the preview gives way to a card saying what the run is doing, then how it went.
+    resume does the same when the job opens, and never twice."""
+    import flet as ft
+
+    from taskdeck.core import CommitOutcome, Follow, TaskManager
+    from taskdeck.jobs.home_runner import bank_job
+    from taskdeck.ui.background import describe
+
+    app = fake_app(tmp_path)
+    app.tasks = TaskManager(start_thread=lambda fn: fn())
+    screen = JobScreen(app, bank_job.PLUGIN)
+    screen.output.controls = [ft.Text("the preview")]
+    seen = {}
+
+    def work(t):
+        t.say("Downloading bills (account 1 of 3)", "Running for 40 s", 1, 6)
+        screen._render_task()
+        seen["texts"] = [c.value for c in screen.task_box.controls if isinstance(c, ft.Text)]
+        seen["bar"] = next(c.value for c in screen.task_box.controls if isinstance(c, ft.ProgressBar))
+        seen["notification"] = describe(t)
+        seen["preview"], seen["blocked"] = list(screen.output.controls), screen.blocked
+        screen._follow(Follow("again", lambda t: "x"))  # the open-time check finding the same run
+        t._progress_at -= 3600
+        t.say("Downloading bills (account 1 of 3)", "Running for 50 s", 1, 6)
+        t.watch()
+        seen["note"] = t.note
+        return "Finished."
+
+    assert CommitOutcome(True, "x").follow is None
+    screen._follow(Follow("Bank run #4", work))
+    assert seen["texts"][:3] == ["Bank run #4", "Downloading bills (account 1 of 3)", "Running for 40 s"]
+    assert seen["bar"] == 1 / 6 and seen["notification"] == ("Bank run #4", "Downloading bills (account 1 of 3)", 16)
+    assert seen["preview"] == [] and seen["blocked"] and seen["note"] == ""
+    assert [t.title for t in app.tasks.tasks] == ["Bank run #4"]
+    assert screen.task_box.controls[0].content.controls[0].controls[1].value == "Finished."
+    assert not screen.blocked

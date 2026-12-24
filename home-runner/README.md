@@ -70,7 +70,9 @@ TaskDeck's **Bank → Budget** job (category Money; pin it from All jobs) first 
 `bank-to-budget-last` (Flow Maker's record of the last pipeline run, wherever it was started), and
 whether a bank run is already queued or running. **Start bank run** then queues `bank-to-budget` with
 `sheet` = `preview` (work out the sheet, write nothing) or `write`. It won't start a second bank run
-while one is going. Follow it, or cancel it, in Home Jobs: cancelling stops the browser's flow on the
+while one is going. The tile then follows the run live (what it is doing now, how it ended, Cancel), in a
+notification too, and picks it up again when reopened. A job gets this by printing lines like
+`[2/6] Downloading bills (account 1 of 3)`. Home Jobs has the log. Cancelling stops the browser's flow on the
 Chromers laptop as well. A run takes a few minutes and is stopped after 30.
 
 ## Adding a job

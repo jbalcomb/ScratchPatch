@@ -86,9 +86,9 @@ def main(argv: list[str] | None = None) -> int:
         if r["ok"]:
             print(f"Done in {r['seconds']}s. Record: {r['id']}")
         elif r["status"] == "needs-attention":
-            print(f"NEEDS ATTENTION: {r['error']}\nRecord: {r['id']}", file=sys.stderr)
+            print(f"Record: {r['id']}\nNEEDS ATTENTION: {r['error']}", file=sys.stderr)
         else:
-            print(f"Stopped: {r['error']}\nRecord: {r['id']}", file=sys.stderr)
+            print(f"Record: {r['id']}\nStopped: {r['error']}", file=sys.stderr)
         return 0 if r["ok"] else 1
     if a.cmd == "sheet":
         from . import sheet

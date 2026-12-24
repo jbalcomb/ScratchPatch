@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 import flet as ft
 
-from taskdeck.core import GOOGLE_ACCOUNT, Context, FieldKind, JobPlugin, Problem, RunReport, Stage, Task
+from taskdeck.core import GOOGLE_ACCOUNT, Context, FieldKind, Follow, JobPlugin, Problem, RunReport, Stage, Task
 from taskdeck.core.tasks import CANCELLED, FAILED
 from taskdeck.core.trace import run_trace
 from taskdeck.shared import http
@@ -184,6 +184,8 @@ class JobScreen:
                 self.checking = False
                 self._render_readiness()
                 self._update()
+                if not self.blocked:
+                    self._resume(settings)
 
             self.app.page.run_thread(work)
 
@@ -411,6 +413,25 @@ class JobScreen:
         self.task = task
         self._render_task()  # the task may have finished already (and _on_task ran before the retry was known)
         return task
+
+    def _resume(self, settings: dict[str, Any]) -> None:
+        """Show what the job started earlier and is still going (worker thread, when the job opens)."""
+        try:
+            follow = self.plugin.resume(settings)
+        except Exception:  # a courtesy: Check says what's wrong
+            return
+        if follow:
+            self._follow(follow)
+
+    def _follow(self, follow: Follow) -> None:
+        latest = self.app.tasks.latest(self.plugin.id)
+        if latest and latest.running:  # already being shown
+            return
+        self.output.controls = []  # the preview is used up; the live card takes its place
+        self.payload, self.has_output, self.status.value = None, False, ""
+        self._start_task(follow.title, follow.work)
+        self._render_readiness()
+        self._update()
 
     def _on_task(self, task: Task) -> None:
         if task.job_id != self.plugin.id or (self.task and task is not self.task and self.task.running):
@@ -651,6 +672,8 @@ class JobScreen:
             self.app.history.add(self.plugin.id, True, message, self.plugin.history_inputs(self.raw_inputs()))
             self.app.on_history_changed()
             self.app.toast(message)
+            if outcome.follow:
+                self._follow(outcome.follow)
             after = getattr(self.plugin, "after_commit_job", "")
             following = self.app.registry.get(after) if after else None
             if following:

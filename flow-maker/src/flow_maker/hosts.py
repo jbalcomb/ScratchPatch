@@ -89,13 +89,17 @@ class Chromers(Http):
     def run(self, run_id: str) -> dict:
         return self.call("run.get", id=run_id)
 
-    def wait(self, run_id: str, timeout: float = 25 * 60, every: float = 5, on_change=None) -> dict:
+    def wait(self, run_id: str, timeout: float = 25 * 60, every: float = 5, on_change=None,
+             on_poll=None) -> dict:
+        """Until the run ends. ``on_change`` hears of each new status, ``on_poll`` of every answer."""
         end, last = time.monotonic() + timeout, None
         while True:
             r = self.run(run_id)
             if on_change and r["status"] != last:
                 on_change(r)
             last = r["status"]
+            if on_poll:
+                on_poll(r)
             if r["status"] not in ("starting", "running"):
                 return r
             if time.monotonic() > end:
