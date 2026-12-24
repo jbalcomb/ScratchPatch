@@ -1,83 +1,151 @@
-"""Bank → Budget: start Flow Maker's bofa-to-budget pipeline through Home Runner.
+"""Bank → Budget: Flow Maker's bofa-to-budget pipeline, through Home Runner, in two buttons.
 
-The browser on the Chromers laptop signs in to the bank and downloads every account, the budget
-service stores the new transactions, and TaskDeck's Update budget works out the sheet (and writes it, if
-asked). The first button only looks: how the last run went, and whether one is already going. The second
-starts it, and the screen then follows it to the end. Opening the tile during a run follows it too.
+Get bank data: the browser on the Chromers laptop signs in to the bank and downloads every account, the budget
+service stores the new transactions, and TaskDeck's Update budget works out the sheet without writing it. The
+screen follows the run, then shows that budget. Write to sheet: writes it, without going back to the bank.
+Opening the tile shows a run that is going, or the last one, still ready to write if it hasn't been.
 """
 
 import re
 from functools import partial
 
-from taskdeck.core import Field, Follow, JobPlugin, Pipeline, Result, Stage, StepError, step
+from taskdeck.core import Follow, JobPlugin, Pipeline, Result, Stage, StepError, Task, step
 
 from . import client, follow
 from .config import SETTINGS, SETTINGS_ACTIONS, SETTINGS_JOB, url_problems
 from .status_job import online_problems, status_line
 
-JOB, LAST_JOB = "bank-to-budget", "bank-to-budget-last"
-PREVIEW, WRITE = "Preview only (write nothing)", "Write to sheet"
-SHEET_MODES = {PREVIEW: "preview", WRITE: "write"}
+BANK, LAST_BANK = "bank-to-budget", "bank-to-budget-last"
+WRITE, LAST_WRITE = "budget-sheet-write", "budget-sheet-last"
+TITLES = {BANK: "Bank run", WRITE: "Budget sheet"}
+FILE_NAME = re.compile(r"\S+\.csv: ")
 
 
-@step(Stage.EXECUTE, name="ask Home Runner")
-def fetch(ctx):
-    ctx["last"] = (client.run_quick(ctx.settings, LAST_JOB) or [None])[0]
-    ctx["active"] = active_run(ctx.settings)
+@step(Stage.EXECUTE, name="start the bank run")
+def get_bank_data(ctx):
+    # A run that is already going is followed instead: two taps must never mean two bank sign-ins.
+    ctx["run"] = active_run(ctx.settings) or client.start(ctx.settings, BANK, {"sheet": "preview"})
 
 
-@step(Stage.PRESENT)
-def preview(ctx):
-    last, active, mode = ctx["last"], ctx["active"], ctx["sheet"]
-    rows = last_run_rows(last) if last else [("Last run", "none yet")]
-    rows.append(("Will run", "Flow Maker has the Chromers browser sign in to the bank and download every account "
-                             "(about 4 min), the budget service stores what's new, then the sheet is "
-                             + ("written" if SHEET_MODES[mode] == "write" else "worked out but not written")))
-    warning = None
-    if active:
-        warning = f"A bank run is already {status_line(active)} (run #{active['id']}). Open this tile again to follow it."
-    elif last and last.get("status") == "needs-attention":
-        warning = "The last run needs attention: an account was refused. A new run that stores it clears that."
-    ctx.result = Result(title="Bank → Budget", rows=rows, warning=warning,
-                        payload=None if active else {"sheet": SHEET_MODES[mode]})
-
-
-def last_run_rows(last):
-    rows = [("Last run", f"{last.get('status')}, {(last.get('started') or '?')[:16].replace('T', ' ')}"
-                         f" ({last.get('seconds', 0)} s)")]
-    result = last.get("result") or {}
-    for account, x in (result.get("accounts") or {}).items():
-        rows.append((account.capitalize(), ("" if x.get("ok", x.get("status") in ("stored", "ok", "empty")) else "REFUSED: ")
-                     + (x.get("message") or x.get("status") or "")))
-    sheet = result.get("sheet") or {}
-    if sheet.get("title"):
-        rows.append(("Sheet", sheet["title"] + (" (written)" if sheet.get("written") else " (preview, not written)")))
-    if sheet.get("warning"):
-        rows.append(("Sheet warning", sheet["warning"]))
-    if last.get("error"):
-        rows.append(("Stopped", last["error"]))
-    return rows
+@step(Stage.PRESENT, name="show it live")
+def show_live(ctx):
+    going = followed(ctx["run"], ctx.settings)
+    start = ctx.services.get("start_task")
+    if start:  # in the app: a background task, live on this screen and in the notification
+        start(going.title, going.work)
+        return
+    task = Task(0, going.title, BankToBudget.id)  # no app (tests, scripts): wait for it here
+    message = going.work(task)
+    ctx.result = task.result or Result(text=message)
 
 
 def active_run(settings):
     runs = client.call(settings, "GET", "/runs?limit=20")
-    return next((r for r in runs if r.get("job") == JOB and r.get("status") in client.ACTIVE), None)
+    return next((r for r in runs if r.get("job") in TITLES and r.get("status") in client.ACTIVE), None)
+
+
+def followed(run, settings):
+    ending = bank_outcome if run["job"] == BANK else write_outcome
+    return Follow(f"{TITLES[run['job']]} #{run['id']}",
+                  partial(follow.follow, settings=settings, run_id=run["id"], outcome=ending),
+                  message=f"{TITLES[run['job']]} #{run['id']} started.")
+
+
+def last_bank_run(settings):
+    """Flow Maker's record of the latest bank run; dry runs, which store nothing, don't count."""
+    return next((r for r in client.run_quick(settings, LAST_BANK) or [] if not (r.get("result") or {}).get("dry_run")),
+                None)
+
+
+def written_since(settings, record):
+    """Whether the sheet has been written from this tile after that bank run."""
+    return any((r.get("result") or {}).get("written") and r["started"] >= record["started"]
+               for r in client.run_quick(settings, LAST_WRITE) or [])
+
+
+# ---- what a run's record says ------------------------------------------------------------------
+
+def account_line(x):
+    """One account's outcome in a few words."""
+    message = FILE_NAME.sub("", x.get("message") or x.get("status") or "")
+    if not x.get("ok", x.get("status") in ("stored", "ok", "empty")):
+        return "REFUSED: " + message
+    if x.get("status") == "empty" or x.get("new") == 0:
+        return "nothing new"
+    return f"{x['new']} new transaction{'s' * (x['new'] != 1)}" if x.get("new") else message
+
+
+def account_rows(record):
+    return [(account.capitalize(), account_line(x))
+            for account, x in ((record.get("result") or {}).get("accounts") or {}).items()]
+
+
+def as_result(record, written):
+    """How a bank run went, with the budget it worked out; ready to write unless that's done."""
+    sheet = (record.get("result") or {}).get("sheet") or {}
+    worked_out = record.get("status") == "done" and bool(sheet.get("title"))
+    rows = [("Bank run", f"{record.get('status')}, {(record.get('started') or '?')[:16].replace('T', ' ')}"),
+            *account_rows(record)]
+    if worked_out:
+        rows.append(("Sheet", "written" if written else "not written yet"))
+    warnings = [sheet.get("warning"), why(record)]
+    return Result(title=sheet.get("title") or "The last bank run", rows=rows, text=sheet.get("text"),
+                  warning="\n".join(filter(None, warnings)) or None,
+                  payload={"record": record["id"]} if worked_out and not written else None)
+
+
+def why(record):
+    """Why a run stopped, without the parts that mean nothing on the phone."""
+    text = (record.get("error") or "").split(" Screenshot: ")[0]
+    return re.sub(r"^flow \S+ failed: ", "", text)
+
+
+def find_record(settings, run, job):
+    return next((r for r in client.run_quick(settings, job) or [] if r.get("id") == follow.record_id(run)), None)
+
+
+def bank_outcome(settings, run, stopped_at):
+    """How a bank run ended: the budget to look over, or where and why it stopped and what was stored."""
+    record = find_record(settings, run, LAST_BANK)
+    if record is None:
+        return ""
+    if run["status"] == "succeeded":
+        return as_result(record, bool(((record.get("result") or {}).get("sheet") or {}).get("written")))
+    lines = [": ".join(row) for row in account_rows(record)]
+    if record.get("status") == "needs-attention":
+        return "\n".join(["Needs attention: " + FILE_NAME.sub("", why(record)), *lines])
+    if run["status"] == "failed":
+        lines.insert(0, (f"Stopped at “{stopped_at}”. " if stopped_at else "") + (why(record) or "no reason given"))
+    # What was stored comes from the steps, written as they happen: a run that stops later has no result.
+    stored = [s for s in record.get("steps") or [] if str(s.get("step", "")).startswith("store ")]
+    if stored and not (record.get("result") or {}).get("accounts"):
+        lines += [("Stored " if s.get("ok") else "Refused ") + (s.get("detail") or "") for s in stored]
+    elif not stored and not stopped_at.startswith("Storing"):  # mid-upload it can't be known
+        lines.append("Nothing was stored.")
+    return "\n".join(lines)
+
+
+def write_outcome(settings, run, stopped_at):
+    record = find_record(settings, run, LAST_WRITE) or {}
+    result = record.get("result") or {}
+    if run["status"] == "succeeded":
+        return "\n".join(filter(None, ["Written to the sheet. " + (result.get("title") or ""), result.get("warning")]))
+    return (record.get("error") or "The sheet wasn't written.") + "\nOpen this tile again to retry."
 
 
 class BankToBudget(JobPlugin):
     id = "bank_to_budget"
     title = "Bank → Budget"
-    description = ("Have Flow Maker download every bank account, store the new transactions in the budget "
-                   "service, and update the budget sheet.")
+    description = ("Get bank data: Flow Maker downloads every bank account (about 4 min), the budget service stores "
+                   "what's new, and you see the updated budget. Write to sheet puts it in the budget sheet.")
     category = "Money"
     icon = "ACCOUNT_BALANCE_OUTLINED"
     tags = ("bank", "budget", "transactions", "download", "sheet", "flow maker", "chromers", "home runner")
-    fields = (Field.choice("sheet", "Budget sheet", tuple(SHEET_MODES)),)
     settings = SETTINGS
     settings_from = SETTINGS_JOB
     settings_actions = SETTINGS_ACTIONS
-    run_label = "Check"
-    commit_label = "Start bank run"
+    run_label = "Get bank data"
+    commit_label = "Write to sheet"
     committed_label = "Started"
 
     def check_ready(self, settings):
@@ -87,48 +155,28 @@ class BankToBudget(JobPlugin):
         return online_problems(settings)
 
     def build_pipeline(self):
-        return Pipeline([fetch, preview])
+        return Pipeline([get_bank_data, show_live])
 
     def commit(self, payload, settings):
-        # Asked again, not taken from the preview: two taps must never mean two bank sign-ins.
+        # Asked again, not taken from the screen, which may have been open for days.
         active = active_run(settings)
         if active:
-            raise StepError(f"A bank run is already {status_line(active)} (run #{active['id']}).")
-        return followed(client.start(settings, JOB, {"sheet": payload["sheet"]}), settings)
+            raise StepError(f"{TITLES[active['job']]} #{active['id']} is {status_line(active)}. Nothing was written: "
+                            "try again when it's done.")
+        if (last_bank_run(settings) or {}).get("id") != payload["record"]:
+            raise StepError("There has been another bank run since this one. Nothing was written: open this tile "
+                            "again to see the latest budget.")
+        return followed(client.start(settings, WRITE, {}), settings)
 
     def resume(self, settings):
         active = active_run(settings)
-        return followed(active, settings) if active else None
-
-
-def followed(run, settings):
-    return Follow(f"Bank run #{run['id']}", partial(follow.follow, settings=settings, run_id=run["id"], outcome=outcome),
-                  message=f"Bank run #{run['id']} started.")
-
-
-def outcome(settings, run, stopped_at):
-    """How a finished run went, in a few lines, from Flow Maker's record of it."""
-    records = client.run_quick(settings, LAST_JOB) or []
-    record = next((r for r in records if r.get("id") == follow.record_id(run)), None)
-    if record is None:
-        return ""
-    result = record.get("result") or {}
-    # What was stored comes from the steps, written as they happen: a run that stops later has no result.
-    stored = [s for s in record.get("steps") or [] if str(s.get("step", "")).startswith("store ")]
-    lines = [": ".join(row) for row in last_run_rows({**record, "error": None})[1:]]
-    if run["status"] == "succeeded":
-        return "\n".join(lines)
-    if record.get("status") == "needs-attention":
-        return "\n".join(["Needs attention: " + (record.get("error") or ""), *lines])
-    if run["status"] == "failed":
-        why = (record.get("error") or "no reason given").split(" Screenshot: ")[0]
-        why = re.sub(r"^flow \S+ failed: ", "", why)  # which flow means nothing on the phone
-        lines.insert(0, (f"Stopped at “{stopped_at}”. " if stopped_at else "") + why)
-    if stored and not result.get("accounts"):
-        lines += [("Stored " if s.get("ok") else "Refused ") + (s.get("detail") or "") for s in stored]
-    elif not stored and not stopped_at.startswith("Storing"):  # mid-upload it can't be known
-        lines.append("Nothing was stored.")
-    return "\n".join(lines)
+        if active:
+            return followed(active, settings)
+        record = last_bank_run(settings)
+        if record is None:
+            return None
+        written = bool(((record.get("result") or {}).get("sheet") or {}).get("written")) or written_since(settings, record)
+        return as_result(record, written)
 
 
 PLUGIN = BankToBudget()

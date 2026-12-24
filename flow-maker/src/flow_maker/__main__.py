@@ -93,18 +93,23 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "sheet":
         from . import sheet
         run = runs.Run("budget-sheet")
+        run.stages = 1
+        run.stage(1, "Writing the budget sheet" if a.write else "Working out the budget sheet")
         try:
             out = sheet.update_budget(cfg, run, "write" if a.write else "preview")
         except sheet.SheetError as e:
             run.step("stopped", ok=False, detail=str(e))
             run.finish(False, str(e))
-            print(f"Stopped: {e}\nRecord: {run.id}", file=sys.stderr)
+            print(f"Record: {run.id}\nStopped: {e}", file=sys.stderr)  # the reason last: Home Jobs lists that line
             return 1
+        except BaseException as e:  # Ctrl+C or a bug: still leave a record
+            run.finish(False, f"{type(e).__name__}: {e}")
+            raise
         run.finish(True, **out)
         print(f"{out['title']}{' (written)' if out['written'] else ' (preview only, not written)'}")
         if out.get("warning"):
             print(out["warning"])
-        print(f"Preview: {run.dir / 'budget-preview.txt'}\nSheet: {out['sheet']}")
+        print(f"Preview: {run.dir / 'budget-preview.txt'}\nSheet: {out['sheet']}\nRecord: {run.id}")
         return 0
     if a.cmd == "runs":
         if a.json:

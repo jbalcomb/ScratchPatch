@@ -138,24 +138,31 @@ def test_settings_are_shared_and_required():
     assert any("phone itself" in p.message for p in problems)
 
 
-LAST_BANK_RUN = {"id": "bofa-to-budget-20261217-194715", "status": "done", "started": "2026-12-17T19:47:15",
-                 "seconds": 1, "error": None,
-                 "result": {"accounts": {"checking": {"status": "stored", "message": "upload #18: 68 rows, 26 new"},
-                                         "savings": {"status": "error", "ok": False, "message": "doesn't carry on"}},
-                            "sheet": {"title": "Budget updated through 12/16", "written": False,
-                                      "warning": "Goes negative: Daily on 12/17."}}}
+LAST_BANK_RUN = {"id": "bofa-to-budget-20261224-132628", "status": "done", "started": "2026-12-24T13:26:28",
+                 "seconds": 270, "error": None,
+                 "result": {"accounts": {
+                     "bills": {"status": "stored", "ok": True, "new": 7,
+                               "message": "2026-12-24-BofA-CH-Bills-statement.csv: upload #20: 27 rows, 7 new"},
+                     "savings": {"status": "stored", "ok": True, "new": 0, "message": "upload #22: 7 rows, 0 new"}},
+                     "sheet": {"title": "Budget updated from bank data through 12/23", "written": False,
+                               "text": "WEEK\nBALANCES", "warning": "Goes negative: Daily on 12/24."}}}
+DRY_RUN = {**LAST_BANK_RUN, "id": "bofa-to-budget-20261224-140000", "started": "2026-12-24T14:00:00",
+           "result": {"dry_run": True, "accounts": {}}}
+WRITTEN = {"id": "budget-sheet-20261224-150000", "status": "done", "started": "2026-12-24T15:00:00", "error": None,
+           "result": {"written": True, "title": "Budget updated from bank data through 12/23"}}
 
 
 @pytest.fixture
 def bank_runner(monkeypatch):
     """A fake Home Runner for Bank → Budget; ``state["runs"]`` is what GET /runs lists."""
-    state = {"calls": [], "runs": [], "last": [LAST_BANK_RUN]}
+    state = {"calls": [], "runs": [], "last": [DRY_RUN, LAST_BANK_RUN], "sheets": []}
 
     def fake_request(method, url, json_body=None, headers=None, timeout=30):
-        state["calls"].append((method, url.removeprefix(SETTINGS["runner_url"]), json_body))
         path = url.removeprefix(SETTINGS["runner_url"])
-        if path == "/runs" and method == "POST" and json_body["job"] == "bank-to-budget-last":
-            return {"id": 1, "status": "succeeded", "result": state["last"]}
+        state["calls"].append((method, path, json_body))
+        if path == "/runs" and method == "POST" and json_body["job"].endswith("-last"):
+            records = state["last"] if json_body["job"] == "bank-to-budget-last" else state["sheets"]
+            return {"id": 1, "status": "succeeded", "result": records}
         if path == "/runs" and method == "POST":
             return {"id": 9, "job": json_body["job"], "status": "queued", "ahead": 0}
         if path.startswith("/runs?"):
@@ -163,42 +170,77 @@ def bank_runner(monkeypatch):
         raise AssertionError(f"unexpected {method} {path}")
 
     monkeypatch.setattr(client, "request", fake_request)
+    state["started"] = lambda: [c[2] for c in state["calls"] if c[2] and not c[2]["job"].endswith("-last")]
     return state
 
 
-def test_bank_check_shows_the_last_run_then_starts(bank_runner):
-    job = bank_job.PLUGIN
-    report = job.run({"sheet": bank_job.WRITE}, settings=SETTINGS)
+def tap_get_bank_data():
+    """What the first button does in the app: (report, the background tasks it started)."""
+    from taskdeck.core import Context
+
+    started = []
+    ctx = Context({}, services={"start_task": lambda title, work, **kw: started.append(title)})
+    return bank_job.PLUGIN.run({}, ctx=ctx, settings=SETTINGS), started
+
+
+def test_get_bank_data_starts_a_run_that_does_not_write_the_sheet(bank_runner):
+    report, tasks = tap_get_bank_data()
     assert report.ok, report.error
-    rows = dict(report.result.rows)
-    assert rows["Last run"] == "done, 2026-12-17 19:47 (1 s)"
-    assert rows["Checking"] == "upload #18: 68 rows, 26 new" and rows["Savings"].startswith("REFUSED")
-    assert rows["Sheet warning"] == "Goes negative: Daily on 12/17."
-    assert "then the sheet is written" in rows["Will run"]
-    assert report.result.payload == {"sheet": "write"} and report.result.warning is None
-
-    ok, message = job.try_commit(report.result.payload, SETTINGS)
-    assert ok and message == "Bank run #9 started."
-    assert bank_runner["calls"][-1] == ("POST", "/runs", {"job": "bank-to-budget", "params": {"sheet": "write"}})
+    assert tasks == ["Bank run #9"] and report.result is None
+    assert bank_runner["started"]() == [{"job": "bank-to-budget", "params": {"sheet": "preview"}}]
 
 
-def test_bank_preview_is_the_default_and_a_first_run_is_fine(bank_runner):
-    bank_runner["last"] = []
-    report = bank_job.PLUGIN.run({}, settings=SETTINGS)
-    assert report.ok, report.error
-    assert dict(report.result.rows)["Last run"] == "none yet"
-    assert report.result.payload == {"sheet": "preview"}
+@pytest.mark.parametrize("job,title", [("bank-to-budget", "Bank run #8"), ("budget-sheet-write", "Budget sheet #8")])
+def test_a_run_already_going_is_followed_not_started_twice(bank_runner, job, title):
+    bank_runner["runs"] = [{"id": 8, "job": job, "status": "running"}]
+    report, tasks = tap_get_bank_data()
+    assert report.ok and tasks == [title]
+    assert bank_job.PLUGIN.resume(SETTINGS).title == title
+    ok, message = bank_job.PLUGIN.try_commit({"record": LAST_BANK_RUN["id"]}, SETTINGS)
+    assert not ok and title in message and "Nothing was written" in message
+    assert bank_runner["started"]() == []
 
 
-def test_bank_run_already_going_cannot_be_started_twice(bank_runner):
-    bank_runner["runs"] = [{"id": 8, "job": "bank-to-budget", "status": "running",
-                            "started_at": datetime.now(timezone.utc).isoformat()}]
-    report = bank_job.PLUGIN.run({"sheet": bank_job.PREVIEW}, settings=SETTINGS)
-    assert report.result.payload is None and "already running" in report.result.warning
-    # A stale preview's button still asks first.
-    ok, message = bank_job.PLUGIN.try_commit({"sheet": "preview"}, SETTINGS)
-    assert not ok and "already running" in message
-    assert not any(c[2] and c[2]["job"] == "bank-to-budget" for c in bank_runner["calls"])
+def test_opening_the_tile_shows_the_last_budget_ready_to_write(bank_runner):
+    """Dry runs don't count, the bank's file names stay out, and a budget already written isn't offered again."""
+    result = bank_job.PLUGIN.resume(SETTINGS)
+    rows = dict(result.rows)
+    assert rows == {"Bank run": "done, 2026-12-24 13:26", "Bills": "7 new transactions", "Savings": "nothing new",
+                    "Sheet": "not written yet"}
+    assert result.title == "Budget updated from bank data through 12/23" and result.text == "WEEK\nBALANCES"
+    assert result.warning == "Goes negative: Daily on 12/24."
+    assert result.payload == {"record": LAST_BANK_RUN["id"]}
+
+    bank_runner["sheets"] = [WRITTEN]
+    result = bank_job.PLUGIN.resume(SETTINGS)
+    assert result.payload is None and dict(result.rows)["Sheet"] == "written"
+    bank_runner["sheets"] = [{**WRITTEN, "started": "2026-12-23T10:00:00"}]  # before that bank run
+    assert bank_job.PLUGIN.resume(SETTINGS).payload
+
+    bank_runner["last"] = [DRY_RUN]
+    assert bank_job.PLUGIN.resume(SETTINGS) is None
+
+
+def test_a_last_run_that_stopped_or_was_refused_has_nothing_to_write(bank_runner):
+    bank_runner["last"] = [{"id": "r", "status": "failed", "started": "2026-12-24T12:31:52", "result": {},
+                            "error": "flow bofa-transactions failed: no download finished within 60s. Screenshot: http://x"}]
+    result = bank_job.PLUGIN.resume(SETTINGS)
+    assert result.payload is None and result.warning == "no download finished within 60s."
+    bank_runner["last"] = [{"id": "r", "status": "needs-attention", "started": "2026-12-24T12:31:52", "error": "x",
+                            "result": {"accounts": {"bills": {"ok": False, "status": "error",
+                                                              "message": "2026-BofA-CH-Bills.csv: days missing?"}}}}]
+    result = bank_job.PLUGIN.resume(SETTINGS)
+    assert result.payload is None and dict(result.rows)["Bills"] == "REFUSED: days missing?"
+
+
+def test_write_to_sheet_only_writes_and_only_the_budget_on_screen(bank_runner):
+    outcome = bank_job.PLUGIN.attempt_commit({"record": LAST_BANK_RUN["id"]}, SETTINGS)
+    assert outcome.ok, outcome.message
+    assert outcome.follow.title == "Budget sheet #9"
+    assert bank_runner["started"]() == [{"job": "budget-sheet-write", "params": {}}]
+    ok, message = bank_job.PLUGIN.try_commit({"record": "an-older-run"}, SETTINGS)
+    assert not ok and "another bank run" in message
+    assert len(bank_runner["started"]()) == 1
 
 
 def test_runner_url_defaults_to_home_runner_on_imustai():
@@ -209,7 +251,7 @@ def test_runner_url_defaults_to_home_runner_on_imustai():
 
 # ---- following a run live ----------------------------------------------------------------------
 
-def follow_run(monkeypatch, answers, records=(), cancel_after=None):
+def follow_run(monkeypatch, answers, records=(), cancel_after=None, outcome=bank_job.bank_outcome):
     """Follow run 4 through ``answers`` (one per look; an exception is raised). Returns (task, what was shown, calls)."""
     from taskdeck.core import TaskManager
 
@@ -237,7 +279,7 @@ def follow_run(monkeypatch, answers, records=(), cancel_after=None):
     monkeypatch.setattr("taskdeck.core.tasks.NOTIFY_EVERY", 0)
     tasks.listeners.append(listen)
     task = tasks.start("Bank run #4", "bank_to_budget",
-                       lambda t: follow.follow(t, SETTINGS, 4, bank_job.outcome, every=0.01))
+                       lambda t: follow.follow(t, SETTINGS, 4, outcome, every=0.01))
     return task, shown, calls
 
 
@@ -254,8 +296,19 @@ def test_following_a_run_shows_each_stage_and_how_it_went(monkeypatch):
     assert "Waiting for another run to finish" in doing and "Signing in to the bank" in doing
     assert ("Downloading bills (account 1 of 3): open Download", 1 / 6, "") in shown
     assert any("still trying" in note for _, _, note in shown)  # a lost connection is said, and survived
-    assert task.message.startswith("Finished.\nChecking: upload #18: 68 rows, 26 new")
-    assert "Sheet: Budget updated through 12/16 (preview, not written)" in task.message
+    assert task.message == "Finished.\nBudget updated from bank data through 12/23\nGoes negative: Daily on 12/24."
+    assert task.result.payload == {"record": LAST_BANK_RUN["id"]}  # the screen shows it, with Write to sheet
+
+
+def test_following_the_sheet_being_written(monkeypatch):
+    done = {"status": "succeeded", "log": ["[1/1] Writing the budget sheet", f"Record: {WRITTEN['id']}"]}
+    task, _, _ = follow_run(monkeypatch, [done], [WRITTEN], outcome=bank_job.write_outcome)
+    assert task.message == "Finished.\nWritten to the sheet. Budget updated from bank data through 12/23"
+    assert task.result is None
+    failed = {"status": "failed", "log": ["Record: s-1", "Stopped: x"]}
+    record = {"id": "s-1", "status": "failed", "error": "Write to sheet: TimeLine has changed", "result": {}}
+    task, _, _ = follow_run(monkeypatch, [failed], [record], outcome=bank_job.write_outcome)
+    assert task.status == "failed" and task.message.startswith("Write to sheet: TimeLine has changed")
 
 
 def test_following_a_failed_run_says_where_and_why(monkeypatch):
@@ -287,9 +340,3 @@ def test_following_gives_up_when_home_runner_stays_away_and_a_wrong_key_ends_it(
     assert task.status == "failed" and "may still be going" in task.message
     task, _, calls = follow_run(monkeypatch, [HttpError("HTTP 401", 401)])
     assert task.status == "failed" and "refused the runner key" in task.message and len(calls) == 1
-
-
-def test_opening_the_tile_during_a_run_follows_it(bank_runner):
-    assert bank_job.PLUGIN.resume(SETTINGS) is None
-    bank_runner["runs"] = [{"id": 8, "job": "bank-to-budget", "status": "running"}]
-    assert bank_job.PLUGIN.resume(SETTINGS).title == "Bank run #8"

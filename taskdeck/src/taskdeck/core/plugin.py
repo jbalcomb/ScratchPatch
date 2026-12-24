@@ -17,7 +17,7 @@ from enum import Enum
 from typing import Any, Callable, ClassVar, Iterable
 
 from .copying import JobNature
-from .pipeline import Context, Pipeline, ProgressFn, RunReport, StepError
+from .pipeline import Context, Pipeline, ProgressFn, Result, RunReport, StepError
 
 log = logging.getLogger(__name__)
 
@@ -196,7 +196,10 @@ class NeedsConfirmation(StepError):
 class Follow:
     """Work going on elsewhere that the job screen should show live: ``work(task)`` watches it as a background
     task (progress, notification, Cancel) until it ends. Returned by :meth:`JobPlugin.commit` for what it
-    just started, and by :meth:`JobPlugin.resume` for what was already going."""
+    just started, and by :meth:`JobPlugin.resume` for what was already going.
+
+    When ``work`` sets ``task.result`` to a :class:`Result`, the screen shows it like a run's own preview when
+    the task is done, with the commit button if it has a payload."""
 
     title: str
     work: Callable[[Any], str]
@@ -288,9 +291,10 @@ class JobPlugin:
         """
         raise NotImplementedError
 
-    def resume(self, settings: dict[str, Any]) -> Follow | None:
-        """Something this job started earlier that is still going (e.g. the app was closed meanwhile), to show
-        live again. Asked in the background when the job opens; may use the network."""
+    def resume(self, settings: dict[str, Any]) -> "Follow | Result | None":
+        """What this job started earlier (e.g. the app was closed meanwhile): a :class:`Follow` to show it live
+        again while it is still going, or a :class:`Result` for how it went, with its payload if there is still
+        something to commit. Asked in the background when the job opens; may use the network."""
         return None
 
     def field_notes(self, raw: dict[str, Any], settings: dict[str, Any]) -> dict[str, str]:

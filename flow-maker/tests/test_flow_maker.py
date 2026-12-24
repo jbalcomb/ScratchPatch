@@ -415,6 +415,22 @@ class FlowMakerTest(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertIn("SIGTERM", r["error"])
 
+    def test_sheet_command_says_its_stage_and_record(self):
+        """Home Runner's budget-sheet-write job; TaskDeck finds how it went by the "Record:" line."""
+        made = {"title": "Budget through 12/23", "warning": None, "written": True, "sheet": "http://sheet"}
+        for problem in (None, pipelines.sheet.SheetError("TimeLine has changed")):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(cli, "load_config", lambda p: self.cfg), \
+                    mock.patch.object(pipelines.sheet, "update_budget", side_effect=problem, return_value=made) as job, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = cli.main(["sheet", "--write"])
+            self.assertEqual(job.call_args.args[2], "write")
+            record = runs.history("budget-sheet")[0]
+            self.assertIn("[1/1] Writing the budget sheet", out.getvalue())
+            self.assertIn(f"Record: {record['id']}", out.getvalue() + err.getvalue())
+            self.assertEqual((code, record["ok"]), (1, False) if problem else (0, True))
+        self.assertTrue(err.getvalue().rstrip().endswith("Stopped: TimeLine has changed"))
+
     def test_runs_json(self):
         self.run_it()
         self.run_it(dry_run=True)

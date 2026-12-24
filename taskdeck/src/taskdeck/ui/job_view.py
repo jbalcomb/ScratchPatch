@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 
 import flet as ft
 
-from taskdeck.core import GOOGLE_ACCOUNT, Context, FieldKind, Follow, JobPlugin, Problem, RunReport, Stage, Task
-from taskdeck.core.tasks import CANCELLED, FAILED
+from taskdeck.core import GOOGLE_ACCOUNT, Context, FieldKind, Follow, JobPlugin, Problem, Result, RunReport, Stage, Task
+from taskdeck.core.tasks import CANCELLED, DONE, FAILED
 from taskdeck.core.trace import run_trace
 from taskdeck.shared import http
 from taskdeck.shared import photos
@@ -78,6 +78,7 @@ class JobScreen:
         tasks = getattr(app, "tasks", None)
         latest = tasks.latest(plugin.id) if tasks else None
         self.task: Task | None = latest if latest and latest.running else None
+        self._shown_result: Task | None = None  # the finished task whose Result is on screen (see _on_task)
         self._retries: dict[int, tuple] = {}  # task id -> (title, work, button label), see _start_task
         if tasks:
             tasks.listeners.append(self._on_task)
@@ -350,7 +351,7 @@ class JobScreen:
         self.app.drafts.save(self.plugin.id, raw)
         if not await self._unlock_accounts(raw):
             return
-        generation = self.generation
+        generation, task_before = self.generation, self.task
         self.ctx = Context({}, services={**self.app.services(), "start_task": self._start_task})
         self._set_running(True)
         steps = list(self.pipeline)
@@ -383,13 +384,19 @@ class JobScreen:
             self.status.value = "Input changed while running; run again."
             self.view.update()
             return
-        self._show_report(report)
+        # The run only started a background task: that has the screen from here, and goes into History itself.
+        handed_over = report.ok and report.result is None and self.task is not None and self.task is not task_before
+        if handed_over:
+            self.status.value = ""
+        else:
+            self._show_report(report)
         self._set_running(False)
         if report.ok and not self.plugin.has_commit:
             # The draft is kept until the job is done (for jobs with a save step: until it saves).
             self.app.drafts.clear(self.plugin.id)
-        self.app.history.add(self.plugin.id, report.ok, _summary(report), self.plugin.history_inputs(raw))
-        self.app.on_history_changed()
+        if not handed_over:
+            self.app.history.add(self.plugin.id, report.ok, _summary(report), self.plugin.history_inputs(raw))
+            self.app.on_history_changed()
         self.view.update()
 
     # ---- background tasks ------------------------------------------------------------
@@ -415,13 +422,17 @@ class JobScreen:
         return task
 
     def _resume(self, settings: dict[str, Any]) -> None:
-        """Show what the job started earlier and is still going (worker thread, when the job opens)."""
+        """Show what the job started earlier: live while it is still going, else how it went (worker thread, when
+        the job opens)."""
         try:
-            follow = self.plugin.resume(settings)
-        except Exception:  # a courtesy: Check says what's wrong
+            found = self.plugin.resume(settings)
+        except Exception:  # a courtesy: running the job says what's wrong
             return
-        if follow:
-            self._follow(follow)
+        if isinstance(found, Follow):
+            self._follow(found)
+        elif found and not (self.has_output or self.task or self.progress.visible):  # nothing newer on screen
+            self._show_result(found)
+            self._update()
 
     def _follow(self, follow: Follow) -> None:
         latest = self.app.tasks.latest(self.plugin.id)
@@ -437,13 +448,16 @@ class JobScreen:
         if task.job_id != self.plugin.id or (self.task and task is not self.task and self.task.running):
             return
         self.task = task
+        if task.status == DONE and isinstance(task.result, Result) and self._shown_result is not task:
+            self._shown_result = task
+            self._show_result(task.result)
         self._render_task()
         self._render_readiness()
         self._update()
 
     def _render_task(self) -> None:
         t = self.task
-        if not t:
+        if not t or self._shown_result is t:  # its result is shown instead
             self.task_box.controls = []
         elif t.running:
             self.task_box.controls = task_view.running_rows(t, self.cancel_task)
@@ -591,6 +605,11 @@ class JobScreen:
         if result is None:
             self.output.controls = [ft.Text("Done (no output).")]
             return
+        self._show_result(result)
+
+    def _show_result(self, result: Result) -> None:
+        """A run's result: its text, and the commit button when there is something to save."""
+        self.has_output = True
         # Inputs the run worked out (each bank export in its account's row): into the form and the draft. Set
         # directly, not as an edit, so the preview stays good to save.
         worked_out = {k: v for k, v in (getattr(result, "inputs", None) or {}).items() if k in self.fields}

@@ -6,6 +6,21 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## A long run ends in a preview, and the save is its own button
+*2026-12-24*
+
+**Decision:** Bank → Budget has the same two buttons as Update budget: Get bank data, then Write to sheet. The
+first starts a background run from the pipeline; when the task ends it leaves a `Result` (`task.result`), which the
+job screen shows like any preview, with the commit button. `resume` may return a `Result` too, so a preview made
+earlier is still there, ready to save, when the job opens again.
+
+**Why:** choosing preview or write from a list came before seeing the numbers, and writing after a preview meant
+another sign-in and download. The first button does store transactions, unlike other previews: storing is
+repeatable and only adds what's new. What needs the user's OK is the sheet.
+
+**Turned down:** a confirmation before the bank sign-in. The button says what it does, and a second tap follows the
+run that is going.
+
 ## A job shows what it started elsewhere, live
 *2026-12-24*
 

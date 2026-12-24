@@ -8,7 +8,7 @@ following it only stops after GIVE_UP seconds without an answer.
 import re
 import time
 
-from taskdeck.core import Cancelled, StepError
+from taskdeck.core import Cancelled, Result, StepError
 
 from . import client
 from .status_job import status_line
@@ -30,7 +30,8 @@ def record_id(run):
 
 
 def follow(task, settings, run_id, outcome=None, every=None):
-    """``outcome(settings, run, stopped_at)`` words the ending; without it, the run's last line does."""
+    """``outcome(settings, run, stopped_at)`` words the ending; without it, the run's last line does. It may
+    return a Result for a run that succeeded: the job screen shows that, with its commit button."""
     every = EVERY if every is None else every
     lost, asked_to_stop = None, False
     while True:
@@ -50,7 +51,7 @@ def follow(task, settings, run_id, outcome=None, every=None):
         lost = None
         at = stage(run)
         if run["status"] not in client.ACTIVE:
-            return _finish(settings, run, at[2] if at else "", outcome)
+            return _finish(task, settings, run, at[2] if at else "", outcome)
         if run["status"] == "queued":
             task.say("Waiting for another run to finish", status_line(run))
         else:
@@ -59,7 +60,7 @@ def follow(task, settings, run_id, outcome=None, every=None):
         _pause(task, every, asked_to_stop)
 
 
-def _finish(settings, run, stopped_at, outcome):
+def _finish(task, settings, run, stopped_at, outcome):
     text = ""
     if outcome:
         try:
@@ -67,6 +68,9 @@ def _finish(settings, run, stopped_at, outcome):
         except StepError:  # the ending is known even if its details can't be fetched
             pass
     status = run["status"]
+    if isinstance(text, Result):
+        task.result = text
+        text = "\n".join(filter(None, (text.title, text.warning)))  # for the notification and History
     if status == "succeeded":
         return "Finished.\n" + text if text else "Finished."
     if status == "cancelled":

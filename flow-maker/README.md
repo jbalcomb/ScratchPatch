@@ -44,7 +44,7 @@ Each run is recorded in `~/flow-maker/runs/<pipeline>-<YYYYMMDD-HHMMSS>/` (`FLOW
 handled. Bank exports: the folder is private to you.
 
 It stops, saying why, when: the flow fails (with the address of its failure screenshot), a file's name
-matches none of the accounts in `flow-maker.toml`, or two files are for one account.
+matches none of the accounts in `flow-maker.toml`.
 
 **A refused account** (the budget service's balance check: usually days missing between two downloads)
 doesn't hold back the others: they're stored. But the run ends **needs attention**, the sheet step is

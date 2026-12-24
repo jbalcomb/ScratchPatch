@@ -134,8 +134,13 @@ class ShippedJobsTests(unittest.TestCase):
                 job.argv(bad)
 
     def test_flow_maker_jobs_point_at_its_code(self):
-        for name in ("bank-to-budget", "bank-to-budget-last"):
+        for name in ("bank-to-budget", "bank-to-budget-last", "budget-sheet-write", "budget-sheet-last"):
             self.assertTrue((self.jobs[name].cwd / "flow_maker" / "__main__.py").is_file(), name)
+
+    def test_writing_the_sheet_never_runs_the_bank_pipeline(self):
+        job = self.jobs["budget-sheet-write"]
+        self.assertFalse(job.quick)
+        self.assertEqual(job.argv({})[1:], ["-m", "flow_maker", "sheet", "--write"])
 
 
 if __name__ == "__main__":

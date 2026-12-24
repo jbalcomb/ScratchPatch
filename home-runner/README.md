@@ -66,14 +66,23 @@ run's output is in `data/runs/<id>.log`.
 
 ## Bank → Budget
 
-TaskDeck's **Bank → Budget** job (category Money; pin it from All jobs) first asks for
-`bank-to-budget-last` (Flow Maker's record of the last pipeline run, wherever it was started), and
-whether a bank run is already queued or running. **Start bank run** then queues `bank-to-budget` with
-`sheet` = `preview` (work out the sheet, write nothing) or `write`. It won't start a second bank run
-while one is going. The tile then follows the run live (what it is doing now, how it ended, Cancel), in a
-notification too, and picks it up again when reopened. A job gets this by printing lines like
-`[2/6] Downloading bills (account 1 of 3)`. Home Jobs has the log. Cancelling stops the browser's flow on the
-Chromers laptop as well. A run takes a few minutes and is stopped after 30.
+TaskDeck's **Bank → Budget** job (category Money; pin it from All jobs) has two buttons:
+
+1. **Get bank data** queues `bank-to-budget` with `sheet` = `preview`: Flow Maker downloads every account, stores
+   what's new and works out the budget sheet without writing it. The tile follows the run live (what it is doing
+   now, how it ended, Cancel), in a notification too, then shows that budget. If a run is already going, it
+   follows that one instead of starting a second.
+2. **Write to sheet** queues `budget-sheet-write`: the sheet is worked out again from the stored transactions and
+   written. It never contacts the bank. It refuses while another run is going, or when a newer bank run has
+   finished since the budget on screen.
+
+Opening the tile picks up a run that is going, or shows the last one (`bank-to-budget-last`, without dry runs),
+ready to write unless `budget-sheet-last` says it has been. Writing with the Update budget job on the phone
+isn't recorded there, so the tile may still offer it; writing twice does no harm.
+
+The live view works for any job that prints lines like `[2/6] Downloading bills (account 1 of 3)`. Home Jobs has
+the log. Cancelling a bank run stops the browser's flow on the Chromers laptop as well. A bank run takes a few
+minutes and is stopped after 30.
 
 ## Adding a job
 

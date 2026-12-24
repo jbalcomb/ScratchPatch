@@ -48,7 +48,21 @@ params = { sheet = 'preview|write' }
 timeout = 1800
 
 [jobs.bank-to-budget-last]
-title = "Bank → Budget: the last run"
+title = "Bank → Budget: the last runs"
 cwd = "../flow-maker/src"
-command = ["{python}", "-m", "flow_maker", "runs", "bofa-to-budget", "--json", "--limit", "1"]
+command = ["{python}", "-m", "flow_maker", "runs", "bofa-to-budget", "--json", "--limit", "5"]
+quick = true
+
+# Only the last step, for after a preview: TaskDeck's Update budget worked out again from what is stored, and
+# written to the sheet. Never contacts the bank.
+[jobs.budget-sheet-write]
+title = "Budget sheet: write it from the stored transactions"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "sheet", "--write"]
+timeout = 300
+
+[jobs.budget-sheet-last]
+title = "Budget sheet: the last times it was worked out or written on its own"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "runs", "budget-sheet", "--json", "--limit", "5"]
 quick = true

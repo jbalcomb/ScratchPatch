@@ -65,7 +65,8 @@ def update_budget(cfg: dict, run, mode: str) -> dict:
     res = report.result
     run.keep("budget-preview.txt", "\n\n".join(x for x in (res.title, res.warning, res.text) if x).encode())
     run.step("update budget", detail=(res.title or "") + (f". {res.warning}" if res.warning else ""))
-    out = {"mode": mode, "title": res.title, "warning": res.warning, "written": False, "sheet": sheet_url(cfg)}
+    out = {"mode": mode, "title": res.title, "warning": res.warning, "text": res.text, "written": False,
+           "sheet": sheet_url(cfg)}
     if mode == "write":
         outcome = job.attempt_commit(res.payload, s)
         if not outcome.ok:
