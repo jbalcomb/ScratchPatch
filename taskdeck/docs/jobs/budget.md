@@ -59,6 +59,10 @@ SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Accoun
 weekly transfer from Daily to Bills) and any other weekly transfer, such as **Savings** (`Daily → Save`, `Weekly`,
 `Fri`, amount in the Weekly column). A top row is a transfer when its Account cell names two accounts with an arrow
 (`→` or `->`); its Day of Period is the weekday (Wednesday when blank). The totals rows are ignored.
+A transfer row can have a condition in a cell after its amount (Savings has it in Status):
+**`When Instacart ≥ $700`**. The transfer is then projected only in a week whose Instacart reaches that: the
+deposit once it's in (from the bank, or typed on TimeLine as pending), else the baseline. At the $600 baseline the
+weeks ahead have none; ThisWeek says why for each week left out. The Savings tab's goal still counts every week.
 
 SnapShot: an **Income** section, then an **Expense** section, each starting with a header row whose first cell is
 "Income" or "Expense". Columns used, found by their header: **Status**, **Account**, **Periodicity**,
@@ -133,7 +137,7 @@ the bank posts it. Rows older than the window drop off.
 * income lines on their weekday at the baseline;
 * **Bills funding**, **Savings** and any other transfer line on its weekday: a row out of one account and a row
   into the other (a week's only when no transfer between those accounts is in that week yet, from the bank or typed
-  as pending);
+  as pending), and for a line with a condition (`When Instacart ≥ $700`) only in a week that meets it;
 * spending: each week's target on its Wednesday, and for the current week only what's left of it;
 * rent: its money is kept in Bills, so it's moved from Bills to Daily, withdrawn at the ATM (Daily's card) into
   Cash, then paid from Cash (unless an ATM withdrawal for it already happened that week);

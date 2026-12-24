@@ -245,6 +245,37 @@ def test_a_savings_line_moves_money_to_save_every_week():
     assert [r.date for r in tl.rows if r.description == "Savings (to Save)"] == [date(2026, 10, 17), date(2026, 10, 30)]
 
 
+def test_a_savings_line_can_wait_for_a_good_instacart_week():
+    rows = [["Savings", "Daily → Save", "Weekly", "Wed", "$400.00", "$100.00", "", "", "When Instacart ≥ $700"],
+            ["Income", *H], ["Instacart", "Daily", "Weekly", "Wed", "$2,400.00", "$600.00"],
+            ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]]
+    items = snapshot.parse(rows)
+    assert next(i for i in items if i.name == "Savings").when == ("Instacart", 70000)
+
+    def moves(f, **kw):
+        tl = timeline.build(items, f, end=date(2026, 10, 31), **kw)
+        return [r.date for r in tl.rows if r.description == "Savings (to Save)"], tl
+
+    def week(amount):  # bank data through Friday 10/16, this week's Instacart in on Wednesday 10/14
+        return feed(txn("2026-10-14", "checking", "STRIPE DES:Instacart", amount, 80000, "Instacart"),
+                    txn("2026-10-16", "checking", "GIANT EAGLE", -1000, 79000, "Groceries"))
+
+    # A good week: this week's is expected; the weeks after, at the $600 baseline, have none.
+    days, tl = moves(week(75000))
+    assert days == [date(2026, 10, 17)]
+    assert tl.held == ["Savings: not projected from the week of 10/21 on: it's made only in a week with Instacart "
+                       "of $700.00 or more, and the baseline is $600.00."]
+    # A short week: none this week either, and the tab says why.
+    days, tl = moves(week(65000))
+    assert days == [] and tl.held[0] == "Savings: Instacart $650.00 the week of 10/14, under $700.00, so no transfer that week."
+    tw = thisweek.build(items, week(65000), date(2026, 10, 16))
+    assert [tl.held[0]] in thisweek.as_rows(tw) and tl.held[0] in thisweek.as_text(tw)
+    # A good deposit typed on TimeLine while it's pending counts for its week.
+    pending = [typed("2026-10-21", "checking", "STRIPE DES:Instacart", 80000, "Instacart")]
+    days, _ = moves(data.with_cash(week(65000), pending))
+    assert days == [date(2026, 10, 21)]
+
+
 def test_a_top_row_without_an_account_move_is_not_a_transfer():
     items = snapshot.parse([["Expense totals", "", "", "", "$1,156.97", "$289.24"],
                             ["Bills total", "Bills", "", "", "$674.03", "$168.51"],

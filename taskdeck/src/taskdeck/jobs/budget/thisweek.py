@@ -69,6 +69,7 @@ def as_text(tw: ThisWeek) -> str:
     if tw.rows:
         end = tw.rows[-1].balances
         out.append("Balances: " + _balances(end))
+    out += [f"• {n}" for n in tw.timeline.held]
     out.append("")
     out.append(f"NEXT {WEEKS_AFTER} WEEKS")
     for w in tw.weeks:
@@ -79,7 +80,7 @@ def as_text(tw: ThisWeek) -> str:
 
 def as_rows(tw: ThisWeek) -> list[list]:
     labels = ["Cash on hand" if a == CASH else ACCOUNT_LABELS[a] for a in timeline.ACCOUNTS]
-    out = [[title(tw)]] + timeline.as_rows(tw.timeline, tw.rows)
+    out = [[title(tw)]] + timeline.as_rows(tw.timeline, tw.rows) + [[n] for n in tw.timeline.held]
     out += [[], [f"Next {WEEKS_AFTER} weeks"], ["Week of", "Income", "Expenses", *labels, "Total"]]
     for w in tw.weeks:
         out.append([f"{mdy(w.start)}", w.income / 100, w.expenses / 100,
