@@ -11,6 +11,7 @@ from .data import (
     ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months, cash_payments, cash_side,
     cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
 )
+from .reconcile import yearly_payment
 from .snapshot import Item
 
 ACCOUNTS = tuple(ACCOUNT_LABELS)  # column order: checking (Daily), bills, savings (Save), cash
@@ -234,7 +235,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
             if item.day:
                 for year in range(start.year, end.year + 1):
                     due = due_date(year, *item.day)
-                    if through < due <= end and not _paid_in(feed.txns, item, due.replace(day=1), month_end(due)):
+                    if through < due <= end and not yearly_payment(item, feed.txns, due):
                         add(due, item, sign * item.amount)
         else:  # monthly, on its day
             for m in _months(start, end):

@@ -96,6 +96,10 @@ Each month in the window, newest first; the Month column (`2026-11`) is for a fi
   *cancelled* or *cancelled, but still charged*, or *paid in cash* for a Cash line. When a category has two charges
   (Claude's $106.75 and $21.35), the one closest to the budget amount is the bill and the other is listed below as
   an extra charge.
+  A **yearly** bill's payment counts for its due date from a month before to a month after it (*paid, late* when
+  more than 3 days after). In the other months it shows as *paid 11/10/2026; next due 11/10/2027* until it's due
+  again (*paid 3/20/2027 for 4/15/2027* when paid early), or, when its last due date is before the bank data
+  starts, *next due 4/15/2027 (the 4/15/2026 payment is from before the bank data starts)*.
 * **Spending**: each weekly line week by week; the month's target is Weekly × the Wednesdays in the month.
 * **Not on SnapShot**: every other expense, grouped by category (or by merchant when no rule matches). *Repeats*
   means it was also charged in 2 of the 3 months before. Transfers, ATM moves to Cash, income and Exceptions are
@@ -132,7 +136,8 @@ the bank posts it. Rows older than the window drop off.
 
 **Projected**: the same history, then the expected rows through the end of next month (newest first), with an
 **Actual / Expected** column:
-* bills on their day, unless already paid (or disputed) that month; yearly lines on their date; a cash bill due
+* bills on their day, unless already paid (or disputed) that month; yearly lines on their date, unless paid in the
+  month either side of it; a cash bill due
   and not paid isn't projected (it's a debt);
 * income lines on their weekday at the baseline;
 * **Bills funding**, **Savings** and any other transfer line on its weekday: a row out of one account and a row
@@ -172,6 +177,10 @@ dropped right on a row is that account's.
 Run the job after the Wednesday-morning update (exports uploaded with **Upload bank exports**). This budget week, Wednesday to Tuesday: each income,
 expense and transfer with every account's balance (actual where the bank has it, expected otherwise), then the
 three weeks after: income, expenses and the balances at the end of each week. It is a slice of the same projection as Projected.
+
+**Coming up**, between the two: each yearly bill due in the next 8 weeks and not paid yet, with its amount, due
+date, how long until then, and whether its account is projected to have it that day ("Bills will be $48.38 short:
+move it in before 4/15"). A shortfall is also a warning on the preview.
 
 ## Savings
 

@@ -119,7 +119,8 @@ def test_reconcile_month(items):
     assert bills["Claude AI Subscription"].amount == -10675
     assert bills["Car Payment"].status == "disputed $338.58, temporary credit received 9/19"
     assert bills["LinkedIn"].status == "cancelled, but still charged"
-    assert bills["Amazon Prime"].status == "yearly, due 4/15"
+    assert bills["Amazon Prime"].status == ("next due 4/15/2027 (the 4/15/2026 payment is from before the bank "
+                                            "data starts, 7/12/2026)")
 
     # Weekly lines week by week: September has five Wednesdays.
     groceries = [l for l in report.section(reconcile.SPENDING) if l.name == "Groceries" or l.detail]
@@ -344,6 +345,48 @@ def test_cash_tab_feeds_the_reconcile_and_timeline(items):
 def test_cash_starts_at_zero_without_cash_tab_entries(items):
     tl = timeline.build([i for i in items if i.section != "transfer"], OCT)
     assert [r.balances["cash"] for r in tl.rows if r.account == "cash"][0] == 10000  # just the ATM withdrawal
+
+
+def test_a_yearly_bill_paid_this_year_shows_paid_until_it_is_due_again(items):
+    def prime(f, month):
+        return next(l for l in reconcile.reconcile(items, f, month).section(reconcile.BILLS) if l.name == "Amazon Prime")
+
+    phone = txn("2027-01-02", "bills", "VERIZON", -7115, 2885, "Phone Payment")
+    paid = feed(txn("2026-04-15", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"), phone)
+    assert prime(paid, date(2026, 4, 1)).status == "paid"  # its own month
+    line = prime(paid, date(2026, 12, 1))
+    assert line.status == "paid 4/15/2026; next due 4/15/2027" and line.amount == -14838
+    # Paid 10 days after its due date, in the next month (the PO Box): that year's, late, in both months.
+    late = feed(txn("2026-04-25", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"), phone)
+    assert prime(late, date(2026, 4, 1)).status == "paid, late"
+    assert prime(late, date(2026, 12, 1)).status == "paid 4/25/2026, late; next due 4/15/2027"
+    # Paid early, the month before: shown as paid for its due date, not as last year's.
+    early = feed(txn("2026-03-20", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"), phone)
+    assert prime(early, date(2026, 3, 1)).status == "paid 3/20/2026 for 4/15/2026"
+    assert prime(early, date(2026, 4, 1)).status == "paid"
+    # Not paid for last year's due date, with the bank data going back past it.
+    unpaid = feed(txn("2026-01-05", "bills", "VERIZON", -7115, 10000, "Phone Payment"), phone)
+    assert prime(unpaid, date(2026, 12, 1)).status == "not paid 4/15/2026; next due 4/15/2027"
+    # An early payment isn't projected again on its due date.
+    tl = timeline.build(items, feed(txn("2026-03-20", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime")),
+                        end=date(2026, 4, 30))
+    assert not any(r.category == "Amazon Prime" for r in tl.rows if r.projected)
+
+
+def test_thisweek_lists_yearly_bills_8_weeks_ahead(items):
+    f = feed(txn("2026-02-25", "bills", "VERIZON", -7115, 10000, "Phone Payment"))
+    tw = thisweek.build(items, f, date(2026, 2, 25))  # Amazon Prime $148.38 on 4/15: 7 weeks away
+    assert [(u.item.name, u.due) for u in tw.upcoming] == [("Amazon Prime", date(2026, 4, 15))]
+    text = thisweek.upcoming_text(tw.upcoming[0], tw.today)
+    assert text == "Amazon Prime $148.38, due 4/15 (in 7 weeks): Daily will have it ($771.62 left after)"
+    short = thisweek.Upcoming(tw.upcoming[0].item, date(2026, 4, 15), "bills", -4838)
+    assert thisweek.upcoming_text(short, date(2026, 4, 10)).endswith(
+        "(in 5 days): Bills will be $48.38 short: move it in before 4/15")
+    assert [text] in thisweek.as_rows(tw) and "COMING UP" in thisweek.as_text(tw)
+    # Beyond 8 weeks: not yet. Paid: not listed.
+    assert thisweek.build(items, f, date(2026, 2, 11)).upcoming == []
+    paid = feed(txn("2026-03-20", "checking", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"))
+    assert thisweek.build(items, paid, date(2026, 3, 20)).upcoming == []
 
 
 def test_timeline_includes_yearly_lines_on_their_day(items):
