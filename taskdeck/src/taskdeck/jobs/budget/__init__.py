@@ -67,6 +67,10 @@ def show(ctx):
     warnings = []
     if latest.missing:
         warnings.append(f"Missing in {latest.month:%B}: {', '.join(l.name for l in latest.missing)}.")
+    for u in tw.upcoming:
+        if u.after < 0:
+            warnings.append(f"{u.item.name} ({data.money(u.item.amount)}) due {data.md(u.due)}: "
+                            f"{data.ACCOUNT_LABELS[u.account]} will be {data.money(-u.after)} short.")
     if soon:
         warnings.append("Goes negative: " + ", ".join(f"{data.ACCOUNT_LABELS[a]} on {data.md(r.date)}"
                                                       for a, r in soon.items()) + ".")
