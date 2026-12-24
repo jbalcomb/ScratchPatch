@@ -32,6 +32,8 @@ SPOTIFY = Spotify
 [bills] Monthly Maintenance Fee = BofA Fee - Bills
 [checking] Monthly Maintenance Fee = BofA Fee - Daily
 COURSERA = Education
+# The yearly PO Box rent, paid at the post office from Bills ("USPS PO 388400088 ... UNIONVILLE OH")
+[bills] USPS PO = PO Box
 # Ashtabula County YMCA, $52.68 a month
 ASHTABULA COUNTY = YMCA
 # Google Play charges ("GOOGLE *Play P", "GOOGLE*PLAY PASS"); must stay above the GOOGLE line
