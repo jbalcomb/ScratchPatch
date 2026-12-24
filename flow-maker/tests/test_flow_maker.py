@@ -415,6 +415,21 @@ class FlowMakerTest(unittest.TestCase):
         self.assertEqual(r["status"], "failed")
         self.assertIn("SIGTERM", r["error"])
 
+    def test_summary_for_the_phone(self):
+        """No balances, file names or screenshot addresses in a notification."""
+        good = {"ok": True, "error": None, "result": {
+            "accounts": {"bills": {"ok": True, "status": "stored", "new": 7, "message": "a.csv: x"},
+                         "savings": {"ok": True, "status": "stored", "new": 0, "message": "x"}},
+            "sheet": {"title": "Budget through 12/23", "written": True, "warning": "Goes negative: Daily on 12/24.",
+                      "sheet": "https://docs.google.com/spreadsheets/d/x"}}}
+        self.assertEqual(cli.summary(good), ["Bills: 7 new, Savings: nothing new", "Budget through 12/23 (sheet written)",
+                                             "Goes negative: Daily on 12/24.", "https://docs.google.com/spreadsheets/d/x"])
+        refused = {"ok": False, "error": "bills refused: 2026-BofA-Bills.csv: starts from $1,940.00, not -$970.55.",
+                   "result": {"accounts": {"bills": {"ok": False, "status": "error", "message": "x"}}}}
+        self.assertEqual(cli.summary(refused), ["Bills: refused", "bills refused: starts from $…, not $…."])
+        failed = {"ok": False, "result": {}, "error": "flow bofa-transactions failed: Timed out. Screenshot: http://x/y"}
+        self.assertEqual(cli.summary(failed), ["Timed out."])
+
     def test_sheet_command_says_its_stage_and_record(self):
         """Home Runner's budget-sheet-write job; TaskDeck finds how it went by the "Record:" line."""
         made = {"title": "Budget through 12/23", "warning": None, "written": True, "sheet": "http://sheet"}

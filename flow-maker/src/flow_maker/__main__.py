@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import signal
 import sys
 
@@ -25,6 +26,26 @@ def stop_on_sigterm() -> None:
     def handler(signum, frame):
         raise KeyboardInterrupt("stopped (SIGTERM)")
     signal.signal(signal.SIGTERM, handler)
+
+
+def summary(r: dict) -> list[str]:
+    """A run in a few lines for a phone notification (Home Runner sends the "Summary: " lines of a scheduled
+    run). No balances, and no file names or screenshot addresses, which mean nothing there."""
+    result = r.get("result") or {}
+    out = []
+    for account, x in (result.get("accounts") or {}).items():
+        new = x.get("new")
+        said = "refused" if not x["ok"] else "nothing new" if x["status"] == "empty" or new == 0 else \
+            f"{new} new" if new else x["status"]
+        out.append(f"{account.capitalize()}: {said}")
+    out = [", ".join(out)] if out else []
+    if r.get("error"):
+        why = re.sub(r"\S+\.csv: ", "", r["error"].split(" Screenshot: ")[0])
+        out.append(re.sub(r"-?\$[\d,.]*\d", "$…", re.sub(r"^flow \S+ failed: ", "", why)))
+    sh = result.get("sheet") or {}
+    if sh.get("title"):
+        out.append(sh["title"] + (" (sheet written)" if sh.get("written") else " (sheet not written)"))
+    return [" ".join(line.split()) for line in [*out, sh.get("warning"), sh.get("sheet")] if line]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -83,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Sheet: {sh['title']}{' (written)' if sh.get('written') else ' (preview only, not written)'}")
         if sh.get("warning"):
             print(f"       {sh['warning']}")
+        for line in summary(r):
+            print(f"Summary: {line}")
         if r["ok"]:
             print(f"Done in {r['seconds']}s. Record: {r['id']}")
         elif r["status"] == "needs-attention":

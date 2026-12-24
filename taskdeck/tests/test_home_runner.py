@@ -108,6 +108,12 @@ def test_status_list_and_detail(runner):
     assert status_job.PLUGIN.try_commit(7, SETTINGS) == (True, "Stopping run #7.")
 
 
+def test_home_jobs_says_which_runs_were_scheduled():
+    run = {"status": "failed", "finished_at": "2026-10-24T11:55:00+00:00", "last_line": "x"}
+    assert status_job.summary({**run, "source": "schedule"}, NOW) == "scheduled · failed 5 min ago · x"
+    assert status_job.summary({**run, "source": None}, NOW) == "failed 5 min ago · x"
+
+
 def test_status_line():
     run = {"status": "running", "started_at": "2026-10-24T09:30:00+00:00"}
     assert status_job.status_line(run, NOW) == "running for 2 h 30 min"

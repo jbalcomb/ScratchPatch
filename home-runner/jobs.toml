@@ -8,6 +8,7 @@
 #   params    name = regex the whole value must match. Every parameter is required.
 #   quick     true: run at once and return the output (short, read-only commands).
 #             false (default): queue it; queued runs go one at a time, in order.
+#   exclusive true: refuse a new run (409) while one of this job is queued or running.
 #   timeout   seconds before the run is stopped (quick default 60; queued: none)
 
 [jobs.discord-channels]
@@ -45,6 +46,7 @@ title = "Bank → Budget: download the bank accounts, store, update the sheet"
 cwd = "../flow-maker/src"
 command = ["{python}", "-m", "flow_maker", "run", "bofa-to-budget", "--sheet", "{sheet}"]
 params = { sheet = 'preview|write' }
+exclusive = true
 timeout = 1800
 
 [jobs.bank-to-budget-last]

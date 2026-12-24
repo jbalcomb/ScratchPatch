@@ -1,0 +1,12 @@
+[Unit]
+Description=Bank → Budget, the weekly run: queued in Home Runner, reported to the phone
+# Only the timer may start this: every start is a real sign-in at the bank.
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/develai/ScratchPatch-HomeRunner/home-runner/src
+# The system's Python: it has the `cryptography` package CrossMess needs. The job itself runs with Home Runner's.
+ExecStart=/usr/bin/python3 -m home_runner scheduled bank-to-budget sheet=write --notify flows --creds %h/.config/crossmess/flowmaker.sender.json
+Restart=no
+TimeoutStartSec=3h

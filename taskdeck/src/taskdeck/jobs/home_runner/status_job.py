@@ -44,6 +44,8 @@ def present(ctx):
     rows = [("Job", titles.get(run["job"], run["job"])), ("Status", status_line(run))]
     if run.get("params"):
         rows.append(("Parameters", ", ".join(f"{k} {v}" for k, v in run["params"].items())))
+    if run.get("source") == "schedule":
+        rows.append(("Started by", "the schedule"))
     rows += [(label, f"{client.ago(run[key])} ({run[key][:16].replace('T', ' ')} UTC)")
              for label, key in (("Queued", "created_at"), ("Started", "started_at"), ("Finished", "finished_at"))
              if run.get(key)]
@@ -59,7 +61,8 @@ def present(ctx):
 
 
 def summary(run, now=None):
-    parts = [status_line(run, now)]
+    parts = ["scheduled"] if run.get("source") == "schedule" else []
+    parts.append(status_line(run, now))
     if run.get("last_line") and run["status"] != "queued":
         parts.append(run["last_line"][-80:])
     return " · ".join(parts)
