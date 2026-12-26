@@ -1326,3 +1326,60 @@ def test_a_charge_marked_no_receipt_is_never_matched(api, tmp_path):
     api.svc.parse_pending()
     api.svc.edit(1, {"approve": True})
     assert api("POST", "/api/reconcile/run", {})[1]["matched"] == 0
+
+
+def test_the_purchase_date_a_bank_description_prints():
+    import reconcile
+    row = lambda posted, desc: {"date": posted, "description": desc}  # noqa: E731
+    assert reconcile.purchase_date(row("2026-12-14", "MEIJER STORE #309 12/11 PURCHASE MENTOR OH")).isoformat() == "2026-12-11"
+    assert reconcile.purchase_date(row("2027-01-02", "WM SUPERCENTER 12/31 PURCHASE")).isoformat() == "2026-12-31"
+    assert reconcile.purchase_date(row("2026-12-14", "SPOTIFY USA")).isoformat() == "2026-12-14"  # none printed
+    assert reconcile.purchase_date(row("2026-12-14", "SHOP 13/45 PURCHASE")).isoformat() == "2026-12-14"  # not a date
+    assert reconcile.purchase_date(row("2026-12-14", "SHOP 11/01 PURCHASE")).isoformat() == "2026-12-14"  # too long before
+
+
+def two_purchases_of_the_same_amount(api, tmp_path, descriptions):
+    """Two receipts for $11.79 at Meijer, 12/11 and 12/13 (TODAY in these tests is 2026-10-31, so October here),
+    and the two charges, posted 3 and 2 days later."""
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_categories(api.svc.budget_db, [
+        ("checking", "2026-10-14", descriptions[0], -1179, 100, "Groceries"),
+        ("checking", "2026-10-15", descriptions[1], -1179, 200, "Groceries")], {})
+    for n, day in enumerate(("2026-10-11", "2026-10-13"), 1):
+        api.svc.store.x("INSERT INTO receipts (id, created_at, status, merchant, purchase_date, total) "
+                        "VALUES (?, 'x', 'approved', 'meijer', ?, 1179)", n, day)
+    assert api("POST", "/api/reconcile/run", {})[1]["matched"] == 2
+    return {m["receipt_id"]: api.svc.store.one("SELECT description FROM bank_txns WHERE id = ?", m["bank_id"])["description"]
+            for m in api("GET", "/api/reconcile")[1]["matched"]}
+
+
+def test_same_amount_purchases_pair_by_the_printed_date(api, tmp_path):
+    pairs = two_purchases_of_the_same_amount(api, tmp_path, ["MEIJER STORE #309 10/11 PURCHASE MENTOR OH",
+                                                             "MEIJER STORE #309 10/13 PURCHASE MENTOR OH"])
+    assert pairs == {1: "MEIJER STORE #309 10/11 PURCHASE MENTOR OH", 2: "MEIJER STORE #309 10/13 PURCHASE MENTOR OH"}
+
+
+def test_same_amount_purchases_pair_in_date_order_without_a_printed_date(api, tmp_path):
+    pairs = two_purchases_of_the_same_amount(api, tmp_path, ["MEIJER STORE A", "MEIJER STORE B"])
+    assert pairs == {1: "MEIJER STORE A", 2: "MEIJER STORE B"}  # the earliest receipt with the earliest charge
+
+
+def test_automatic_matches_are_worked_out_again_and_hand_matches_stay(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_categories(api.svc.budget_db, [
+        ("checking", "2026-10-10", "MEIJER STORE # 10/10 PURCHASE", -4869, 100, "Groceries"),
+        ("checking", "2026-10-12", "WM SUPERCENTER 10/12 PURCHASE", -2000, 300, "Groceries")], {})
+    for rid, merchant, day, total in ((30, "meijer", "2026-10-10", 4869), (81, "meijer", "2026-10-10", 4869),
+                                      (90, "Walmart", "2026-10-12", 2000)):
+        api.svc.store.x("INSERT INTO receipts (id, created_at, status, merchant, purchase_date, total) "
+                        "VALUES (?, 'x', 'approved', ?, ?, ?)", rid, merchant, day, total)
+    api("POST", "/api/reconcile/run", {})
+    meijer, wm = [r["id"] for r in api.svc.store.q("SELECT id FROM bank_txns ORDER BY id")]
+    assert api.svc.store.one("SELECT receipt_id FROM reconcile_matches WHERE bank_id = ?", meijer)["receipt_id"] == 30
+    api("POST", "/api/reconcile/match", {"receipt_id": 90, "bank_id": wm})  # by hand (WM's name scores too low)
+    # #30 deleted as the duplicate: the next run gives its charge to #81; the hand match stays
+    api.svc.delete(30)
+    assert api("POST", "/api/reconcile/run", {})[1]["matched"] == 1
+    got = {m["receipt_id"]: (m["bank_id"], m["method"]) for m in api("GET", "/api/reconcile")[1]["matched"]}
+    assert got == {81: (meijer, "auto"), 90: (wm, "manual")}
+    assert api("POST", "/api/reconcile/run", {})[1]["matched"] == 0  # nothing new
