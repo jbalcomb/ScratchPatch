@@ -192,7 +192,8 @@ class Store:
              ("products", "upc", "TEXT"),
              ("receipts", "auto_removed", "TEXT"),
              ("bank_txns", "category", "TEXT"),          # budget's category for it
-             ("bank_txns", "receipt", "TEXT")]           # budget's categories.receipt: expected / never (NULL: expected)  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
+             ("bank_txns", "receipt", "TEXT"),           # budget's categories.receipt: expected / never (NULL: expected)
+             ("bank_txns", "no_receipt_at", "TEXT")]     # marked by hand as having no receipt (this charge only)  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:

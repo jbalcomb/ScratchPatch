@@ -555,7 +555,8 @@ BODIES["reconcile"] = ("Reconcile", """
 <p class="muted">Bank charges come from the budget store; import bank exports there.</p>
 <div class="row"><button class="primary" id="run">Match</button></div>
 <div class="split" style="margin-top:10px"><div><h2>Receipts with no bank charge</h2><div id="receipts"></div></div>
-<div><h2>Charges with no receipt</h2><p class="muted" id="never"></p><div id="bank"></div></div></div>
+<div><h2>Charges with no receipt</h2><p class="muted" id="never"></p><div id="bank"></div>
+<details id="marked_wrap" style="margin-top:10px"><summary id="marked_title">Marked as no receipt</summary><div id="marked"></div></details></div></div>
 <script>
 let sel = null;
 async function load() {
@@ -567,8 +568,24 @@ async function load() {
   $('#never').textContent = nv.count ? `Left out, as budget's categories that never have a receipt: ${nv.count} (`
     + Object.entries(nv.by_category || {}).map(([c, n]) => `${c} ${n}`).join(', ') + ').' : '';
   $('#bank').innerHTML = r.bank_unmatched.map(b => `<div class="card"><div class="row"><span class="grow">${esc(b.date)} · ${esc(b.description)}
-    <span class="muted">(${esc(b.account || '')})</span></span><b>${money(-b.amount)}</b><button class="link" data-b="${b.id}">Match selected</button></div></div>`).join('')
+    <span class="muted">(${esc(b.account || '')})</span></span><b>${money(-b.amount)}</b><button class="link" data-b="${b.id}">Match selected</button>
+    <button class="noreceipt" data-b="${b.id}" title="This charge has no receipt (a cash withdrawal, an online order): leave it out">No receipt</button></div></div>`).join('')
     || '<p class="muted">None.</p>';
+  const marked = r.bank_marked_no_receipt || [];
+  $('#marked_wrap').style.display = marked.length ? '' : 'none';
+  $('#marked_title').textContent = `Marked as no receipt (${marked.length})`;
+  $('#marked').innerHTML = marked.map(b => `<div class="card"><div class="row"><span class="grow">${esc(b.date)} · ${esc(b.description)}
+    <span class="muted">${b.category ? '(' + esc(b.category) + ')' : ''}</span></span><b>${money(-b.amount)}</b>
+    <button class="undo" data-b="${b.id}">Undo</button></div></div>`).join('');
+  const mark = async (bankId, undo) => {
+    const m = await api('/api/reconcile/no-receipt', {json: {bank_id: bankId, undo}});
+    await load();
+    say(undo ? 'Back in the list.' : (m.marked_before
+      ? `Marked. Charges like this were marked ${m.marked_before} time(s) before: a rule in budget would leave them out every month.`
+      : 'Marked as no receipt.'));
+  };
+  document.querySelectorAll('.noreceipt').forEach(b => b.onclick = () => mark(Number(b.dataset.b), false).catch(e => say(e.message, true)));
+  document.querySelectorAll('.undo').forEach(b => b.onclick = () => mark(Number(b.dataset.b), true).catch(e => say(e.message, true)));
   document.querySelectorAll('.pickable').forEach(c => c.onclick = e => { if (e.target.tagName === 'A') return;
     document.querySelectorAll('.pickable').forEach(x => x.style.outline = ''); c.style.outline = '2px solid var(--accent)'; sel = Number(c.dataset.id); });
   document.querySelectorAll('.link').forEach(b => b.onclick = async () => { if (!sel) return say('Tap a receipt first.', true);

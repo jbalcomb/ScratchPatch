@@ -68,7 +68,9 @@ Receipt summary:
 
 `POST /api/receipts/{id}/reparse` → `{"status": "pending"}`
 
-`GET /api/reconcile` also has `bank_no_receipt` `{"count", "by_category": {category: n}}`: money-out charges
+`POST /api/reconcile/no-receipt` `{"bank_id", "undo"}`: marks one charge as having no receipt (or takes the mark
+back) → `{"id", "marked", "marked_before"}` (charges with the same description marked before). `GET
+/api/reconcile` lists marked ones as `bank_marked_no_receipt`, and also has `bank_no_receipt` `{"count", "by_category": {category: n}}`: money-out charges
 left out of `bank_unmatched` because budget's `categories` table says that category never has a receipt.
 
 A receipt's `auto_removed` lists `[{name, price}]` lines taken out as its store's non-items (README, Lines a store

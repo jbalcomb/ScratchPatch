@@ -28,6 +28,9 @@ def show_unmatched(ctx):
     if never.get("count"):  # budget's categories that never come with a receipt (Spotify, car insurance, ...)
         rows.append(("Left out: never have a receipt", f"{never['count']} · " + ", ".join(
             f"{cat} {n}" for cat, n in (never.get("by_category") or {}).items())))
+    marked = data.get("bank_marked_no_receipt") or []
+    if marked:
+        rows.append(("Marked as no receipt by hand", str(len(marked))))
     rows += [(key, f"{value} · no bank charge") for key, value in map(receipt_row, receipts)]
     rows += [(f"Bank {b.get('date') or ''} {b.get('description') or ''}".strip(),
               " · ".join(p for p in (api.dollars(b.get("amount")), b.get("account") or "", "no receipt") if p))
@@ -36,7 +39,8 @@ def show_unmatched(ctx):
         title="Everything is matched" if not receipts and not bank else
         f"{len(receipts)} receipt{'s' * (len(receipts) != 1)} and {len(bank)} bank charge{'s' * (len(bank) != 1)} unmatched",
         rows=rows,
-        text=f"Match them by hand on {api.page_url(ctx.settings, '/reconcile')}" if receipts or bank else None,
+        text=(f"Match them by hand, or mark a charge as having no receipt, on {api.page_url(ctx.settings, '/reconcile')}"
+              if receipts or bank else None),
     )
 
 

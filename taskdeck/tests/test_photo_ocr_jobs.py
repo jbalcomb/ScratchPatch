@@ -776,11 +776,13 @@ def test_reconcile_says_what_was_left_out_as_never_having_a_receipt(service, set
     def answer(req):
         if req["path"] == "/api/reconcile":
             return 200, {"receipts_unmatched": [], "bank_unmatched": [], "matched": [],
-                         "bank_no_receipt": {"count": 3, "by_category": {"Spotify": 2, "Car Insurance": 1}}}
+                         "bank_no_receipt": {"count": 3, "by_category": {"Spotify": 2, "Car Insurance": 1}},
+                         "bank_marked_no_receipt": [{"id": 4, "date": "2026-10-14", "description": "ATM"}]}
         return plain(req)
 
     service.answer = answer
     report = run(reconcile.PLUGIN, settings)
     assert report.ok, report.error
     assert ("Left out: never have a receipt", "3 · Spotify 2, Car Insurance 1") in report.result.rows
+    assert ("Marked as no receipt by hand", "1") in report.result.rows
     assert report.result.title == "Everything is matched"

@@ -1287,3 +1287,42 @@ def test_charges_that_never_have_a_receipt_are_left_out(api, tmp_path):
     assert api("POST", "/api/reconcile/run", {})[1] == {"matched": 0, "bank_rows": 5, "bank_new": 0}
     rec = api("GET", "/api/reconcile")[1]
     assert rec["bank_unmatched"] == [] and rec["bank_no_receipt"]["count"] == 3
+
+
+def test_a_charge_marked_as_having_no_receipt(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    rows = [("checking", "2026-10-13", "GIANT EAGLE #4 PURCHASE MENTOR OH", -719, 9281, "Groceries"),
+            ("checking", "2026-10-14", "ATM WITHDRAWAL 1234", -2000, 7281, None),
+            ("checking", "2026-10-20", "ATM WITHDRAWAL 1234", -2000, 5281, None)]
+    make_budget_db_with_categories(api.svc.budget_db, rows, {"Groceries": "expected"})
+    api("POST", "/api/reconcile/run", {})
+    atm1, atm2 = [r["id"] for r in api.svc.store.q("SELECT id FROM bank_txns WHERE description LIKE 'ATM%' ORDER BY date")]
+    assert api("POST", "/api/reconcile/no-receipt", {"bank_id": atm1})[1] == {"id": atm1, "marked": True,
+                                                                             "marked_before": 0}
+    rec = api("GET", "/api/reconcile")[1]
+    assert [b["id"] for b in rec["bank_unmatched"]] == [atm2, api.svc.store.one(
+        "SELECT id FROM bank_txns WHERE description LIKE 'GIANT%'")["id"]]
+    assert [b["id"] for b in rec["bank_marked_no_receipt"]] == [atm1]
+    # the same kind marked again: a hint that budget's rules would do it every month
+    assert api("POST", "/api/reconcile/no-receipt", {"bank_id": atm2})[1]["marked_before"] == 1
+    # the mark stays through the next run (budget's rows are copied again), and Undo takes it back
+    api("POST", "/api/reconcile/run", {})
+    assert len(api("GET", "/api/reconcile")[1]["bank_marked_no_receipt"]) == 2
+    api("POST", "/api/reconcile/no-receipt", {"bank_id": atm1, "undo": True})
+    rec = api("GET", "/api/reconcile")[1]
+    assert atm1 in [b["id"] for b in rec["bank_unmatched"]] and [b["id"] for b in rec["bank_marked_no_receipt"]] == [atm2]
+    assert api("POST", "/api/reconcile/no-receipt", {"bank_id": 999})[0] == 400
+    assert api("POST", "/api/reconcile/no-receipt", {})[0] == 400
+
+
+def test_a_charge_marked_no_receipt_is_never_matched(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_categories(api.svc.budget_db, [
+        ("checking", "2026-10-13", "GIANT EAGLE #4 PURCHASE MENTOR OH", -719, 9281, "Groceries")], {})
+    api("POST", "/api/reconcile/run", {})
+    bid = api.svc.store.one("SELECT id FROM bank_txns")["id"]
+    api("POST", "/api/reconcile/no-receipt", {"bank_id": bid})
+    api.svc.create_receipt([("r.png", png(1))])  # Giant Eagle, $7.19: would match it
+    api.svc.parse_pending()
+    api.svc.edit(1, {"approve": True})
+    assert api("POST", "/api/reconcile/run", {})[1]["matched"] == 0

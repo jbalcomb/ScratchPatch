@@ -129,6 +129,7 @@ class App:
             ("POST", r"/api/reconcile/run", self.reconcile_run),
             ("GET", r"/api/reconcile", self.get_reconcile),
             ("POST", r"/api/reconcile/match", self.reconcile_match),
+            ("POST", r"/api/reconcile/no-receipt", self.reconcile_no_receipt),
             ("GET", r"/picker/auth", self.picker_auth),
             ("GET", r"/picker/callback", self.picker_callback),
             ("GET", r"/manifest.webmanifest", lambda m, q, b, h: (200, (pages.MANIFEST.encode(), "application/manifest+json"))),
@@ -352,7 +353,18 @@ class App:
     def get_reconcile(self, m, q, b, h):
         receipts, bank, matched = reconcile.report(self.s.store, q.get("since"))
         return 200, {"receipts_unmatched": [self.s.summary(r) for r in receipts], "bank_unmatched": bank, "matched": matched,
-                     "bank_no_receipt": reconcile.never_receipt(self.s.store, q.get("since"))}
+                     "bank_no_receipt": reconcile.never_receipt(self.s.store, q.get("since")),
+                     "bank_marked_no_receipt": reconcile.marked_no_receipt(self.s.store, q.get("since"))}
+
+    def reconcile_no_receipt(self, m, q, b, h):
+        data = self.json(b)
+        bid = data.get("bank_id")
+        if not isinstance(bid, int):
+            raise HttpError(400, "send bank_id (and undo to take the mark back)")
+        try:
+            return 200, reconcile.mark_no_receipt(self.s.store, bid, bool(data.get("undo")))
+        except KeyError:
+            raise HttpError(400, "unknown bank_id") from None
 
     def reconcile_match(self, m, q, b, h):
         data = self.json(b)

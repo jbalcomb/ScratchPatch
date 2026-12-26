@@ -78,7 +78,7 @@ def candidates(store, receipt, bank_rows=None):
         "SELECT * FROM bank_txns WHERE id NOT IN (SELECT bank_id FROM reconcile_matches)")
     out = []
     for b in rows:
-        if b["amount"] != -receipt["total"] or b.get("receipt") == "never":
+        if b["amount"] != -receipt["total"] or b.get("receipt") == "never" or b.get("no_receipt_at"):
             continue
         bd = date.fromisoformat(b["date"])
         if not d - timedelta(days=DAYS_BEFORE) <= bd <= d + timedelta(days=DAYS_AFTER):
@@ -119,8 +119,8 @@ def report(store, since=None):
     receipts = store.q("SELECT * FROM receipts WHERE status = 'approved' AND (purchase_date IS NULL OR purchase_date >= ?) "
                        "AND id NOT IN (SELECT receipt_id FROM reconcile_matches) ORDER BY purchase_date DESC", since)
     bank = store.q("SELECT id, date, description, amount, account, category FROM bank_txns WHERE amount < 0 "
-                   "AND date >= ? AND receipt IS NOT 'never' AND id NOT IN (SELECT bank_id FROM reconcile_matches) "
-                   "ORDER BY date DESC", since)
+                   "AND date >= ? AND receipt IS NOT 'never' AND no_receipt_at IS NULL "
+                   "AND id NOT IN (SELECT bank_id FROM reconcile_matches) ORDER BY date DESC", since)
     matched = store.q("SELECT receipt_id, bank_id, method FROM reconcile_matches ORDER BY at DESC")
     return receipts, bank, matched
 
@@ -131,3 +131,26 @@ def never_receipt(store, since=None):
     rows = store.q("SELECT category, COUNT(*) AS n FROM bank_txns WHERE amount < 0 AND date >= ? AND receipt = 'never' "
                    "GROUP BY category ORDER BY n DESC, category", since)
     return {"count": sum(r["n"] for r in rows), "by_category": {r["category"]: r["n"] for r in rows}}
+
+
+def mark_no_receipt(store, bank_id, undo=False):
+    """One charge marked by hand as having no receipt (a cash withdrawal, an online order), or the mark undone.
+    Kept here, as a reconciliation decision about this charge; what kind of charge never has a receipt is
+    budget's to say (its categories). -> {"id", "marked", "marked_before": how many charges with the same
+    description were marked before (a hint that a budget rule would do it every month)}."""
+    row = store.one("SELECT id, description FROM bank_txns WHERE id = ?", bank_id)
+    if not row:
+        raise KeyError(f"no bank charge {bank_id}")
+    store.x("UPDATE bank_txns SET no_receipt_at = ? WHERE id = ?", None if undo else now(), bank_id)
+    if not undo:
+        store.x("DELETE FROM reconcile_matches WHERE bank_id = ?", bank_id)
+    before = store.one("SELECT COUNT(*) AS n FROM bank_txns WHERE id != ? AND no_receipt_at IS NOT NULL AND "
+                       "description = ?", bank_id, row["description"])["n"]
+    return {"id": bank_id, "marked": not undo, "marked_before": before}
+
+
+def marked_no_receipt(store, since=None):
+    """Charges marked by hand as having no receipt, newest first."""
+    since = since or (date.today() - timedelta(days=120)).isoformat()
+    return store.q("SELECT id, date, description, amount, account, category, no_receipt_at FROM bank_txns "
+                   "WHERE no_receipt_at IS NOT NULL AND date >= ? ORDER BY date DESC", since)
