@@ -4,7 +4,8 @@
     python budget/web.py --port 8091
 
 GET /api/transactions?since=YYYY-MM-DD is a read-only JSON feed of balances and transactions, for the
-TaskDeck budget jobs. POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
+TaskDeck budget jobs. GET /api/categorize?d=...&d=... gives rules.txt's category for each description (Update
+budget's cash receipts). POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
 checked, its account worked out when not given, and they're all stored or none.
 
 An upload is checked (a Bank of America export whose running balance fits the account), archived and
@@ -148,6 +149,8 @@ def make_handler(opts):
             url = urlparse(self.path)
             if url.path == "/api/transactions":
                 return self.api_transactions(parse_qs(url.query).get("since", [""])[0])
+            if url.path == "/api/categorize":
+                return self.api_categorize(parse_qs(url.query))
             if url.path != "/":
                 return self.reply(404, "not found", "text/plain")
             options = "".join(f'<option value="{a}">{a}</option>' for a in ACCOUNTS)
@@ -163,6 +166,19 @@ def make_handler(opts):
                 self.reply(200, json.dumps(budget.feed(db, since or None)))
             finally:
                 db.close()
+
+        def api_categorize(self, query):
+            """The category rules.txt gives each description (``d``, repeated), for an account (default cash):
+            Update budget names the Line of a cash receipt it puts on the Cash tab with it. Read-only."""
+            descriptions = query.get("d", [])
+            if not descriptions or len(descriptions) > 200:
+                return self.message(400, "give 1 to 200 descriptions as d=...")
+            account = query.get("account", ["cash"])[0]
+            try:
+                rules = budget.load_rules(opts.rules)
+            except ValueError as e:
+                return self.message(500, str(e))
+            self.reply(200, json.dumps({"categories": [budget.match(rules, d, account) for d in descriptions]}))
 
         def do_POST(self):
             url = urlparse(self.path)

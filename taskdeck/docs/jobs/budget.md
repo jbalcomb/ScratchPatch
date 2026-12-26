@@ -47,6 +47,23 @@ paid after its day (plus 3 days) shows *paid late*; one not paid shows *late: no
 debt: the **Debts** tab, which the code doesn't read). Entries count
 everywhere bank transactions do: against their line, in the weekly targets, and as actual rows on the timeline.
 
+**Cash reconciliation** rows (Description exactly that) are the adjustments that make cash on hand match what was
+there when you counted it: the amount is whatever does that, + or −. Reconcile lists them as their own line under
+Not on SnapShot, neither income nor spending.
+
+**Cash receipts.** A receipt marked **Paid cash** in photo-ocr's Reconciliation has no bank charge. Update budget
+gets them from photo-ocr (`GET /api/reconcile/cash`, the *Photo OCR service address* setting) and Write to sheet
+adds each one not on the Cash tab yet, below the last row: its date, the store as Description, the total as money
+out, a Line from rules.txt (budget's `GET /api/categorize`), and `receipt #id (photo-ocr)` in the Note, so it's
+added once. Deleting or changing that row later is up to you; it isn't added again.
+A receipt dated on or before a Cash reconciliation was spent inside it: that money is already in its amount. So the
+first reconciliation on or after the receipt's date grows by the receipt's total, and its Note says so
+(*was +$47.00; +$8.47 for receipt #123 Giant Eagle 12/5*): cash on hand on that date stays what you counted, and
+the receipt still counts against its line. That amount and Note are the only cells on the Cash tab the job changes.
+The preview lists the receipts and reconciliations first; the Cash tab is written first, and only if it's still as
+it was when the preview was made. When photo-ocr doesn't answer, the rest of the budget still updates and the
+warning says no receipts were added.
+
 ## How a transaction is tied to a budget line
 
 By name. A SnapShot line's name is also a **category** in the budget service's `budget/rules.txt`:
@@ -214,6 +231,7 @@ What has been saved toward the weekly goal, week by week. The goal is SnapShot's
    | Budget service address | pre-filled: `https://budget.tailc54221.ts.net` (the upload page's address) |
    | Budget sheet ID | pre-filled with the Budget-2026-TimeLine sheet |
    | Budget list tab | `SnapShot` |
+   | Photo OCR service address | pre-filled: `https://imustai.tailc54221.ts.net:8444` (cash receipts; blank: none) |
    | Exceptions tab | `Exceptions` |
    | Google service account key | Import the same `.json` as Daily Log |
 

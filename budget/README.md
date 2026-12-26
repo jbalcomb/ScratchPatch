@@ -194,6 +194,10 @@ firewall port to open.
 `GET /api/transactions?since=YYYY-MM-DD` (same address as the upload page) returns each account's latest
 balance and the transactions from that day on, as JSON. Read-only; the phone reaches it through Tailscale.
 
+`GET /api/categorize?d=GIANT%20EAGLE&d=...` returns `{"categories": ["Groceries", ...]}`: what rules.txt gives each
+description (`account`, default `cash`, for `[bills]`-style rules; null when no rule matches). Update budget uses
+it for the Line of the cash receipts it adds to the Cash tab. Read-only.
+
 ### Commands by hand
 
 ```bash

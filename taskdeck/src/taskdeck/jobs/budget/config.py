@@ -4,6 +4,7 @@ from taskdeck.core import Field
 
 DEFAULT_SHEET_ID = "1qVRjt1BA1VpbfzYN8dxxiJA8cziUkX6baMXHa0bm8fY"
 DEFAULT_URL = "https://budget.tailc54221.ts.net"  # the Tailscale Service "budget" on the AI Workstation
+DEFAULT_PHOTO_OCR = "https://imustai.tailc54221.ts.net:8444"  # photo-ocr on the AI Workstation (Tailscale Serve)
 
 SETTINGS = (
     Field.text("budget_url", "Budget service address", default=DEFAULT_URL, required=True,
@@ -25,6 +26,8 @@ SETTINGS = (
                help="Every month against SnapShot, with a Month column to filter by. Written by the job alone."),
     Field.text("cash_tab", "Cash tab", default="Cash",
                help="Cash in and out that the bank can't see: Date, Description, Amount, Line, Note. Optional."),
+    Field.text("photo_ocr_url", "Photo OCR service address", default=DEFAULT_PHOTO_OCR,
+               help="Receipts marked Paid cash in photo-ocr's Reconciliation are added to the Cash tab. Blank: none."),
     Field.text("savings_tab", "Savings tab", default="Savings",
                help="Saved against the weekly goal (SnapShot's transfer line into Save). The job writes columns A-J; "
                     "you type the stretch goal, the start and the qualified uses in columns L-O."),
