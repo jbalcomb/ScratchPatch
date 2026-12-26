@@ -334,6 +334,35 @@ def test_a_rule_can_be_limited_to_one_amount(tmp_path):
     assert budget.match(rules, d, "bills") == "Planet Fitness"  # no amount given: the amount rule can't apply
 
 
+def test_categorize_writes_which_categories_never_have_a_receipt(tmp_path, capsys):
+    (tmp_path / "rules.txt").write_text("SUNOCO = Gas\nINSTACART = Income\nSPOTIFY = Spotify\n")
+    (tmp_path / "receipts.tsv").write_text("# comment\ncategory\treceipt\nGas\texpected\nIncome\tnever\n")
+    args = args_for(tmp_path)
+    budget.cmd_categorize(args)
+    db = sqlite3.connect(tmp_path / "b.db")
+    assert db.execute("SELECT name, receipt FROM categories ORDER BY name").fetchall() == [
+        ("Gas", "expected"), ("Income", "never")]
+    assert "not in receipts.tsv (counted as receipt expected): Spotify" in capsys.readouterr().out
+    # Replaced whole on the next categorize.
+    (tmp_path / "receipts.tsv").write_text("category\treceipt\nSpotify\tnever\n")
+    budget.cmd_categorize(args)
+    assert db.execute("SELECT name, receipt FROM categories").fetchall() == [("Spotify", "never")]
+    # A bad value stops it, before anything changes.
+    (tmp_path / "receipts.tsv").write_text("category\treceipt\nSpotify\tsometimes\n")
+    try:
+        budget.cmd_categorize(args)
+        raise AssertionError("should have refused")
+    except ValueError as e:
+        assert "receipts.tsv:2" in str(e)
+    assert db.execute("SELECT name, receipt FROM categories").fetchall() == [("Spotify", "never")]
+
+
+def test_receipts_tsv_lists_every_category_in_rules_txt():
+    here = Path(budget.__file__).resolve().parent
+    receipts = budget.load_receipts(here / "receipts.tsv")
+    assert {r[1] for r in budget.load_rules(here / "rules.txt")} <= set(receipts)
+
+
 # ---------- batch upload (TaskDeck): which account, all or nothing ----------
 
 EMPTY = b"Your account had no transactions during this period.\r\n"

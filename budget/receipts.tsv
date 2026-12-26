@@ -1,0 +1,44 @@
+# Whether each rules.txt category ever comes with a receipt: expected or never (tab-separated).
+# categorize writes this into budget.db's categories table, which photo-ocr reads; a category that
+# isn't listed counts as expected. Add a line here whenever rules.txt gets a new category.
+category	receipt
+AI tools	never
+Amazon Prime	never
+Bank fees	never
+BofA Fee - Bills	never
+BofA Fee - Daily	never
+BofA Fee - Save	never
+Buy now pay later	never
+Car Insurance	never
+Car Payment	never
+Cash	never
+Claude AI Subscription	never
+Crunchy Roll	never
+Education	never
+Google Gemini	never
+Google Play Pass	never
+Income: Paycheck	never
+Instacart	never
+Interest	never
+LinkedIn	never
+Netflix	never
+Phone Payment	never
+Planet Fitness	never
+Planet Fitness Annual Fee	never
+Refunds	never
+Skywork AI	never
+Software	never
+Spotify	never
+Subscriptions	never
+Transfer	never
+YMCA	never
+Beer	expected
+Car	expected
+Cell Phone Device	expected
+Dining Out	expected
+Entertainment	expected
+Groceries	expected
+Motor Fuel	expected
+PO Box	expected
+Pharmacy	expected
+Shopping	expected

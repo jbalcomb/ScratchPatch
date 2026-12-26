@@ -31,10 +31,11 @@ Default locations (all under `~/budget/` unless `BUDGET_HOME` is set):
 | What | Where | Override |
 |---|---|---|
 | Drop folder | `~/budget/drop/` | `--folder` or `BUDGET_DROP` |
-| Store | `~/budget/budget.db` (tables `transactions`, `imports`) | `--db` or `BUDGET_DB` |
+| Store | `~/budget/budget.db` (tables `transactions`, `imports`, `categories`) | `--db` or `BUDGET_DB` |
 | Every uploaded file | `~/budget/archive/<account>/` (next to the store) | |
 | Backups made by undo/rebuild | `~/budget/backups/` (newest 10) | |
 | Rules | `budget/rules.txt` in this repo | `--rules` or `BUDGET_RULES` |
+| Receipts | `budget/receipts.tsv`, next to the rules | `--receipts` or `BUDGET_RECEIPTS` |
 | Suggestions | `budget/rules_suggested.txt`; in Docker, `~/budget/rules_suggested.txt` | `--suggestions` or `BUDGET_SUGGESTIONS` |
 
 **Accounts.** A file directly in `drop/` is `checking`; `drop/bills/` and `drop/savings/` are those accounts.
@@ -87,6 +88,21 @@ python budget/budget.py categorize     # re-applies rules.txt to every stored ro
 Transactions no rule matches are grouped by merchant and written to `rules_suggested.txt`, one suggested line
 each. They are **never applied automatically**: copy the lines you agree with into `rules.txt` (fix the category
 or shorten the pattern first if needed) and run `categorize`.
+
+### Which categories come with a receipt
+
+`receipts.tsv` says, for each category, whether its transactions ever come with a receipt: `expected`
+(groceries, gas, dining out) or `never` (subscriptions, bills, fees, transfers, income). Tab-separated, header
+`category	receipt`. `categorize` (and every upload) writes it into the store's `categories` table, replacing it
+whole:
+
+```
+categories (name TEXT PRIMARY KEY, receipt TEXT NOT NULL CHECK (receipt IN ('expected', 'never')))
+```
+
+Other projects read that table: photo-ocr leaves `never` charges out of "charges without a receipt". A category
+not in it counts as `expected`. When `rules.txt` gets a new category, add it here too: `categorize` names any
+it can't find.
 
 ### Let the local model suggest categories
 

@@ -36,6 +36,8 @@ checking, bills checking, savings) and what's coming due, so the bills account d
 - Budget sheet link-up: rule categories are named after the budget sheet's SnapShot tab, and a read-only
   feed (`GET /api/transactions`) serves the TaskDeck jobs **Reconcile budget month** and **Update budget
   timeline** (upcoming bills and balances per account; see `taskdeck/docs/jobs/budget.md`).
+- Receipts: `receipts.tsv` says which categories never come with a receipt; `categorize` writes it into the
+  store's `categories` table for photo-ocr's receipt reconciliation.
 
 ## Next (candidates, one at a time)
 
