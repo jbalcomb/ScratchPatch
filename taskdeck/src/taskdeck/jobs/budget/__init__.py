@@ -10,7 +10,7 @@ from taskdeck.core import (
     JobPlugin, Pipeline, Problem, Result, Stage, StepError, step,
 )
 
-from . import data, ledger, reconcile, savings, sheets, thisweek, timeline, upload
+from . import cashbook, cashreceipts, data, ledger, reconcile, savings, sheets, thisweek, timeline, upload
 from .config import SETTINGS
 
 # The tabs the job writes (settings key -> default name). It alone writes ThisWeek and Reconcile; TimeLine is
@@ -29,7 +29,10 @@ def load(ctx):
     dropped; the rest count like bank transactions (see ledger)."""
     items = ctx["items"] = sheets.read_items(ctx.settings)
     ctx["exceptions"] = sheets.read_exceptions(ctx.settings)
-    cash = sheets.read_cash(ctx.settings)
+    cash_values = sheets.read_cash_values(ctx.settings)
+    ctx["cash"] = cash_plan(ctx.settings, cash_values)
+    cash = cashbook.parse(cashreceipts.apply(cash_values, ctx["cash"]))
+    ctx["cash_read"] = [list(r) for r in cash_values]  # the tab as read, to check before writing
     typed = sheets.read_timeline(ctx.settings, {i.name for i in items})
     ctx["plan"] = sheets.read_savings(ctx.settings)
     since = data.add_months(date.today(), -HISTORY_MONTHS)
@@ -40,6 +43,20 @@ def load(ctx):
     ctx["feed"] = data.with_cash(feed, added)
     ctx["timeline_read"] = ledger.keys(typed)
     ctx["typed_kept"] = ledger.keys([t for t in added if t.source == data.TIMELINE])
+
+
+def cash_plan(settings, values) -> cashreceipts.Plan:
+    """photo-ocr's Paid cash receipts not on the Cash tab yet, and the cash reconciliations they change."""
+    url = (settings.get("photo_ocr_url") or "").strip()
+    if not url:
+        return cashreceipts.Plan()
+    receipts, problem = cashreceipts.fetch(url)
+    if problem:
+        return cashreceipts.Plan(problem=problem)
+    new = [r for r in receipts if r.id not in cashreceipts.known_ids(values)]
+    lines = dict(zip((r.id for r in new), cashreceipts.categories(
+        data.service_url(settings.get("budget_url")), [r.store for r in new]))) if new else {}
+    return cashreceipts.plan(values, receipts, lines)
 
 
 @step(Stage.EXECUTE, name="reconcile, project and lay out the week")
@@ -64,7 +81,9 @@ def show(ctx):
     latest = reports[-1]
     soon = {a: r for a, r in tl.first_negative().items()
             if r.date <= tw.start + timedelta(days=7 * (1 + thisweek.WEEKS_AFTER))}
-    warnings = []
+    warnings, cash = [], ctx["cash"]
+    if cash.problem:
+        warnings.append(cash.problem)
     if latest.missing:
         warnings.append(f"Missing in {latest.month:%B}: {', '.join(l.name for l in latest.missing)}.")
     for u in tw.upcoming:
@@ -81,14 +100,18 @@ def show(ctx):
                         "written: tell Claude.")
     ctx.result = Result(
         title=f"Budget updated from bank data through {data.md(tl.through)}",
-        text="\n\n".join([thisweek.as_text(tw), "SAVINGS\n" + savings.as_text(saved),
+        text="\n\n".join(([f"CASH RECEIPTS TO ADD TO THE {sheets.cash_tab(ctx.settings).upper()} TAB\n"
+                            + "\n".join(cash.lines)] if cash.changes else [])
+                          + [thisweek.as_text(tw), "SAVINGS\n" + savings.as_text(saved),
                            "BALANCES\n" + timeline.as_text(tl),
                            f"{latest.month:%B %Y} AGAINST SNAPSHOT\n" + reconcile.as_text(latest)]),
         warning=" ".join(warnings) or None,
         payload={"tabs": {"timeline_tab": rows, "projected_tab": timeline.projected_rows(tl),
                           "thisweek_tab": thisweek.as_rows(tw), "reconcile_tab": reconcile.as_rows_by_month(reports),
                           "savings_tab": savings.as_rows(saved)},
-                 "through": tl.through.isoformat(), "timeline_read": ctx["timeline_read"]},
+                 "through": tl.through.isoformat(), "timeline_read": ctx["timeline_read"],
+                 **({"cash": {"read": ctx["cash_read"], "add": cash.add,
+                              "fixes": [vars(f) for f in cash.fixes]}} if cash.changes else {})},
     )
 
 
@@ -175,6 +198,8 @@ class UpdateBudget(JobPlugin):
                                 "rows. Nothing was written: run Update budget again, then Write to sheet.")
         note = sheets.note(date.fromisoformat(payload["through"]))
         done = []
+        if "cash" in payload:  # first: the tabs below already count these receipts
+            done.append(sheets.write_cash(settings, payload["cash"]["read"], payload["cash"]))
         for key, rows in payload["tabs"].items():
             tab = (settings.get(key) or TABS[key]).strip()
             if key == "savings_tab":  # columns A-J only: the rest of the tab is typed by you

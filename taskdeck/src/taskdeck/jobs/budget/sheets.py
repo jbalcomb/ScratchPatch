@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any
 
@@ -10,7 +11,7 @@ from taskdeck.shared.google import (
     GoogleError, ServiceAccountCredentials, ServiceAccountKey, SheetsClient, a1_range, key_problems,
 )
 
-from . import cashbook, exceptions, ledger, savings, snapshot
+from . import cashbook, cashreceipts, exceptions, ledger, savings, snapshot
 from .data import mdy
 
 
@@ -57,9 +58,72 @@ def read_exceptions(settings: dict[str, Any]) -> list[exceptions.Entry]:
     return exceptions.parse(_optional_tab(settings, tab), tab)
 
 
+def cash_tab(settings: dict[str, Any]) -> str:
+    return (settings.get("cash_tab") or "Cash").strip()
+
+
+def read_cash_values(settings: dict[str, Any]) -> list[list[Any]]:
+    """The Cash tab as it shows (none when there's no such tab)."""
+    return _optional_tab(settings, cash_tab(settings))
+
+
 def read_cash(settings: dict[str, Any]):
     """The Cash tab's rows, as transactions of the Cash account."""
-    return cashbook.parse(_optional_tab(settings, (settings.get("cash_tab") or "Cash").strip()))
+    return cashbook.parse(read_cash_values(settings))
+
+
+def write_cash(settings: dict[str, Any], read: list[list[Any]], plan: dict[str, Any]) -> str:
+    """Cash receipts onto the Cash tab: the reconciliation rows they change, then the new rows below the last one.
+    Only if the tab is still as it was when the preview was made; each write names its cells, so a retry after a
+    dropped connection writes the same cells again rather than adding rows twice."""
+    tab = cash_tab(settings)
+    now = read_cash_values(settings)
+    if _plain(now) != _plain(read):
+        raise StepError(f"The {tab} tab has changed since this preview was made, so the cash receipts weren't "
+                        "added. Nothing was written: run Update budget again, then Write to sheet.")
+    amount, note = cashreceipts.column(now, "amount"), (cashreceipts.column(now, "note")
+                                                        if "note" in [str(c).strip().lower() for c in now[0]] else None)
+    try:
+        c = client(settings)
+        for f in plan["fixes"]:
+            _retry(lambda: c.write_rows(a1_range(tab, f"{amount}{f['row']}"), [[f["amount"] / 100]]))
+            if note:
+                _retry(lambda: c.write_rows(a1_range(tab, f"{note}{f['row']}"), [[f["note"]]]))
+        if plan["add"]:
+            first, width = len(now) + 1, max(len(r) for r in plan["add"])
+            last = chr(ord("A") + width - 1)
+            _retry(lambda: c.write_rows(a1_range(tab, f"A{first}:{last}{first + len(plan['add']) - 1}"),
+                                        plan["add"]))
+    except GoogleError as exc:
+        raise StepError(f"Writing the cash receipts to the {tab} tab: {exc}") from None
+    parts = [f"{len(plan['add'])} cash receipt{'s' * (len(plan['add']) != 1)}"] if plan["add"] else []
+    if plan["fixes"]:
+        parts.append(f"{len(plan['fixes'])} cash reconciliation{'s' * (len(plan['fixes']) != 1)} adjusted")
+    return f"Added to the “{tab}” tab: " + ", ".join(parts)
+
+
+def _plain(values: list[list[Any]]) -> list[list[str]]:
+    """Rows compared as text, trailing blanks dropped."""
+    out = []
+    for row in values:
+        cells = [str(c).strip() for c in row]
+        while cells and not cells[-1]:
+            cells.pop()
+        out.append(cells)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+def _retry(write, tries: int = 3):
+    """A write that names its cells, tried again after a server error or a dropped connection."""
+    for n in range(tries):
+        try:
+            return write()
+        except GoogleError as exc:
+            if n == tries - 1 or any(w in str(exc) for w in ("refused access", "not found", "Tab not found")):
+                raise  # a retry can't help these
+            time.sleep(2 * (n + 1))
 
 
 def read_timeline(settings: dict[str, Any], line_names: set[str]):

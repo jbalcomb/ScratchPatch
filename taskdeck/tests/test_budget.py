@@ -7,7 +7,7 @@ import pytest
 
 from taskdeck.core import StepError
 from taskdeck.jobs import budget
-from taskdeck.jobs.budget import cashbook, data, exceptions, ledger, reconcile, savings, snapshot, thisweek, timeline
+from taskdeck.jobs.budget import cashbook, cashreceipts, data, exceptions, ledger, reconcile, savings, snapshot, thisweek, timeline
 
 H = ["Account", "Periodicity", "Day of Period", "Monthly", "Weekly", "Annually", "Rounded"]
 # The budget sheet's SnapShot tab as the Sheets API returns it: a totals row, Income section, Expense section.
@@ -342,6 +342,52 @@ def test_cash_tab_feeds_the_reconcile_and_timeline(items):
     assert any(r.kind == timeline.ACTUAL and r.date == date(2026, 11, 1) and r.category == "Rent" for r in tl.rows)
 
 
+RECONCILED = [["Date", "Description", "Amount", "Line", "Note"],
+              ["11/4/2026", "Cash on hand", "2", "", ""],
+              ["11/30/2026", "Cash reconciliation", "$23.75", "", ""],
+              ["12/2/2026", "Bus fare", "-$3.00", "", ""],
+              ["12/9/2026", "Cash reconciliation", "$47.00", "", "Wallet"]]
+
+
+def test_cash_receipts_go_on_the_cash_tab_and_keep_the_reconciled_balance():
+    receipts = [cashreceipts.Receipt(7, date(2026, 12, 5), "Giant Eagle", 847),
+                cashreceipts.Receipt(8, date(2026, 12, 12), "Corner Store", 300),
+                cashreceipts.Receipt(9, date(2026, 11, 20), "Farm stand", 500),
+                cashreceipts.Receipt(10, date(2026, 12, 6), "Bakery", 200)]
+    plan = cashreceipts.plan(RECONCILED, receipts, {7: "Groceries", 9: "Groceries"})
+    assert plan.add == [["11/20/2026", "Farm stand", -5.0, "Groceries", "receipt #9 (photo-ocr)"],
+                        ["12/5/2026", "Giant Eagle", -8.47, "Groceries", "receipt #7 (photo-ocr)"],
+                        ["12/6/2026", "Bakery", -2.0, "", "receipt #10 (photo-ocr)"],
+                        ["12/12/2026", "Corner Store", -3.0, "", "receipt #8 (photo-ocr)"]]
+    # Before a reconciliation: the first one on or after the receipt's date grows by its amount.
+    assert [(f.row, f.amount, f.note) for f in plan.fixes] == [
+        (3, 2875, "was +$23.75; +$5.00 for receipt #9 Farm stand 11/20"),
+        (5, 5747, "Wallet; was +$47.00; +$8.47 for receipt #7 Giant Eagle 12/5; +$2.00 for receipt #10 Bakery 12/6")]
+    assert plan.lines[1] == "12/5 Giant Eagle -$8.47 (receipt #7): the 12/9 cash reconciliation becomes +$55.47"
+
+    def on_hand(values):
+        cash = cashbook.parse(values)
+        return {d: sum(t.amount for t in cash if t.date <= d) for d in (date(2026, 11, 30), date(2026, 12, 9))}
+
+    written = cashreceipts.apply(RECONCILED, plan)
+    assert on_hand(written) == on_hand(RECONCILED) == {date(2026, 11, 30): 2575, date(2026, 12, 9): 6975}
+    assert written[2][2] == 28.75 and written[4][4].startswith("Wallet; was +$47.00")
+    # Once written, the same receipts change nothing, and a later one notes the reconciliation's first amount.
+    assert not cashreceipts.plan(written, receipts, {}).changes
+    later = cashreceipts.plan(written, receipts + [cashreceipts.Receipt(11, date(2026, 12, 1), "Diner", 1000)], {})
+    assert [(f.amount, f.note) for f in later.fixes] == [
+        (6747, written[4][4] + "; +$10.00 for receipt #11 Diner 12/1")]
+
+
+def test_a_cash_reconciliation_is_its_own_line_in_reconcile(items):
+    f = data.with_cash(feed(txn("2026-12-01", "checking", "GIANT EAGLE", -1000, 50000, "Groceries")),
+                       cashbook.parse(RECONCILED))
+    report = reconcile.reconcile([i for i in items if i.section != "transfer"], f, date(2026, 12, 1))
+    assert "Cash received (no Line)" not in {l.name for l in report.section(reconcile.INCOME)}
+    line = next(l for l in report.section(reconcile.NOT_LISTED) if l.name == "Cash reconciliation")
+    assert (line.status, line.amount) == ("+$47.00: cash on hand set to what was there (12/9)", 4700)
+
+
 def test_cash_starts_at_zero_without_cash_tab_entries(items):
     tl = timeline.build([i for i in items if i.section != "transfer"], OCT)
     assert [r.balances["cash"] for r in tl.rows if r.account == "cash"][0] == 10000  # just the ATM withdrawal
@@ -434,10 +480,11 @@ def test_one_run_updates_every_tab(monkeypatch, items):
     monkeypatch.setattr(budget, "date", Today)
     monkeypatch.setattr(budget.sheets, "read_items", lambda settings: items)
     monkeypatch.setattr(budget.sheets, "read_exceptions", lambda settings: EXCEPTIONS)
-    monkeypatch.setattr(budget.sheets, "read_cash", lambda settings: cashbook.parse(CASH_TAB))
+    monkeypatch.setattr(budget.sheets, "read_cash_values", lambda settings: CASH_TAB)
     monkeypatch.setattr(budget.sheets, "read_timeline", lambda settings, names: [])
     monkeypatch.setattr(budget.sheets, "read_savings", lambda settings: savings.Plan())
     monkeypatch.setattr(budget.data, "fetch", lambda url, since: OCT)
+    monkeypatch.setattr(cashreceipts, "fetch", lambda url: ([], None))  # no cash receipts
     report = budget.PLUGIN.run({}, settings={"budget_url": "https://x.ts.net"})
     assert report.ok, report.error
     tabs = report.result.payload["tabs"]
@@ -462,6 +509,64 @@ def test_one_run_updates_every_tab(monkeypatch, items):
                         lambda settings, names: [typed("2026-10-20", "checking", "GAS", -2000)])
     ok, message = budget.PLUGIN.try_commit(report.result.payload, budget.PLUGIN.resolve_settings({}))[:2]
     assert not ok and "TimeLine has changed" in message and written == []
+
+
+def test_paid_cash_receipts_are_written_to_the_cash_tab_first(monkeypatch, items):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 10, 20)
+
+    tab = [r[:] for r in CASH_TAB] + [["10/16/2026", "Cash reconciliation", "$5.00", "", ""]]
+    monkeypatch.setattr(budget, "date", Today)
+    monkeypatch.setattr(budget.sheets, "read_items", lambda settings: items)
+    monkeypatch.setattr(budget.sheets, "read_exceptions", lambda settings: [])
+    monkeypatch.setattr(budget.sheets, "read_cash_values", lambda settings: tab)
+    monkeypatch.setattr(budget.sheets, "read_timeline", lambda settings, names: [])
+    monkeypatch.setattr(budget.sheets, "read_savings", lambda settings: savings.Plan())
+    monkeypatch.setattr(budget.data, "fetch", lambda url, since: OCT)
+    monkeypatch.setattr(budget.data, "service_url", lambda typed, timeout=5: typed)
+    asked = []
+    monkeypatch.setattr(cashreceipts, "get_json", lambda url, timeout: asked.append(url) or (
+        {"receipts": [{"id": 4, "purchase_date": "2026-10-14", "merchant": "Giant Eagle", "total": 650}]}
+        if "photo" in url else {"categories": ["Groceries"]}))
+    settings = {"budget_url": "https://budget.x.ts.net", "photo_ocr_url": "https://photo.x.ts.net:8444"}
+    report = budget.PLUGIN.run({}, settings=settings)
+    assert report.ok, report.error
+    assert asked == ["https://photo.x.ts.net:8444/api/reconcile/cash",
+                     "https://budget.x.ts.net/api/categorize?d=Giant+Eagle&account=cash"]
+    assert report.result.text.startswith("CASH RECEIPTS TO ADD TO THE CASH TAB\n10/14 Giant Eagle -$6.50 (receipt #4): "
+                                         "the 10/16 cash reconciliation becomes +$11.50")
+    groceries = [r for r in report.result.payload["tabs"]["timeline_tab"] if "Giant Eagle" in r and "Cash" in r]
+    assert groceries  # TimeLine already counts it
+
+    class Sheet:  # the Cash tab, written cell by cell
+        def __init__(self):
+            self.writes, self.fail = [], 1
+
+        def write_rows(self, rng, rows):
+            if self.fail:  # one dropped connection: tried again
+                self.fail -= 1
+                raise budget.sheets.GoogleError("Google Sheets: 503")
+            self.writes.append((rng, rows))
+
+    sheet = Sheet()
+    monkeypatch.setattr(budget.sheets, "client", lambda settings: sheet)
+    monkeypatch.setattr(budget.sheets.time, "sleep", lambda s: None)
+    monkeypatch.setattr(budget.sheets, "write_tab", lambda settings, tab, note, rows: tab)
+    monkeypatch.setattr(budget.sheets, "write_columns", lambda settings, tab, columns, note, rows: tab)
+    ok, message = budget.PLUGIN.try_commit(report.result.payload, settings)[:2]
+    assert ok and message.startswith("Added to the “Cash” tab: 1 cash receipt, 1 cash reconciliation adjusted;")
+    assert sheet.writes == [("'Cash'!C8", [[11.5]]),
+                            ("'Cash'!E8", [["was +$5.00; +$6.50 for receipt #4 Giant Eagle 10/14"]]),
+                            ("'Cash'!A9:E9", [["10/14/2026", "Giant Eagle", -6.5, "Groceries",
+                                               "receipt #4 (photo-ocr)"]])]
+
+    # The Cash tab changed after the preview: nothing is written.
+    sheet.writes.clear()
+    tab.append(["10/19/2026", "Tip", "$2.00", "", ""])
+    ok, message = budget.PLUGIN.try_commit(report.result.payload, settings)[:2]
+    assert not ok and "Cash tab has changed" in message and sheet.writes == []
 
 
 def test_candidates_turn_what_was_typed_into_the_serve_address(monkeypatch):

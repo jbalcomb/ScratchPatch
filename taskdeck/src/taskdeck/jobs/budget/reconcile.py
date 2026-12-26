@@ -11,6 +11,7 @@ from .data import (
     money, month_end,
     wednesdays,
 )
+from .cashreceipts import RECONCILIATION
 from .snapshot import Item
 
 GRACE = timedelta(days=3)  # a bill can post a few days after its day
@@ -179,13 +180,21 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
                                      expected=item.amount))
     other: dict[str, int] = {}
     starting = next((t for t in feed.txns if t.account == CASH), None)  # the Cash tab's first row: cash on hand
+    adjusted = [t for t in in_month if _is_reconciliation(t) and t is not starting]
     for t in in_month:
+        if _is_reconciliation(t):
+            continue
         if t.is_income and t.category not in incomes:
             other[t.category] = other.get(t.category, 0) + t.amount
         elif t.account == CASH and t.amount > 0 and not t.category and t is not starting:
             other["Cash received (no Line)"] = other.get("Cash received (no Line)", 0) + t.amount
     for name, total in sorted(other.items()):
         report.lines.append(Line(INCOME, name, f"{money(total)} (not on SnapShot)", amount=total))
+
+    if adjusted:  # neither income nor spending: what made cash on hand match the count
+        total = sum(t.amount for t in adjusted)
+        report.lines.append(Line(NOT_LISTED, RECONCILIATION, f"{money(total, sign=True)}: cash on hand set to what "
+                                 f"was there ({', '.join(md(t.date) for t in adjusted)})", adjusted[-1].date, total))
 
     # Bills: each expected once (monthly on its day, yearly in its month), unless cancelled or disputed.
     disputed_names = {}
@@ -260,7 +269,7 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
     line_names = {i.name for i in items if i.section == "expense" and (i.kind == "spending" or i.weekly)}
     groups: dict[str, list[Txn]] = {}
     for t in in_month:
-        if (t.amount >= 0 or id(t) in used or t.is_income or t.category in incomes
+        if (t.amount >= 0 or id(t) in used or _is_reconciliation(t) or t.is_income or t.category in incomes
                 or t.category in (TRANSFER, ATM) or t.category in line_names):
             continue
         groups.setdefault(_key(t), []).append(t)
@@ -324,3 +333,8 @@ def as_rows_by_month(reports: list[Report]) -> list[list]:
     for report in reversed(reports):
         rows += [[f"{report.month:%Y-%m}"] + row for row in as_rows(report)[1:]]
     return rows
+
+
+def _is_reconciliation(t: Txn) -> bool:
+    """A Cash tab row that sets cash on hand to what was counted (see cashreceipts)."""
+    return t.account == CASH and t.description.strip().lower() == RECONCILIATION.lower()

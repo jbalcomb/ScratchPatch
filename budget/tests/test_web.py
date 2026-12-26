@@ -146,3 +146,18 @@ def test_api_upload_works_out_accounts_and_stores_all_or_nothing(tmp_path):
     assert stored[0] == 200 and stored[1]["results"][0]["status"] == "stored"
     assert empty == (200, "no transactions in this download: nothing to store")
     assert len(rows(tmp_path / "b.db")) == 7
+
+
+def test_categorize_gives_each_description_its_rules_category(tmp_path):
+    server, base = serve(tmp_path)
+    try:
+        got = json.load(urllib.request.urlopen(base + "/api/categorize?d=Sunoco%20Madison&d=Corner%20Store"))
+        try:
+            urllib.request.urlopen(base + "/api/categorize")
+            bad = None
+        except urllib.error.HTTPError as e:
+            bad = e.code
+    finally:
+        server.shutdown()
+    assert got == {"categories": ["Gas", None]}
+    assert bad == 400
