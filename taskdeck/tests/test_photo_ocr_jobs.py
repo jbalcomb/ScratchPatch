@@ -768,3 +768,19 @@ def test_a_check_that_fails_for_a_moment_is_tried_again(service, settings, tmp_p
     report = run(photos.CAPTURE, settings, photos=photo_files(tmp_path, "r.jpg"))
     assert report.ok, report.error
     assert report.result.title.startswith("Receipt #17: Giant Eagle")
+
+
+def test_reconcile_says_what_was_left_out_as_never_having_a_receipt(service, settings):
+    plain = service.answer
+
+    def answer(req):
+        if req["path"] == "/api/reconcile":
+            return 200, {"receipts_unmatched": [], "bank_unmatched": [], "matched": [],
+                         "bank_no_receipt": {"count": 3, "by_category": {"Spotify": 2, "Car Insurance": 1}}}
+        return plain(req)
+
+    service.answer = answer
+    report = run(reconcile.PLUGIN, settings)
+    assert report.ok, report.error
+    assert ("Left out: never have a receipt", "3 · Spotify 2, Car Insurance 1") in report.result.rows
+    assert report.result.title == "Everything is matched"

@@ -241,7 +241,9 @@ set). `PHOTO_OCR_NOTE_ENGINE` picks the vision engine (default: the receipt engi
 - **`/reconcile`:** *Match* reads the latest bank transactions from the budget store (`~/budget/budget.db`,
   read-only; bank exports are imported in budget, and more accounts are added there), then matches each
   approved receipt to a charge with the same amount, a similar merchant, and a bank date from one day before
-  to five days after the purchase.
+  to five days after the purchase. Charges whose budget category never comes with a receipt (budget's
+  `categories` table, `receipt = 'never'`: Spotify, car insurance, transfers, …) are never matched and not
+  listed as missing one, only counted; a category budget doesn't list, or none, still expects a receipt.
 
 ### Load times
 

@@ -190,7 +190,9 @@ class Store:
              ("images", "turn", "INTEGER NOT NULL DEFAULT 0"),  # degrees clockwise to make it upright (by hand)
              ("products", "kind", "TEXT"),              # packaged, clothing, other
              ("products", "upc", "TEXT"),
-             ("receipts", "auto_removed", "TEXT")]  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
+             ("receipts", "auto_removed", "TEXT"),
+             ("bank_txns", "category", "TEXT"),          # budget's category for it
+             ("bank_txns", "receipt", "TEXT")]           # budget's categories.receipt: expected / never (NULL: expected)  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:

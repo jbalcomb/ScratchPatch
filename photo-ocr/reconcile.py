@@ -2,6 +2,10 @@
 
 Bank transactions come only from the budget project's store (budget.db), read-only. Budget is where bank
 exports are imported; more accounts or banks are added there, not here.
+
+Budget also says which charges never come with a receipt (Spotify, car insurance, transfers): its categories
+table, receipt = 'never', for the category it gave each transaction. Those are never matched to a receipt and
+not listed as missing one; a category budget doesn't list, or no category, counts as expecting a receipt.
 """
 import difflib
 import re
@@ -15,23 +19,34 @@ DAYS_BEFORE, DAYS_AFTER = 1, 5   # the bank date may be this far before / after 
 
 
 def add_bank_rows(store, rows, account, origin):
-    """Insert, skipping rows already stored (overlapping exports are fine). -> {rows, new}."""
+    """Insert, keeping rows already stored (overlapping exports are fine) but taking their category and whether
+    a receipt is expected afresh, as budget's rules may have changed. -> {rows, new}."""
     with store.tx():
-        before = store.one("SELECT total_changes() AS n")["n"]
+        before = store.one("SELECT COUNT(*) AS n FROM bank_txns")["n"]
         for r in rows:
-            store.x("INSERT OR IGNORE INTO bank_txns (account, date, description, amount, balance, origin) "
-                    "VALUES (?, ?, ?, ?, ?, ?)", account, r["date"], r["description"], r["amount"], r["balance"], origin)
-        new = store.one("SELECT total_changes() AS n")["n"] - before
+            store.x("INSERT INTO bank_txns (account, date, description, amount, balance, origin, category, receipt) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (account, date, description, amount, balance) "
+                    "DO UPDATE SET category = excluded.category, receipt = excluded.receipt",
+                    account, r["date"], r["description"], r["amount"], r["balance"], origin, r.get("category"),
+                    r.get("receipt"))
+        new = store.one("SELECT COUNT(*) AS n FROM bank_txns")["n"] - before
     return {"rows": len(rows), "new": new}
 
 
 def sync_budget(store, budget_db):
-    """Copy transactions from budget.db (read-only)."""
-    src = sqlite3.connect(f"file:{budget_db}?mode=ro", uri=True)
+    """Copy transactions from budget.db (read-only), with their category and whether a receipt is expected.
+    budget replaces its categories table whole on every categorize or upload: the busy timeout waits that out."""
+    src = sqlite3.connect(f"file:{budget_db}?mode=ro", uri=True, timeout=30)
     try:
-        rows = [{"date": d, "description": desc, "amount": amt, "balance": bal, "account": acct}
-                for acct, d, desc, amt, bal in src.execute(
-                    "SELECT account, date, description, amount, balance FROM transactions")]
+        receipt_of = {}
+        if src.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'categories'").fetchone():
+            receipt_of = dict(src.execute("SELECT name, receipt FROM categories"))
+        cols = {r[1] for r in src.execute("PRAGMA table_info(transactions)")}
+        category = "category" if "category" in cols else "NULL"
+        rows = [{"date": d, "description": desc, "amount": amt, "balance": bal, "account": acct, "category": cat,
+                 "receipt": receipt_of.get(cat, "expected") if cat else None}
+                for acct, d, desc, amt, bal, cat in src.execute(
+                    f"SELECT account, date, description, amount, balance, {category} FROM transactions")]
     finally:
         src.close()
     total = {"rows": 0, "new": 0}
@@ -63,7 +78,7 @@ def candidates(store, receipt, bank_rows=None):
         "SELECT * FROM bank_txns WHERE id NOT IN (SELECT bank_id FROM reconcile_matches)")
     out = []
     for b in rows:
-        if b["amount"] != -receipt["total"]:
+        if b["amount"] != -receipt["total"] or b.get("receipt") == "never":
             continue
         bd = date.fromisoformat(b["date"])
         if not d - timedelta(days=DAYS_BEFORE) <= bd <= d + timedelta(days=DAYS_AFTER):
@@ -103,7 +118,16 @@ def report(store, since=None):
     since = since or (date.today() - timedelta(days=120)).isoformat()
     receipts = store.q("SELECT * FROM receipts WHERE status = 'approved' AND (purchase_date IS NULL OR purchase_date >= ?) "
                        "AND id NOT IN (SELECT receipt_id FROM reconcile_matches) ORDER BY purchase_date DESC", since)
-    bank = store.q("SELECT id, date, description, amount, account FROM bank_txns WHERE amount < 0 AND date >= ? "
-                   "AND id NOT IN (SELECT bank_id FROM reconcile_matches) ORDER BY date DESC", since)
+    bank = store.q("SELECT id, date, description, amount, account, category FROM bank_txns WHERE amount < 0 "
+                   "AND date >= ? AND receipt IS NOT 'never' AND id NOT IN (SELECT bank_id FROM reconcile_matches) "
+                   "ORDER BY date DESC", since)
     matched = store.q("SELECT receipt_id, bank_id, method FROM reconcile_matches ORDER BY at DESC")
     return receipts, bank, matched
+
+
+def never_receipt(store, since=None):
+    """Money-out charges budget says never come with a receipt, left out of the lists: {count, by_category}."""
+    since = since or (date.today() - timedelta(days=120)).isoformat()
+    rows = store.q("SELECT category, COUNT(*) AS n FROM bank_txns WHERE amount < 0 AND date >= ? AND receipt = 'never' "
+                   "GROUP BY category ORDER BY n DESC, category", since)
+    return {"count": sum(r["n"] for r in rows), "by_category": {r["category"]: r["n"] for r in rows}}

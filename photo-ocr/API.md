@@ -68,6 +68,9 @@ Receipt summary:
 
 `POST /api/receipts/{id}/reparse` → `{"status": "pending"}`
 
+`GET /api/reconcile` also has `bank_no_receipt` `{"count", "by_category": {category: n}}`: money-out charges
+left out of `bank_unmatched` because budget's `categories` table says that category never has a receipt.
+
 A receipt's `auto_removed` lists `[{name, price}]` lines taken out as its store's non-items (README, Lines a store
 prints that aren't items). `POST /api/receipts/{id}/put-back` `{"name"}` puts one back on the receipt and stops
 the store taking it out.

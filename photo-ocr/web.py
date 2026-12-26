@@ -351,7 +351,8 @@ class App:
 
     def get_reconcile(self, m, q, b, h):
         receipts, bank, matched = reconcile.report(self.s.store, q.get("since"))
-        return 200, {"receipts_unmatched": [self.s.summary(r) for r in receipts], "bank_unmatched": bank, "matched": matched}
+        return 200, {"receipts_unmatched": [self.s.summary(r) for r in receipts], "bank_unmatched": bank, "matched": matched,
+                     "bank_no_receipt": reconcile.never_receipt(self.s.store, q.get("since"))}
 
     def reconcile_match(self, m, q, b, h):
         data = self.json(b)

@@ -1243,3 +1243,47 @@ def test_non_items_are_learned_from_receipts_approved_before(api, model):
 def test_the_review_page_lists_lines_taken_out(api):
     page = api("GET", "/review/1")[1].decode()
     assert "function removedNote()" in page and "/put-back" in page
+
+
+def make_budget_db_with_categories(path, rows, categories):
+    """budget.db as budget writes it since its categories table (budget commit 862c3cb)."""
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE IF NOT EXISTS transactions (account TEXT, date TEXT, description TEXT, amount INTEGER, "
+                "balance INTEGER, category TEXT)")
+    con.execute("DELETE FROM transactions")
+    con.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?)", rows)
+    con.execute("CREATE TABLE IF NOT EXISTS categories (name TEXT PRIMARY KEY, "
+                "receipt TEXT NOT NULL CHECK (receipt IN ('expected', 'never')))")
+    con.execute("DELETE FROM categories")
+    con.executemany("INSERT INTO categories VALUES (?, ?)", categories.items())
+    con.commit()
+    con.close()
+
+
+def test_charges_that_never_have_a_receipt_are_left_out(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    rows = [("checking", "2026-10-13", "GIANT EAGLE #4 PURCHASE MENTOR OH", -719, 9281, "Groceries"),
+            ("checking", "2026-10-13", "SPOTIFY USA", -719, 8562, "Spotify"),  # the receipt's amount and date too
+            ("checking", "2026-10-14", "PROG DIRECT INS", -9800, -1238, "Car Insurance"),
+            ("checking", "2026-10-15", "SOME NEW SHOP", -1234, -2472, None),  # no category: may need a receipt
+            ("checking", "2026-10-16", "Online Banking transfer", 5000, 2528, "Transfer")]  # money in: never listed
+    make_budget_db_with_categories(api.svc.budget_db, rows, {"Groceries": "expected", "Spotify": "never",
+                                                             "Car Insurance": "never", "Transfer": "never"})
+    api.svc.create_receipt([("r.png", png(1))])  # Giant Eagle, $7.19, 2026-10-12
+    api.svc.parse_pending()
+    api.svc.edit(1, {"approve": True})
+    assert api("POST", "/api/reconcile/run", {})[1] == {"matched": 1, "bank_rows": 5, "bank_new": 5}
+    rec = api("GET", "/api/reconcile")[1]
+    giant = api.svc.store.one("SELECT id FROM bank_txns WHERE description LIKE 'GIANT EAGLE%'")["id"]
+    assert [m["bank_id"] for m in rec["matched"]] == [giant]  # not Spotify, the same amount and date
+    assert [b["description"] for b in rec["bank_unmatched"]] == ["SOME NEW SHOP"]
+    assert rec["bank_no_receipt"] == {"count": 2, "by_category": {"Car Insurance": 1, "Spotify": 1}}
+
+    # budget's rules change (the new shop becomes a subscription): taken afresh on the next run, nothing doubled
+    rows[3] = rows[3][:5] + ("Subscriptions",)
+    make_budget_db_with_categories(api.svc.budget_db, rows, {"Groceries": "expected", "Spotify": "never",
+                                                             "Car Insurance": "never", "Transfer": "never",
+                                                             "Subscriptions": "never"})
+    assert api("POST", "/api/reconcile/run", {})[1] == {"matched": 0, "bank_rows": 5, "bank_new": 0}
+    rec = api("GET", "/api/reconcile")[1]
+    assert rec["bank_unmatched"] == [] and rec["bank_no_receipt"]["count"] == 3
