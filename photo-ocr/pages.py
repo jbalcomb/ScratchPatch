@@ -186,6 +186,7 @@ BODIES["review"] = ("Review", """
   <option value="status=parsed">Receipts that need a look</option><option value="products">Products to check</option>
   <option value="status=pending">Receipts pending</option><option value="status=failed">Receipts failed</option>
   <option value="status=approved">Receipts approved</option><option value="">All receipts</option>
+  <option value="duplicates">Possible duplicates</option>
 </select></div>
 <div id="list" style="margin-top:12px"></div>
 <script>
@@ -198,6 +199,15 @@ async function load() {
       <span class="muted">${p.suspect.length ? 'check ' + p.suspect.join(', ') : ''}</span></span>
       <span class="tag ${p.bucket}">${p.bucket === 'retake' ? 'retake photo' : p.bucket}</span></div></a>`).join('')
       || '<p class="muted">No products to check.</p>';
+    return;
+  }
+  if ($('#filter').value === 'duplicates') {
+    const d = await api('/api/receipts/duplicates');
+    $('#list').innerHTML = d.groups.map(g => `<div class="card"><b>${esc(g[0].merchant || '')} · ${esc(g[0].purchase_date || '')}
+      · ${money(g[0].total)}</b>: ${g.length} receipts, the same store, date and total<br>`
+      + g.map(x => `<a href="/review/${x.id}">#${x.id}</a> <span class="muted">${esc(x.status)}${x.created_at ? ', added '
+        + esc(x.created_at.slice(0, 10)) : ''}</span>`).join(' · ') + '</div>').join('')
+      || '<p class="muted">No receipts share a store, date and total.</p>';
     return;
   }
   const r = await api('/api/receipts?limit=100&' + $('#filter').value);
@@ -238,7 +248,7 @@ async function load() {
     + (r.status === 'pending' ? '<p class="msg">Reading… this page updates when it is done.</p>' : '')
     + (r.error ? `<p class="msg bad">${esc(r.error)}</p>` : '')
     + (r.bucket === 'retake' ? '<p class="msg bad">The total or date couldn\\'t be read: add a new photo below, or type them in.</p>' : '')
-    + twiceAlert() + removedNote()
+    + duplicateAlert() + twiceAlert() + removedNote()
     + FIELDS.map(([f, l]) => `<div class="${sus.has(f) ? 'suspect' : ''}"><label for="f_${f}">${l}${dis[f] ? ' · engines read: '
       + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + ((f === 'total' || f === 'tax') ? money(v) : v)).join(', ')) : ''}</label>
       <input id="f_${f}" value="${esc(val(f, r[f]))}" ${f === 'total' || f === 'tax' ? 'inputmode="decimal"' : ''}>${f === 'purchase_date' ? dateChoices() : ''}</div>`).join('')
@@ -274,6 +284,10 @@ async function load() {
     b.textContent = 'Removed: approve to keep it that way';
     usedFixes = [{name: b.dataset.name, price: Number(b.dataset.price)}];  // logged as found by the suggestion
   });
+  if ($('#deldup')) $('#deldup').onclick = async () => {
+    if (!confirm('Delete this receipt (the other copy stays)?')) return;
+    try { await api('/api/receipts/' + id, {method: 'DELETE'}); location.href = '/review'; } catch (e) { say(e.message, true); }
+  };
   document.querySelectorAll('.putback').forEach(b => b.onclick = async () => {
     b.disabled = true;
     try { await api(`/api/receipts/${id}/put-back`, {json: {name: b.dataset.name}}); await load();
@@ -291,6 +305,15 @@ async function load() {
   bind(); sum();
 }
 let usedFixes = [];
+function duplicateAlert() {
+  // the same store, date and total as another receipt: most likely the same receipt scanned again
+  const c = (r.checks || []).find(c => c.name === 'duplicate' && c.duplicates);
+  if (!c || r.status === 'approved') return '';
+  return '<div class="msg bad" id="duplicate"><b>Possibly the same receipt as '
+    + c.duplicates.map(n => `<a href="/review/${n}">#${n}</a>`).join(', ')
+    + '</b> (same store, date and total). If it is, delete this one; if it is another purchase, approve it.'
+    + '<div class="row" style="margin-top:6px"><button class="danger" id="deldup">Delete this one</button></div></div>';
+}
 function removedNote() {
   // lines this store prints that aren't items, taken out before the checks (learned when you removed them before)
   const gone = r.auto_removed || [];

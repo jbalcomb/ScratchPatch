@@ -73,6 +73,10 @@ back) → `{"id", "marked", "marked_before"}` (charges with the same description
 /api/reconcile` lists marked ones as `bank_marked_no_receipt`. Charges whose budget category never has a receipt
 (budget's `categories` table) are simply not in `bank_unmatched`.
 
+`GET /api/receipts/duplicates` → `{"groups": [[receipt summary, ...], ...]}`: receipts sharing a store, date and
+total. A receipt read like one already stored carries a `duplicate` check, `{"name": "duplicate", "ok": false,
+"duplicates": [ids], "detail"}`, and goes to review.
+
 A receipt's `auto_removed` lists `[{name, price}]` lines taken out as its store's non-items (README, Lines a store
 prints that aren't items). `POST /api/receipts/{id}/put-back` `{"name"}` puts one back on the receipt and stops
 the store taking it out.

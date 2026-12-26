@@ -153,6 +153,15 @@ page and in the sum check's detail (so TaskDeck's result shows it). It only offe
 order (month or day first); a store with none yet sends the receipt to review with a button per reading, and
 approving it teaches the store.
 
+### The same receipt scanned again
+
+A receipt read with the same store (however its name was read), date and total as one already stored is not
+saved by itself: it goes to review with a *duplicate* check, and its page says "Possibly the same receipt as
+#83" with *Delete this one* (approve it instead if it is another purchase). *Possible duplicates* in the Review
+list shows every group of receipts sharing a store, date and total, including ones from before this check. When a
+duplicate is already matched to the bank charge, delete the later copy: the next *Match* gives the charge to the
+one kept.
+
 ### Lines a store prints that aren't items
 
 Some stores print lines with an amount that aren't items (Meijer's SPECIALS and MEIJER SAVINGS, a department

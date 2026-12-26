@@ -87,6 +87,7 @@ class App:
             ("GET", r"/api/errors", lambda m, q, b, h: (200, self.s.error_report())),
             ("POST", r"/api/receipts", self.post_receipt),
             ("GET", r"/api/receipts", self.get_receipts),
+            ("GET", r"/api/receipts/duplicates", lambda m, q, b, h: (200, {"groups": self.s.possible_duplicates()})),
             ("GET", r"/api/receipts/(\d+)", lambda m, q, b, h: (200, self.s.receipt(int(m[1])))),
             ("POST", r"/api/receipts/(\d+)", lambda m, q, b, h: (200, self.s.edit(int(m[1]), self.json(b)))),
             ("DELETE", r"/api/receipts/(\d+)", self.delete_receipt),

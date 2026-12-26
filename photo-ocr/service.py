@@ -358,6 +358,10 @@ class Service:
         store_name = rec["store"] if isinstance(rec["store"], str) else None
         known = self.store.one("SELECT * FROM stores WHERE norm_name = ?", norm_store(store_name)) if store_name else None
         location = (primary["parsed"].get("location") if isinstance(primary["parsed"], dict) else None) or (known or {}).get("location")
+        dup = self._duplicate_check(rid, known["name"] if known else store_name, rec["date"], rec["total"])
+        if dup:  # the same receipt scanned again, most likely: a person decides, it isn't saved by itself
+            a["checks"].append(dup)
+            a["bucket"] = "review" if a["bucket"] == "auto" else a["bucket"]
         status = "approved" if a["bucket"] == "auto" else "parsed"
         with self.store.tx():
             self.store.x("DELETE FROM receipt_items WHERE receipt_id = ?", rid)
@@ -537,6 +541,9 @@ class Service:
                 "items": [{"name": i["raw_text"], "price": dollars(i["line_total"])} for i in self.store.q(
                     "SELECT raw_text, line_total FROM receipt_items WHERE receipt_id = ? ORDER BY position", rid)]}
         found = checks.assess(now_, {}, self.known_stores())["checks"]
+        dup = self._duplicate_check(rid, r["merchant"], r["purchase_date"], r["total"])
+        if dup:
+            found.append(dup)
         self.store.x("UPDATE receipts SET checks = ? WHERE id = ?", json.dumps(found), rid)
 
     # ---- lines a store prints that aren't items (SPECIALS, a department heading), learned in review
@@ -637,6 +644,35 @@ class Service:
             self.store.x("UPDATE receipts SET auto_removed = ? WHERE id = ?", json.dumps(rest) if rest else None, rid)
             self._recheck(rid)
         return self.receipt(rid)
+
+    # ---- the same receipt scanned again
+
+    def _same_receipts(self, rid, merchant, day, total):
+        """Other receipts with the same store (however its name was read), date and total, oldest first."""
+        if not merchant or not day or total is None:
+            return []
+        key = self._store_key(merchant)
+        rows = self.store.q("SELECT id, merchant FROM receipts WHERE id != ? AND purchase_date = ? AND total = ? "
+                            "AND status != 'failed' ORDER BY id", rid, day, total)
+        return [r["id"] for r in rows if self._store_key(r["merchant"]) == key]
+
+    def _duplicate_check(self, rid, merchant, day, total):
+        same = self._same_receipts(rid, merchant, day, total)
+        if not same:
+            return None
+        return {"name": "duplicate", "ok": False, "duplicates": same,
+                "detail": "possibly the same receipt as " + ", ".join(f"#{n}" for n in same)
+                          + " (same store, date and total)"}
+
+    def possible_duplicates(self):
+        """Groups of receipts with the same store, date and total: [[summary, ...], ...], newest group first."""
+        groups = {}
+        for r in self.store.q("SELECT * FROM receipts WHERE status != 'failed' AND purchase_date IS NOT NULL AND "
+                              "total IS NOT NULL AND merchant IS NOT NULL ORDER BY id"):
+            groups.setdefault((self._store_key(r["merchant"]), r["purchase_date"], r["total"]), []).append(r)
+        found = [g for g in groups.values() if len(g) > 1]
+        found.sort(key=lambda g: g[0]["purchase_date"], reverse=True)
+        return [[self.summary(r) for r in g] for g in found]
 
     def _primary_run(self, r):
         """The reading a receipt's fields came from: its engine's latest run with JSON."""

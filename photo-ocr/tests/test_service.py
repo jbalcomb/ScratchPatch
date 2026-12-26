@@ -122,7 +122,8 @@ def test_capture_parse_review_approve(tmp_path, model):
     assert {f["field"] for f in fixes} == {"merchant", "items"}
     assert svc.known_stores() == {"gianteagle4": None, "gianteagle": None}
 
-    # The same store next time: everything checks out, so it's saved without review.
+    # The same store next time (another purchase): everything checks out, so it's saved without review.
+    model.receipt = dict(RECEIPT, total=8.19, items=RECEIPT["items"] + [{"name": "GUM", "price": 1.00}])
     rid2 = capture(svc, 3)
     svc.parse_pending()
     r2 = svc.receipt(rid2)
@@ -1383,3 +1384,42 @@ def test_automatic_matches_are_worked_out_again_and_hand_matches_stay(api, tmp_p
     got = {m["receipt_id"]: (m["bank_id"], m["method"]) for m in api("GET", "/api/reconcile")[1]["matched"]}
     assert got == {81: (meijer, "auto"), 90: (wm, "manual")}
     assert api("POST", "/api/reconcile/run", {})[1]["matched"] == 0  # nothing new
+
+
+def test_a_receipt_scanned_again_goes_to_review(api, model):
+    svc = api.svc
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    api("POST", "/api/receipts/1", {"approve": True})  # Giant Eagle is a known store from now on
+    svc.create_receipt([("b.png", png(2))])  # the same receipt, photographed again (another picture)
+    svc.parse_pending()
+    r = api("GET", "/api/receipts/2")[1]
+    dup = next(c for c in r["checks"] if c["name"] == "duplicate")
+    assert (r["status"], r["bucket"]) == ("parsed", "review")  # not saved by itself
+    assert dup == {"name": "duplicate", "ok": False, "duplicates": [1],
+                   "detail": "possibly the same receipt as #1 (same store, date and total)"}
+    # Save runs the checks again: still there
+    r = api("POST", "/api/receipts/2", {"note": "x"})[1]
+    assert any(c["name"] == "duplicate" for c in r["checks"])
+    # another spelling of the store is the same store
+    model.receipt = dict(RECEIPT, store="GIANT EAGLE #4")
+    svc.store.x("INSERT OR IGNORE INTO stores (norm_name, name) VALUES ('gianteagle4', 'Giant Eagle')")
+    svc.create_receipt([("c.png", png(3))])
+    svc.parse_pending()
+    assert next(c for c in svc.receipt(3)["checks"] if c["name"] == "duplicate")["duplicates"] == [1, 2]
+    groups = api("GET", "/api/receipts/duplicates")[1]["groups"]
+    assert [[x["id"] for x in g] for g in groups] == [[1, 2, 3]]
+    assert "function duplicateAlert()" in api("GET", "/review/2")[1].decode()
+
+
+def test_another_total_is_not_a_duplicate(api, model):
+    svc = api.svc
+    svc.create_receipt([("a.png", png(1))])
+    svc.parse_pending()
+    api("POST", "/api/receipts/1", {"approve": True})
+    model.receipt = dict(RECEIPT, total=8.19, items=RECEIPT["items"] + [{"name": "GUM", "price": 1.00}])
+    svc.create_receipt([("b.png", png(2))])
+    svc.parse_pending()
+    r = svc.receipt(2)
+    assert not any(c["name"] == "duplicate" for c in r["checks"]) and r["status"] == "approved"
+    assert api("GET", "/api/receipts/duplicates")[1]["groups"] == []
