@@ -118,7 +118,7 @@ Each month in the window, newest first; the Month column (`2026-11`) is for a fi
   again (*paid 3/20/2027 for 4/15/2027* when paid early), or, when its last due date is before the bank data
   starts, *next due 4/15/2027 (the 4/15/2026 payment is from before the bank data starts)*.
 * **Spending**: each weekly line week by week; the month's target is Weekly × the Wednesdays in the month.
-* **Not on SnapShot**: every other expense, grouped by category (or by merchant when no rule matches). *Repeats*
+* **Not on SnapShot**: every other expense, grouped by category (or by store when no rule matches), with the stores it was bought at (the store from budget's `stores.tsv`, else the start of the description). *Repeats*
   means it was also charged in 2 of the 3 months before. Transfers, ATM moves to Cash, income and Exceptions are
   left out.
 * **Disputed** and **Set aside**: the Exceptions tab's charges in the month.

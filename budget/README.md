@@ -36,6 +36,7 @@ Default locations (all under `~/budget/` unless `BUDGET_HOME` is set):
 | Backups made by undo/rebuild | `~/budget/backups/` (newest 10) | |
 | Rules | `budget/rules.txt` in this repo | `--rules` or `BUDGET_RULES` |
 | Receipts | `budget/receipts.tsv`, next to the rules | `--receipts` or `BUDGET_RECEIPTS` |
+| Stores | `budget/stores.tsv`, next to the rules | `--stores` or `BUDGET_STORES` |
 | Suggestions | `budget/rules_suggested.txt`; in Docker, `~/budget/rules_suggested.txt` | `--suggestions` or `BUDGET_SUGGESTIONS` |
 
 **Accounts.** A file directly in `drop/` is `checking`; `drop/bills/` and `drop/savings/` are those accounts.
@@ -88,6 +89,22 @@ python budget/budget.py categorize     # re-applies rules.txt to every stored ro
 Transactions no rule matches are grouped by merchant and written to `rules_suggested.txt`, one suggested line
 each. They are **never applied automatically**: copy the lines you agree with into `rules.txt` (fix the category
 or shorten the pattern first if needed) and run `categorize`.
+
+### Which store a transaction is
+
+`stores.tsv` turns the many ways a store is written into one name: `WAL-MART #3608`, `WM SUPERCENTER` and a
+receipt's `Walmart Supercenter` are all **Walmart**. Tab-separated, header `pattern	store`, tried in order,
+first match wins. Both sides are compared as a *key*: uppercased, letters and digits only (`Giant-Eagle #1` is
+`GIANTEAGLE1`), and a pattern matches when its key is anywhere in the text's key. A pattern needs at least 3
+letters or digits; put a more specific one before a shorter one it contains.
+
+`categorize` (and every upload) sets `transactions.store` from it (NULL when nothing matches; the feed has it
+as `store`), and writes the list into the `stores` table, replacing it whole, for photo-ocr to apply the same
+patterns to the store names on receipts:
+
+```
+stores (position INTEGER PRIMARY KEY, pattern TEXT, key TEXT, store TEXT)   -- first position first
+```
 
 ### Which categories come with a receipt
 

@@ -70,6 +70,16 @@ CREATE TABLE IF NOT EXISTS categories (
     name    TEXT PRIMARY KEY,           -- exactly as in transactions.category
     receipt TEXT NOT NULL CHECK (receipt IN ('expected', 'never'))
 );
+-- Which store a bank description or a receipt's store name is (stores.tsv), in order: the first whose key is
+-- in the text's key wins. A key is the text uppercased, letters and digits only ("Giant-Eagle #4" -> GIANTEAGLE4).
+-- Read by photo-ocr for receipts; transactions.store is the same list applied to the bank descriptions.
+-- Replaced whole by every categorize.
+CREATE TABLE IF NOT EXISTS stores (
+    position INTEGER PRIMARY KEY,       -- 1 = first tried
+    pattern  TEXT NOT NULL,             -- as written in stores.tsv
+    key      TEXT NOT NULL,             -- the pattern's key
+    store    TEXT NOT NULL
+);
 """
 
 # The watcher and the upload page run in one process; one import at a time.
@@ -248,8 +258,11 @@ def connect(db_path):
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     db = sqlite3.connect(db_path, timeout=30)
     db.executescript(SCHEMA)
-    if "import_id" not in [c[1] for c in db.execute("PRAGMA table_info(transactions)")]:
+    cols = [c[1] for c in db.execute("PRAGMA table_info(transactions)")]
+    if "import_id" not in cols:
         db.execute("ALTER TABLE transactions ADD COLUMN import_id INTEGER")
+    if "store" not in cols:  # the store it was bought at (stores.tsv); NULL when no pattern matches
+        db.execute("ALTER TABLE transactions ADD COLUMN store TEXT")
     adopt_legacy_rows(db, Path(db_path).parent)
     return db
 
@@ -492,11 +505,62 @@ def write_categories(db, receipts):
         db.executemany("INSERT INTO categories (name, receipt) VALUES (?, ?)", sorted(receipts.items()))
 
 
-def categorize(db, rules):
-    """Re-apply the rules to every row, so edits to rules.txt take effect. Returns the uncategorized count."""
+def stores_path(rules_path):
+    """stores.tsv lives next to rules.txt."""
+    return Path(rules_path).parent / "stores.tsv"
+
+
+def store_key(text):
+    """Uppercased, letters and digits only: 'Wal-Mart #3608' -> 'WALMART3608', 'GetGo' and 'GET GO' -> 'GETGO'."""
+    return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+
+
+def load_stores(path):
+    """stores.tsv: a `pattern<TAB>store` header, then one pattern per line, tried in order. Lines starting with #
+    are comments. -> [(pattern, key, store)]. A missing file is no stores."""
+    out, header, seen = [], None, {}
+    if not Path(path).exists():
+        return out
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = [c.strip() for c in line.split("\t")]
+        if header is None:
+            if cells[:2] != ["pattern", "store"]:
+                raise ValueError(f"{path}:{n}: the first line must be 'pattern<TAB>store', got {line!r}")
+            header = cells
+            continue
+        if len(cells) < 2 or not cells[1] or len(store_key(cells[0])) < 3:
+            raise ValueError(f"{path}:{n}: expected 'PATTERN<TAB>Store' with at least 3 letters or digits in "
+                             f"the pattern, got {line!r}")
+        key = store_key(cells[0])
+        if key in seen:
+            raise ValueError(f"{path}:{n}: {cells[0]!r} is the same pattern as line {seen[key]}")
+        seen[key] = n
+        out.append((cells[0], key, cells[1]))
+    return out
+
+
+def store_of(stores, text):
+    """The store a bank description or a receipt's store name is, or None."""
+    k = store_key(text)
+    return next((store for _, key, store in stores if key in k), None)
+
+
+def write_stores(db, stores):
+    """Replace the stores table with stores.tsv, in one transaction."""
+    with db:
+        db.execute("DELETE FROM stores")
+        db.executemany("INSERT INTO stores (position, pattern, key, store) VALUES (?, ?, ?, ?)",
+                       [(i, p, k, s) for i, (p, k, s) in enumerate(stores, 1)])
+
+
+def categorize(db, rules, stores=()):
+    """Re-apply the rules (and the store list) to every row, so edits take effect. Returns the uncategorized
+    count."""
     rows = db.execute("SELECT id, description, account, amount FROM transactions").fetchall()
-    db.executemany("UPDATE transactions SET category = ? WHERE id = ?",
-                   [(match(rules, d, a, n), i) for i, d, a, n in rows])
+    db.executemany("UPDATE transactions SET category = ?, store = ? WHERE id = ?",
+                   [(match(rules, d, a, n), store_of(stores, d), i) for i, d, a, n in rows])
     db.commit()
     return db.execute("SELECT COUNT(*) FROM transactions WHERE category IS NULL").fetchone()[0]
 
@@ -509,7 +573,7 @@ def feed(db, since=None):
         date, balance = db.execute("SELECT date, balance FROM transactions WHERE account = ?"
                                    " ORDER BY date DESC, id DESC LIMIT 1", (account,)).fetchone()
         accounts[account] = {"balance": balance, "as_of": date}
-    cols = ("account", "date", "description", "amount", "balance", "category")
+    cols = ("account", "date", "description", "amount", "balance", "category", "store")
     rows = db.execute(f"SELECT {', '.join(cols)} FROM transactions WHERE date >= ? ORDER BY date, id",
                       (since or "0000-00-00",)).fetchall()
     return {"accounts": accounts, "transactions": [dict(zip(cols, r)) for r in rows]}
@@ -601,8 +665,10 @@ def suggest(db, rules, suggestions_path, llm_url=None, llm_key=None, llm_model=N
 def refresh(db, args):
     rules = load_rules(args.rules)
     receipts = load_receipts(getattr(args, "receipts", None) or receipts_path(args.rules))
-    left = categorize(db, rules)
+    stores = load_stores(getattr(args, "stores", None) or stores_path(args.rules))
+    left = categorize(db, rules, stores)
     write_categories(db, receipts)
+    write_stores(db, stores)
     unlisted = sorted({r[1] for r in rules} - set(receipts))
     if unlisted:
         print(f"not in receipts.tsv (counted as receipt expected): {', '.join(unlisted)}")
@@ -734,6 +800,8 @@ def build_parser():
     p.add_argument("--rules", default=os.environ.get("BUDGET_RULES", DEFAULT_RULES))
     p.add_argument("--receipts", default=os.environ.get("BUDGET_RECEIPTS"),
                    help="receipts.tsv (default: next to the rules file)")
+    p.add_argument("--stores", default=os.environ.get("BUDGET_STORES"),
+                   help="stores.tsv (default: next to the rules file)")
     p.add_argument("--suggestions", default=os.environ.get("BUDGET_SUGGESTIONS", DEFAULT_SUGGESTIONS))
     # BUDGET_LLM_* wins; the shared LLM_* names in ~/.config/secrets.env are the fallback.
     p.add_argument("--llm-url", default=os.environ.get("BUDGET_LLM_URL") or os.environ.get("LLM_URL"),

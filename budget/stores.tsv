@@ -1,0 +1,25 @@
+# Which store a bank description or a receipt's store name is. Used by budget (the store of each transaction)
+# and by photo-ocr (to match a receipt to its bank charge).
+# One line per pattern: PATTERN<TAB>Store. Tried in order, first match wins. Case, spaces and punctuation are
+# ignored on both sides ("GIANT-EAGLE #1", "Giant Eagle" and "GiantEagle" are all GIANTEAGLE), so a pattern
+# matches anywhere in the text once both are letters and digits only. A pattern needs 3 or more of them.
+# Put a longer, more specific pattern before a shorter one it contains (SHARON SPEEDW before SPEEDWAY).
+pattern	store
+WAL-MART	Walmart
+WM SUPERCENTER	Walmart
+MURPHY	Murphy USA
+MEIJER	Meijer
+GIANT EAGLE	Giant Eagle
+GET GO	GetGo
+SHEETZ	Sheetz
+SUNOCO	Sunoco
+SHARON SPEEDW	Sharon Speedway
+SPEEDWAY	Speedway
+BEST BUY	Best Buy
+HAPPY DOG	Happy Dog
+JOEY'S ITALI	Joey's Italian
+NOBLE BEAST	Noble Beast
+CELLULAR SALES	Cellular Sales
+USPS	USPS
+POSTAL SERVICE	USPS
+AMAZON	Amazon

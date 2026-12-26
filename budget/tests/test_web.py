@@ -110,7 +110,7 @@ def test_transactions_feed(tmp_path):
     assert everything["accounts"] == {"checking": {"balance": 129000, "as_of": "2026-01-05"}}
     assert len(everything["transactions"]) == 4
     assert [t["date"] for t in recent["transactions"]] == ["2026-01-03", "2026-01-05"]
-    assert set(recent["transactions"][0]) == {"account", "date", "description", "amount", "balance", "category"}
+    assert set(recent["transactions"][0]) == {"account", "date", "description", "amount", "balance", "category", "store"}
     assert bad == 400
 
 

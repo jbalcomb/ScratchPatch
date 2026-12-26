@@ -451,3 +451,41 @@ def test_empty_export_is_acknowledged_and_stores_nothing(tmp_path):
     assert len(rows(tmp_path / "b.db")) == len(before) + 1
     assert matches(tmp_path)[0]["text"].startswith("Your account had no transactions")
     assert not budget.is_empty_export(EXPORT.encode())
+
+
+def test_categorize_gives_each_transaction_its_store(tmp_path):
+    (tmp_path / "stores.tsv").write_text("pattern\tstore\nSHARON SPEEDW\tSharon Speedway\nSPEEDWAY\tSpeedway\n"
+                                         "WAL-MART\tWalmart\nWM SUPERCENTER\tWalmart\nGIANT EAGLE\tGiant Eagle\n")
+    args = args_for(tmp_path)
+    db = budget.connect(args.db)
+    with db:
+        for i, d in enumerate(["WAL-MART #3608 02/14 PURCHASE MADISON OH", "WM SUPERCENTER 12/23 PURCHASE ASHTABULA OH",
+                               "GIANT-EAGLE #1 12/21 PURCHASE LAKE OH", "SQ *SHARON SPEEDW 10/10 PURCHASE Burghill OH",
+                               "SPEEDWAY 45436 10/11 PURCHASE MENTOR OH", "NETFLIX.COM"]):
+            db.execute("INSERT INTO transactions (account, date, description, amount, balance, added_at) "
+                       "VALUES ('checking', '2026-12-01', ?, -100, ?, 'now')", (d, i))
+    budget.cmd_categorize(args)
+    db = sqlite3.connect(tmp_path / "b.db")
+    assert [s for (s,) in db.execute("SELECT store FROM transactions ORDER BY id")] == [
+        "Walmart", "Walmart", "Giant Eagle", "Sharon Speedway", "Speedway", None]
+    assert db.execute("SELECT position, key, store FROM stores WHERE position <= 2").fetchall() == [
+        (1, "SHARONSPEEDW", "Sharon Speedway"), (2, "SPEEDWAY", "Speedway")]
+    stores = budget.load_stores(tmp_path / "stores.tsv")
+    # A receipt's store name, as photo-ocr reads it, comes out the same.
+    assert [budget.store_of(stores, r) for r in ("Walmart Supercenter", "Wal-Mart", "GiantEagle", "Sharon Speedway")] \
+        == ["Walmart", "Walmart", "Giant Eagle", "Sharon Speedway"]
+    (tmp_path / "stores.tsv").write_text("pattern\tstore\nWM\tWalmart\n")
+    try:
+        budget.cmd_categorize(args)
+        raise AssertionError("should have refused")
+    except ValueError as e:
+        assert "stores.tsv:2" in str(e) and "3 letters" in str(e)
+
+
+def test_stores_tsv_knows_walmart_however_it_is_written():
+    stores = budget.load_stores(Path(budget.__file__).resolve().parent / "stores.tsv")
+    names = ["WAL-MART #3608 10/07 PURCHASE MADISON OH", "WM SUPERCENTER 12/07 PURCHASE MADISON OH", "Walmart",
+             "Walmart Supercenter", "WM Supercenter", "Wal-Mart Supercenter"]
+    assert {budget.store_of(stores, n) for n in names} == {"Walmart"}
+    assert budget.store_of(stores, "MURPHY7294ATWALMR 09/06 PURCHASE MADISON OH") == "Murphy USA"
+    assert budget.store_of(stores, "GetGo Cafe + Market") == budget.store_of(stores, "GET GO #3357 12/20") == "GetGo"

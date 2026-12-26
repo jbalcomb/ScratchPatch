@@ -388,6 +388,19 @@ def test_a_cash_reconciliation_is_its_own_line_in_reconcile(items):
     assert (line.status, line.amount) == ("+$47.00: cash on hand set to what was there (12/9)", 4700)
 
 
+def test_not_on_snapshot_names_each_store_once(items):
+    rows = data.parse_feed({"accounts": {}, "transactions": [
+        {"account": "checking", "date": "2026-12-03", "description": "WAL-MART #3608 12/03 PURCHASE MADISON OH",
+         "amount": -1000, "balance": 1, "category": "Hardware", "store": "Walmart"},
+        {"account": "checking", "date": "2026-12-07", "description": "WM SUPERCENTER 12/07 PURCHASE MADISON OH",
+         "amount": -500, "balance": 2, "category": "Hardware", "store": "Walmart"},
+        {"account": "checking", "date": "2026-12-08", "description": "ACE HARDWARE 12/08 PURCHASE",
+         "amount": -300, "balance": 3, "category": "Hardware"}]})
+    report = reconcile.reconcile(items, rows, date(2026, 12, 1))
+    line = next(l for l in report.section(reconcile.NOT_LISTED) if l.name == "Hardware")
+    assert line.status == "3× one-off (ACE HARDWARE, Walmart)"
+
+
 def test_cash_starts_at_zero_without_cash_tab_entries(items):
     tl = timeline.build([i for i in items if i.section != "transfer"], OCT)
     assert [r.balances["cash"] for r in tl.rows if r.account == "cash"][0] == 10000  # just the ATM withdrawal
