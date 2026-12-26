@@ -1277,7 +1277,7 @@ def test_charges_that_never_have_a_receipt_are_left_out(api, tmp_path):
     giant = api.svc.store.one("SELECT id FROM bank_txns WHERE description LIKE 'GIANT EAGLE%'")["id"]
     assert [m["bank_id"] for m in rec["matched"]] == [giant]  # not Spotify, the same amount and date
     assert [b["description"] for b in rec["bank_unmatched"]] == ["SOME NEW SHOP"]
-    assert rec["bank_no_receipt"] == {"count": 2, "by_category": {"Car Insurance": 1, "Spotify": 1}}
+    assert "bank_no_receipt" not in rec  # left out, not reported
 
     # budget's rules change (the new shop becomes a subscription): taken afresh on the next run, nothing doubled
     rows[3] = rows[3][:5] + ("Subscriptions",)
@@ -1286,7 +1286,7 @@ def test_charges_that_never_have_a_receipt_are_left_out(api, tmp_path):
                                                              "Subscriptions": "never"})
     assert api("POST", "/api/reconcile/run", {})[1] == {"matched": 0, "bank_rows": 5, "bank_new": 0}
     rec = api("GET", "/api/reconcile")[1]
-    assert rec["bank_unmatched"] == [] and rec["bank_no_receipt"]["count"] == 3
+    assert rec["bank_unmatched"] == []
 
 
 def test_a_charge_marked_as_having_no_receipt(api, tmp_path):

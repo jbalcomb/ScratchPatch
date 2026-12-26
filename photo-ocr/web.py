@@ -353,7 +353,6 @@ class App:
     def get_reconcile(self, m, q, b, h):
         receipts, bank, matched = reconcile.report(self.s.store, q.get("since"))
         return 200, {"receipts_unmatched": [self.s.summary(r) for r in receipts], "bank_unmatched": bank, "matched": matched,
-                     "bank_no_receipt": reconcile.never_receipt(self.s.store, q.get("since")),
                      "bank_marked_no_receipt": reconcile.marked_no_receipt(self.s.store, q.get("since"))}
 
     def reconcile_no_receipt(self, m, q, b, h):

@@ -24,13 +24,6 @@ def show_unmatched(ctx):
     rows = [("New bank charges from budget", str(ctx["run"].get("bank_new", 0))),
             ("Matched now", str(ctx["run"].get("matched", 0))),
              ("Receipts with no bank charge", str(len(receipts))), ("Bank charges with no receipt", str(len(bank)))]
-    never = data.get("bank_no_receipt") or {}
-    if never.get("count"):  # budget's categories that never come with a receipt (Spotify, car insurance, ...)
-        rows.append(("Left out: never have a receipt", f"{never['count']} · " + ", ".join(
-            f"{cat} {n}" for cat, n in (never.get("by_category") or {}).items())))
-    marked = data.get("bank_marked_no_receipt") or []
-    if marked:
-        rows.append(("Marked as no receipt by hand", str(len(marked))))
     rows += [(key, f"{value} · no bank charge") for key, value in map(receipt_row, receipts)]
     rows += [(f"Bank {b.get('date') or ''} {b.get('description') or ''}".strip(),
               " · ".join(p for p in (api.dollars(b.get("amount")), b.get("account") or "", "no receipt") if p))

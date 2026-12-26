@@ -243,7 +243,7 @@ set). `PHOTO_OCR_NOTE_ENGINE` picks the vision engine (default: the receipt engi
   approved receipt to a charge with the same amount, a similar merchant, and a bank date from one day before
   to five days after the purchase. Charges whose budget category never comes with a receipt (budget's
   `categories` table, `receipt = 'never'`: Spotify, car insurance, transfers, …) are never matched and not
-  listed as missing one, only counted; a category budget doesn't list, or none, still expects a receipt.
+  listed; a category budget doesn't list, or none, still expects a receipt.
   *No receipt* on a charge marks that charge only (a cash withdrawal, an online order): it leaves the list and is
   never matched, with *Undo* under "Marked as no receipt". Marking one like it again suggests a budget rule
   instead, which leaves such charges out every month.

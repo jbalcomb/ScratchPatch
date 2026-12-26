@@ -555,7 +555,7 @@ BODIES["reconcile"] = ("Reconcile", """
 <p class="muted">Bank charges come from the budget store; import bank exports there.</p>
 <div class="row"><button class="primary" id="run">Match</button></div>
 <div class="split" style="margin-top:10px"><div><h2>Receipts with no bank charge</h2><div id="receipts"></div></div>
-<div><h2>Charges with no receipt</h2><p class="muted" id="never"></p><div id="bank"></div>
+<div><h2>Charges with no receipt</h2><div id="bank"></div>
 <details id="marked_wrap" style="margin-top:10px"><summary id="marked_title">Marked as no receipt</summary><div id="marked"></div></details></div></div>
 <script>
 let sel = null;
@@ -564,9 +564,6 @@ async function load() {
   $('#receipts').innerHTML = r.receipts_unmatched.map(x => `<div class="card pickable" data-id="${x.id}"><div class="row"><span class="grow">
     <a href="/review/${x.id}">${esc(x.merchant || 'Receipt ' + x.id)}</a> · ${esc(x.purchase_date || '')}${x.source !== 'in-store' ? ' · ' + esc(x.source) : ''}</span><b>${money(x.total)}</b></div></div>`).join('')
     || '<p class="muted">None.</p>';
-  const nv = r.bank_no_receipt || {};
-  $('#never').textContent = nv.count ? `Left out, as budget's categories that never have a receipt: ${nv.count} (`
-    + Object.entries(nv.by_category || {}).map(([c, n]) => `${c} ${n}`).join(', ') + ').' : '';
   $('#bank').innerHTML = r.bank_unmatched.map(b => `<div class="card"><div class="row"><span class="grow">${esc(b.date)} · ${esc(b.description)}
     <span class="muted">(${esc(b.account || '')})</span></span><b>${money(-b.amount)}</b><button class="link" data-b="${b.id}">Match selected</button>
     <button class="noreceipt" data-b="${b.id}" title="This charge has no receipt (a cash withdrawal, an online order): leave it out">No receipt</button></div></div>`).join('')

@@ -125,14 +125,6 @@ def report(store, since=None):
     return receipts, bank, matched
 
 
-def never_receipt(store, since=None):
-    """Money-out charges budget says never come with a receipt, left out of the lists: {count, by_category}."""
-    since = since or (date.today() - timedelta(days=120)).isoformat()
-    rows = store.q("SELECT category, COUNT(*) AS n FROM bank_txns WHERE amount < 0 AND date >= ? AND receipt = 'never' "
-                   "GROUP BY category ORDER BY n DESC, category", since)
-    return {"count": sum(r["n"] for r in rows), "by_category": {r["category"]: r["n"] for r in rows}}
-
-
 def mark_no_receipt(store, bank_id, undo=False):
     """One charge marked by hand as having no receipt (a cash withdrawal, an online order), or the mark undone.
     Kept here, as a reconciliation decision about this charge; what kind of charge never has a receipt is
