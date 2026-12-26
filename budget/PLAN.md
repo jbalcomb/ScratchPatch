@@ -38,6 +38,8 @@ checking, bills checking, savings) and what's coming due, so the bills account d
   timeline** (upcoming bills and balances per account; see `taskdeck/docs/jobs/budget.md`).
 - Receipts: `receipts.tsv` says which categories never come with a receipt; `categorize` writes it into the
   store's `categories` table for photo-ocr's receipt reconciliation.
+- Stores: `stores.tsv` names the store of each transaction (`transactions.store`) and goes into the `stores`
+  table, so photo-ocr matches receipt store names with the same patterns.
 
 ## Next (candidates, one at a time)
 

@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, BANK, CASH, TRANSFER, Feed, Txn, add_months, cash_payments, cash_withdrawal, due_date, md, mdy, merchant,
+    ACCOUNT_LABELS, ATM, BANK, CASH, TRANSFER, Feed, Txn, add_months, cash_payments, cash_withdrawal, due_date, md, mdy,
     money, month_end,
     wednesdays,
 )
@@ -52,7 +52,7 @@ def income_names(items: list[Item]) -> set[str]:
 
 
 def _key(t: Txn) -> str:
-    return t.category or f"Uncategorized: {merchant(t.description)}"
+    return t.category or f"Uncategorized: {t.shop}"
 
 
 def _weekly(report: Report, item: Item, txns: list[Txn], through: date | None, section: str) -> None:
@@ -279,7 +279,7 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
         months_seen = sum(1 for m in earlier
                           if any(_key(t) == key and t.amount < 0 and m <= t.date <= month_end(m) for t in usable))
         total = sum(t.amount for t in txns)
-        shops = sorted({merchant(t.description) for t in txns})
+        shops = sorted({t.shop for t in txns})
         if key.startswith("Uncategorized") or len(shops) == 1:
             shops = []
         what = "extra charge, beyond the budget line" if key in names else (

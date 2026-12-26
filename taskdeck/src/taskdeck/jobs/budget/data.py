@@ -36,6 +36,12 @@ class Txn:
     category: str | None
     source: str = BANK     # BANK (an export), CASH_TAB, or TIMELINE (a row typed on the TimeLine tab)
     note: str = ""         # the Cash tab's Note column
+    store: str | None = None  # the store, from budget's stores.tsv (bank transactions only)
+
+    @property
+    def shop(self) -> str:
+        """The store, or else the leading part of the description."""
+        return self.store or merchant(self.description)
 
     @property
     def is_income(self) -> bool:
@@ -59,7 +65,7 @@ def parse_feed(data: dict[str, Any]) -> Feed:
     return Feed(
         {a: (v["balance"], date.fromisoformat(v["as_of"])) for a, v in data.get("accounts", {}).items()},
         [Txn(t["account"], date.fromisoformat(t["date"]), t["description"], t["amount"], t.get("balance"),
-             t.get("category")) for t in data.get("transactions", [])],
+             t.get("category"), store=t.get("store")) for t in data.get("transactions", [])],
     )
 
 
