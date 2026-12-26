@@ -6,6 +6,33 @@ working on a plug-in may take them as direction. Newest first.
 
 ---
 
+## A long run ends in a preview, and the save is its own button
+*2026-12-24*
+
+**Decision:** Bank → Budget has the same two buttons as Update budget: Get bank data, then Write to sheet. The
+first starts a background run from the pipeline; when the task ends it leaves a `Result` (`task.result`), which the
+job screen shows like any preview, with the commit button. `resume` may return a `Result` too, so a preview made
+earlier is still there, ready to save, when the job opens again.
+
+**Why:** choosing preview or write from a list came before seeing the numbers, and writing after a preview meant
+another sign-in and download. The first button does store transactions, unlike other previews: storing is
+repeatable and only adds what's new. What needs the user's OK is the sheet.
+
+**Turned down:** a confirmation before the bank sign-in. The button says what it does, and a second tap follows the
+run that is going.
+
+## A job shows what it started elsewhere, live
+*2026-12-24*
+
+**Decision:** `commit` may return a `Follow` (a title and `work(task)`) instead of a message. The job screen
+then replaces the preview with a background task that watches the run until it ends, saying what it is doing in
+words (`Task.say`), in the notification too. `resume` returns the same for a run that is still going when the
+job opens. Bank → Budget uses both. Losing the connection doesn't end it: the run is on another machine.
+
+**Why:** after "Start bank run" the screen only said "Started", during the run and after it had failed.
+
+**Turned down:** sending people to Home Jobs, which shows a run as of the last tap on Refresh.
+
 ## Every run is recorded in full, with its files, in one journal for every project
 *2026-12-19*
 
@@ -317,8 +344,10 @@ hand isn't going to happen.
 - They run in the preview (default limits: parsing doesn't read the sheet), at Save (against the day before
   and after in the sheet, with limits learned from it; it asks only about what the preview didn't show), and
   in Reconcile over the whole sheet.
-- Limits come from the driver's own days, the 2nd to 98th percentile widened by 20%, once there are 15 days
-  with a value; defaults until then. Miles per active hour waits for 20 days with Active Hours. The
+- Limits come from the driver's own days once there are 15 days with a value; defaults until then. Each is
+  a 99% prediction interval worked out on the log scale with Student's t (exp(mean ± t·sd·√(1 + 1/n))).
+  Backtested on the sheet: learned from 15 random days it flagged 0–3% of the rest (worst draws 3–6%,
+  real errors included); the first version, the 2nd–98th percentile widened by 20%, flagged up to 11%. Miles per active hour waits for 20 days with Active Hours. The
   between-shifts limit only widens its default (most days use nothing between shifts).
 - They only warn. "Save anyway" saves.
 

@@ -13,6 +13,10 @@ class BadRequest(Exception):
     """The request names an unknown job or has bad parameters. The message is safe to show."""
 
 
+class Busy(Exception):
+    """The job may only be queued or running once, and it is. The message is safe to show."""
+
+
 @dataclass(frozen=True)
 class Job:
     name: str
@@ -22,6 +26,7 @@ class Job:
     params: dict[str, re.Pattern]
     quick: bool = False
     timeout: float | None = None
+    exclusive: bool = False
 
     def argv(self, values):
         values = dict(values or {})
@@ -63,5 +68,6 @@ def load(path):
             params=params,
             quick=quick,
             timeout=spec.get("timeout", 60 if quick else None),
+            exclusive=bool(spec.get("exclusive", False)),
         )
     return jobs

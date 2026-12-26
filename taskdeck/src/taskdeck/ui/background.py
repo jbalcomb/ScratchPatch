@@ -40,6 +40,8 @@ def describe(task: Task, others: int = 0) -> tuple[str, str, int | None]:
     pct = None if fraction is None else int(fraction * 100)
     if task.note:
         text = task.note
+    elif task.doing:
+        text = task.doing
     elif phase:
         text = phase.label + (f" · {pct}%" if pct is not None else "")
     else:

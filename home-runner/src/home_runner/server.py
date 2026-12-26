@@ -4,6 +4,7 @@
   GET  /jobs                 the jobs that can be run, with their parameters
   GET  /runs?limit=20        recent runs, newest first (add &all=1 to include quick lookups)
   POST /runs                 {"job": "...", "params": {...}}: 202 queued, or 200 with a quick job's output
+                             ("source": "schedule" marks a timer's run; 409 if an exclusive job is already going)
   GET  /runs/<id>?tail=40    one run, with the end of its log
   POST /runs/<id>/cancel     cancel a queued run or stop a running one
 """
@@ -16,7 +17,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .registry import BadRequest
+from .registry import BadRequest, Busy
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +55,9 @@ def make_server(runner, key, host="127.0.0.1", port=8765):
                     name = body.get("job")
                     if name not in runner.jobs:
                         return self._send(404, {"error": f"no job named {name!r}"})
-                    run = runner.submit(name, body.get("params") or {})
+                    if body.get("source") not in (None, "schedule"):
+                        raise BadRequest('source must be "schedule", or left out')
+                    run = runner.submit(name, body.get("params") or {}, body.get("source"))
                     return self._send(202 if run["status"] == "queued" else 200, run)
                 if match := RUN_CANCEL.fullmatch(path):
                     if method == "POST":
@@ -65,6 +68,8 @@ def make_server(runner, key, host="127.0.0.1", port=8765):
                 return self._send(404, {"error": f"no endpoint {method} {path}"})
             except BadRequest as error:
                 return self._send(400, {"error": str(error)})
+            except Busy as error:
+                return self._send(409, {"error": str(error)})
             except Exception:
                 log.exception("%s %s failed", method, path)
                 return self._send(500, {"error": "internal error; see the runner's log"})

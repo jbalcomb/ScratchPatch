@@ -10,6 +10,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .registry import Busy
+
 log = logging.getLogger(__name__)
 
 SCHEMA = """
@@ -21,7 +23,8 @@ CREATE TABLE IF NOT EXISTS runs (
     exit_code INTEGER,
     created_at TEXT NOT NULL,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    source TEXT                  -- "schedule": started by a timer; NULL: by someone (a tap in TaskDeck)
 );
 """
 ACTIVE = ("queued", "running")
@@ -47,6 +50,8 @@ class Runner:
         self._cancelled = set()
         with self._lock:
             self._db.executescript(SCHEMA)
+            if "source" not in [c[1] for c in self._db.execute("PRAGMA table_info(runs)")]:  # from before schedules
+                self._db.execute("ALTER TABLE runs ADD COLUMN source TEXT")
             # Anything still marked active belonged to a runner that's gone.
             self._db.execute("UPDATE runs SET status = 'interrupted', finished_at = ? WHERE status IN (?, ?)",
                              (now(), *ACTIVE))
@@ -56,11 +61,12 @@ class Runner:
 
     # ---- requests ----------------------------------------------------------
 
-    def submit(self, name, params):
-        """Validate and start a run. Quick jobs finish before this returns."""
+    def submit(self, name, params, source=None):
+        """Validate and start a run. Quick jobs finish before this returns. Busy if the job is exclusive and
+        already queued or running."""
         job = self.jobs[name]  # caller checks the name
         argv = job.argv(params)
-        run_id = self._insert(name, params, "running" if job.quick else "queued")
+        run_id = self._insert(name, params, "running" if job.quick else "queued", source, job.exclusive)
         if job.quick:
             self._run_quick(run_id, job, argv)
         else:
@@ -177,10 +183,15 @@ class Runner:
 
     # ---- storage -----------------------------------------------------------
 
-    def _insert(self, name, params, status):
-        with self._lock:
-            cursor = self._db.execute("INSERT INTO runs (job, params, status, created_at) VALUES (?, ?, ?, ?)",
-                                      (name, json.dumps(params or {}), status, now()))
+    def _insert(self, name, params, status, source=None, exclusive=False):
+        with self._lock:  # looked up and added under one lock, so two requests can't both find it free
+            if exclusive:
+                going = self._db.execute("SELECT id, status FROM runs WHERE job = ? AND status IN (?, ?)",
+                                         (name, *ACTIVE)).fetchone()
+                if going:
+                    raise Busy(f"{name} is already {going['status']} (run #{going['id']})")
+            cursor = self._db.execute("INSERT INTO runs (job, params, status, created_at, source) VALUES (?, ?, ?, ?, ?)",
+                                      (name, json.dumps(params or {}), status, now(), source))
             self._db.commit()
             return cursor.lastrowid
 

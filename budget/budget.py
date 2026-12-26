@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS imports (
     imported_at TEXT NOT NULL,
     undone_at   TEXT
 );
+-- What's known about each category (receipts.tsv): whether its transactions ever come with a receipt.
+-- Read by photo-ocr; a category not in it counts as 'expected'. Replaced whole by every categorize.
+CREATE TABLE IF NOT EXISTS categories (
+    name    TEXT PRIMARY KEY,           -- exactly as in transactions.category
+    receipt TEXT NOT NULL CHECK (receipt IN ('expected', 'never'))
+);
 """
 
 # The watcher and the upload page run in one process; one import at a time.
@@ -447,6 +453,45 @@ def match(rules, description, account=None, amount=None):
     return None
 
 
+RECEIPTS = ("expected", "never")
+
+
+def receipts_path(rules_path):
+    """receipts.tsv lives next to rules.txt (the repo folder; /config in Docker)."""
+    return Path(rules_path).parent / "receipts.tsv"
+
+
+def load_receipts(path):
+    """receipts.tsv: a `category<TAB>receipt` header, then one category per line, receipt `expected` or `never`.
+    Lines starting with # are comments. A missing file is no categories."""
+    out = {}
+    if not Path(path).exists():
+        return out
+    header = None
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = [c.strip() for c in line.split("\t")]
+        if header is None:
+            if cells[:2] != ["category", "receipt"]:
+                raise ValueError(f"{path}:{n}: the first line must be 'category<TAB>receipt', got {line!r}")
+            header = cells
+            continue
+        if len(cells) < 2 or not cells[0] or cells[1] not in RECEIPTS:
+            raise ValueError(f"{path}:{n}: expected 'Category<TAB>expected' or 'Category<TAB>never', got {line!r}")
+        if cells[0] in out:
+            raise ValueError(f"{path}:{n}: {cells[0]!r} is listed twice")
+        out[cells[0]] = cells[1]
+    return out
+
+
+def write_categories(db, receipts):
+    """Replace the categories table with receipts.tsv, in one transaction (a reader sees the old list or the new)."""
+    with db:
+        db.execute("DELETE FROM categories")
+        db.executemany("INSERT INTO categories (name, receipt) VALUES (?, ?)", sorted(receipts.items()))
+
+
 def categorize(db, rules):
     """Re-apply the rules to every row, so edits to rules.txt take effect. Returns the uncategorized count."""
     rows = db.execute("SELECT id, description, account, amount FROM transactions").fetchall()
@@ -555,7 +600,12 @@ def suggest(db, rules, suggestions_path, llm_url=None, llm_key=None, llm_model=N
 
 def refresh(db, args):
     rules = load_rules(args.rules)
+    receipts = load_receipts(getattr(args, "receipts", None) or receipts_path(args.rules))
     left = categorize(db, rules)
+    write_categories(db, receipts)
+    unlisted = sorted({r[1] for r in rules} - set(receipts))
+    if unlisted:
+        print(f"not in receipts.tsv (counted as receipt expected): {', '.join(unlisted)}")
     total = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
     print(f"categorized {total - left}/{total}; {left} unmatched")
     if left:
@@ -682,6 +732,8 @@ def build_parser():
     p = argparse.ArgumentParser(description="Budget drop folder")
     p.add_argument("--db", default=os.environ.get("BUDGET_DB", DEFAULT_DB))
     p.add_argument("--rules", default=os.environ.get("BUDGET_RULES", DEFAULT_RULES))
+    p.add_argument("--receipts", default=os.environ.get("BUDGET_RECEIPTS"),
+                   help="receipts.tsv (default: next to the rules file)")
     p.add_argument("--suggestions", default=os.environ.get("BUDGET_SUGGESTIONS", DEFAULT_SUGGESTIONS))
     # BUDGET_LLM_* wins; the shared LLM_* names in ~/.config/secrets.env are the fallback.
     p.add_argument("--llm-url", default=os.environ.get("BUDGET_LLM_URL") or os.environ.get("LLM_URL"),

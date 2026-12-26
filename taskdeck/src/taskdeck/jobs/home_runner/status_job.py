@@ -1,4 +1,4 @@
-"""Home Jobs: what the workstation is running, has run, and each run's log."""
+"""Home Jobs: what Home Runner is running, has run, and each run's log."""
 
 from datetime import datetime, timezone
 
@@ -17,7 +17,7 @@ def check_run_number(ctx):
     ctx["run_id"] = int(raw) if raw else None
 
 
-@step(Stage.EXECUTE, name="ask the workstation")
+@step(Stage.EXECUTE, name="ask Home Runner")
 def fetch(ctx):
     try:
         ctx["titles"] = {j["name"]: j["title"] for j in client.call(ctx.settings, "GET", "/jobs")}
@@ -35,7 +35,7 @@ def present(ctx):
     if ctx["run_id"] is None:
         runs = ctx["runs"]
         ctx.result = Result(
-            title="Recent runs on the workstation" if runs else "Nothing has run yet",
+            title="Recent Home Runner runs" if runs else "Nothing has run yet",
             rows=[(f"#{r['id']} {titles.get(r['job'], r['job'])}", summary(r)) for r in runs],
             text=None if not runs else "Enter a run number above and tap Refresh for its log.",
         )
@@ -44,6 +44,8 @@ def present(ctx):
     rows = [("Job", titles.get(run["job"], run["job"])), ("Status", status_line(run))]
     if run.get("params"):
         rows.append(("Parameters", ", ".join(f"{k} {v}" for k, v in run["params"].items())))
+    if run.get("source") == "schedule":
+        rows.append(("Started by", "the schedule"))
     rows += [(label, f"{client.ago(run[key])} ({run[key][:16].replace('T', ' ')} UTC)")
              for label, key in (("Queued", "created_at"), ("Started", "started_at"), ("Finished", "finished_at"))
              if run.get(key)]
@@ -59,7 +61,8 @@ def present(ctx):
 
 
 def summary(run, now=None):
-    parts = [status_line(run, now)]
+    parts = ["scheduled"] if run.get("source") == "schedule" else []
+    parts.append(status_line(run, now))
     if run.get("last_line") and run["status"] != "queued":
         parts.append(run["last_line"][-80:])
     return " · ".join(parts)
@@ -79,10 +82,10 @@ def status_line(run, now=None):
 class HomeJobs(JobPlugin):
     id = SETTINGS_JOB
     title = "Home Jobs"
-    description = "See what the workstation is running for you, check a run's log, or cancel it."
+    description = "See what Home Runner is running for you, check a run's log, or cancel it."
     category = "Home"
     icon = "DNS_OUTLINED"
-    tags = ("workstation", "runner", "status", "queue", "log", "cancel", "tailscale", "discord")
+    tags = ("home runner", "runner", "status", "queue", "log", "cancel", "tailscale", "discord")
     fields = (Field.text("run", "Run number", help="Blank for the recent runs; a number for that run's log."),)
     settings = SETTINGS
     settings_actions = SETTINGS_ACTIONS
@@ -107,7 +110,7 @@ class HomeJobs(JobPlugin):
 def online_problems(settings):
     url = (settings.get("runner_url") or "").strip()
     if url and not reachable(url, 3):
-        return [Problem("The workstation isn't answering. Is it on, and is Tailscale connected on this phone?",
+        return [Problem("Home Runner isn't answering. Is it running, and is Tailscale connected on this phone?",
                         fix="recheck")]
     return []
 

@@ -171,8 +171,8 @@ there. They only warn: **Save anyway** saves.
   a full tank (620), and starts below 120. With **Car's average mpg** set (37.4 on 2026-12-21), a gas line
   with an amount is checked against the range it added (about $2.50–$6 a gallon). Several days pasted
   together, and a split day's sessions, are also checked against each other.
-* **At Save:** the same, against the sheet: the limits are learned from its rows (2nd to 98th percentile,
-  widened by 20%, once 15 days have a value), and the day is checked against the day before and after.
+* **At Save:** the same, against the sheet: the limits are learned from its rows once 15 days have a value
+  (a 99% prediction interval on the log scale: where 99% of normal days fall), and the day is checked against the day before and after.
   The range can't go up from one shift's end to the next shift's start without gas bought in between, nor
   drop by more than 100 a day between shifts (errands and the gym; the learned limit only widens this). A
   date in between with no row at all skips this check. Save asks only about what the preview didn't show.

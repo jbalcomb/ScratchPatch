@@ -59,6 +59,11 @@ def running_rows(t: Task, on_cancel: Callable, heading: str = "Working…") -> l
         lines: list[ft.Control] = [ft.Text(t.title, weight=ft.FontWeight.W_600, max_lines=2)]
         for phase in t.phases:
             lines += phase_rows(phase, active=phase is t.current_phase)
+    elif t.doing:  # counted in stages, not bytes: say what it is on
+        lines = [ft.Text(t.title, weight=ft.FontWeight.W_600, max_lines=2), ft.ProgressBar(value=t.fraction),
+                 ft.Text(t.doing)]
+        if t.detail:
+            lines.append(ft.Text(t.detail, size=13, color=ft.Colors.ON_SURFACE_VARIANT))
     else:
         pct = f" {t.fraction * 100:.0f}%" if t.fraction is not None else ""
         lines = [ft.Text(f"{heading}{pct}", weight=ft.FontWeight.W_600),

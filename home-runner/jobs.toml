@@ -8,6 +8,7 @@
 #   params    name = regex the whole value must match. Every parameter is required.
 #   quick     true: run at once and return the output (short, read-only commands).
 #             false (default): queue it; queued runs go one at a time, in order.
+#   exclusive true: refuse a new run (409) while one of this job is queued or running.
 #   timeout   seconds before the run is stopped (quick default 60; queued: none)
 
 [jobs.discord-channels]
@@ -34,3 +35,36 @@ params = { channel = '[0-9]{17,20}' }
 title = "Discord: fetch new messages in every channel"
 cwd = "../discord-capture/src"
 command = ["{python}", "-m", "discord_capture", "sync", "--db", "../data/discord.sqlite3", "-v"]
+
+# Flow Maker's bofa-to-budget pipeline: the Chromers browser signs in to Bank of America and downloads
+# every account, the budget service stores the new transactions, then TaskDeck's Update budget works out
+# the sheet (sheet = preview: writes nothing; write: also writes the tabs). Acts on the real bank site.
+# Needs the runner's Python to have `rsa` (install with PYTHON=~/flow-maker/.venv/bin/python on imustai).
+# Cancelling stops the browser's flow too (Flow Maker treats SIGTERM like Ctrl+C).
+[jobs.bank-to-budget]
+title = "Bank → Budget: download the bank accounts, store, update the sheet"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "run", "bofa-to-budget", "--sheet", "{sheet}"]
+params = { sheet = 'preview|write' }
+exclusive = true
+timeout = 1800
+
+[jobs.bank-to-budget-last]
+title = "Bank → Budget: the last runs"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "runs", "bofa-to-budget", "--json", "--limit", "5"]
+quick = true
+
+# Only the last step, for after a preview: TaskDeck's Update budget worked out again from what is stored, and
+# written to the sheet. Never contacts the bank.
+[jobs.budget-sheet-write]
+title = "Budget sheet: write it from the stored transactions"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "sheet", "--write"]
+timeout = 300
+
+[jobs.budget-sheet-last]
+title = "Budget sheet: the last times it was worked out or written on its own"
+cwd = "../flow-maker/src"
+command = ["{python}", "-m", "flow_maker", "runs", "budget-sheet", "--json", "--limit", "5"]
+quick = true

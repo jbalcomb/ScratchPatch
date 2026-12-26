@@ -1,4 +1,4 @@
-"""Calls to Home Runner (home-runner/ in this repo), the job service on the workstation."""
+"""Calls to Home Runner (home-runner/ in this repo), the job service TaskDeck starts jobs through."""
 
 from __future__ import annotations
 
@@ -11,6 +11,10 @@ from taskdeck.shared.http import HttpError, request
 ACTIVE = ("queued", "running")
 
 
+class Unreachable(StepError):
+    """Home Runner didn't answer (or couldn't just now): worth asking again."""
+
+
 def call(settings: dict[str, Any], method: str, path: str, body: Any = None, timeout: float = 20) -> Any:
     base = (settings.get("runner_url") or "").strip().rstrip("/")
     if not base:
@@ -20,11 +24,11 @@ def call(settings: dict[str, Any], method: str, path: str, body: Any = None, tim
         return request(method, base + path, json_body=body, headers=headers, timeout=timeout)
     except HttpError as exc:
         if exc.status == 401:
-            raise StepError("The workstation refused the runner key. Show it there with "
-                            "`python -m home_runner key` and paste it into Home Jobs settings.") from None
+            raise StepError("Home Runner refused the runner key. Show it with `python -m home_runner key` "
+                            "where Home Runner is installed, and paste it into Home Jobs settings.") from None
         if exc.status is None:
-            raise StepError(f"{exc}. Is the workstation on, and Tailscale connected on this phone?") from None
-        raise StepError(str(exc)) from None
+            raise Unreachable(f"{exc}. Is Home Runner running, and Tailscale connected on this phone?") from None
+        raise (Unreachable if exc.status >= 500 else StepError)(str(exc)) from None
 
 
 def run_quick(settings: dict[str, Any], job: str, params: dict[str, str] | None = None) -> Any:
@@ -32,7 +36,7 @@ def run_quick(settings: dict[str, Any], job: str, params: dict[str, str] | None 
     run = call(settings, "POST", "/runs", {"job": job, "params": params or {}}, timeout=70)
     if run.get("status") != "succeeded":
         detail = run.get("last_line") or f"exit code {run.get('exit_code')}"
-        raise StepError(f"{job} failed on the workstation: {detail}")
+        raise StepError(f"{job} failed in Home Runner: {detail}")
     return run.get("result", run.get("output"))
 
 

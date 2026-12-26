@@ -119,7 +119,8 @@ def test_reconcile_month(items):
     assert bills["Claude AI Subscription"].amount == -10675
     assert bills["Car Payment"].status == "disputed $338.58, temporary credit received 9/19"
     assert bills["LinkedIn"].status == "cancelled, but still charged"
-    assert bills["Amazon Prime"].status == "yearly, due 4/15"
+    assert bills["Amazon Prime"].status == ("next due 4/15/2027 (the 4/15/2026 payment is from before the bank "
+                                            "data starts, 7/12/2026)")
 
     # Weekly lines week by week: September has five Wednesdays.
     groceries = [l for l in report.section(reconcile.SPENDING) if l.name == "Groceries" or l.detail]
@@ -245,6 +246,37 @@ def test_a_savings_line_moves_money_to_save_every_week():
     assert [r.date for r in tl.rows if r.description == "Savings (to Save)"] == [date(2026, 10, 17), date(2026, 10, 30)]
 
 
+def test_a_savings_line_can_wait_for_a_good_instacart_week():
+    rows = [["Savings", "Daily → Save", "Weekly", "Wed", "$400.00", "$100.00", "", "", "When Instacart ≥ $700"],
+            ["Income", *H], ["Instacart", "Daily", "Weekly", "Wed", "$2,400.00", "$600.00"],
+            ["Expense", *H], ["Rent", "Cash", "Monthly", "1", "$450.00"]]
+    items = snapshot.parse(rows)
+    assert next(i for i in items if i.name == "Savings").when == ("Instacart", 70000)
+
+    def moves(f, **kw):
+        tl = timeline.build(items, f, end=date(2026, 10, 31), **kw)
+        return [r.date for r in tl.rows if r.description == "Savings (to Save)"], tl
+
+    def week(amount):  # bank data through Friday 10/16, this week's Instacart in on Wednesday 10/14
+        return feed(txn("2026-10-14", "checking", "STRIPE DES:Instacart", amount, 80000, "Instacart"),
+                    txn("2026-10-16", "checking", "GIANT EAGLE", -1000, 79000, "Groceries"))
+
+    # A good week: this week's is expected; the weeks after, at the $600 baseline, have none.
+    days, tl = moves(week(75000))
+    assert days == [date(2026, 10, 17)]
+    assert tl.held == ["Savings: not projected from the week of 10/21 on: it's made only in a week with Instacart "
+                       "of $700.00 or more, and the baseline is $600.00."]
+    # A short week: none this week either, and the tab says why.
+    days, tl = moves(week(65000))
+    assert days == [] and tl.held[0] == "Savings: Instacart $650.00 the week of 10/14, under $700.00, so no transfer that week."
+    tw = thisweek.build(items, week(65000), date(2026, 10, 16))
+    assert [tl.held[0]] in thisweek.as_rows(tw) and tl.held[0] in thisweek.as_text(tw)
+    # A good deposit typed on TimeLine while it's pending counts for its week.
+    pending = [typed("2026-10-21", "checking", "STRIPE DES:Instacart", 80000, "Instacart")]
+    days, _ = moves(data.with_cash(week(65000), pending))
+    assert days == [date(2026, 10, 21)]
+
+
 def test_a_top_row_without_an_account_move_is_not_a_transfer():
     items = snapshot.parse([["Expense totals", "", "", "", "$1,156.97", "$289.24"],
                             ["Bills total", "Bills", "", "", "$674.03", "$168.51"],
@@ -313,6 +345,48 @@ def test_cash_tab_feeds_the_reconcile_and_timeline(items):
 def test_cash_starts_at_zero_without_cash_tab_entries(items):
     tl = timeline.build([i for i in items if i.section != "transfer"], OCT)
     assert [r.balances["cash"] for r in tl.rows if r.account == "cash"][0] == 10000  # just the ATM withdrawal
+
+
+def test_a_yearly_bill_paid_this_year_shows_paid_until_it_is_due_again(items):
+    def prime(f, month):
+        return next(l for l in reconcile.reconcile(items, f, month).section(reconcile.BILLS) if l.name == "Amazon Prime")
+
+    phone = txn("2027-01-02", "bills", "VERIZON", -7115, 2885, "Phone Payment")
+    paid = feed(txn("2026-04-15", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"), phone)
+    assert prime(paid, date(2026, 4, 1)).status == "paid"  # its own month
+    line = prime(paid, date(2026, 12, 1))
+    assert line.status == "paid 4/15/2026; next due 4/15/2027" and line.amount == -14838
+    # Paid 10 days after its due date, in the next month (the PO Box): that year's, late, in both months.
+    late = feed(txn("2026-04-25", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"), phone)
+    assert prime(late, date(2026, 4, 1)).status == "paid, late"
+    assert prime(late, date(2026, 12, 1)).status == "paid 4/25/2026, late; next due 4/15/2027"
+    # Paid early, the month before: shown as paid for its due date, not as last year's.
+    early = feed(txn("2026-03-20", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"), phone)
+    assert prime(early, date(2026, 3, 1)).status == "paid 3/20/2026 for 4/15/2026"
+    assert prime(early, date(2026, 4, 1)).status == "paid"
+    # Not paid for last year's due date, with the bank data going back past it.
+    unpaid = feed(txn("2026-01-05", "bills", "VERIZON", -7115, 10000, "Phone Payment"), phone)
+    assert prime(unpaid, date(2026, 12, 1)).status == "not paid 4/15/2026; next due 4/15/2027"
+    # An early payment isn't projected again on its due date.
+    tl = timeline.build(items, feed(txn("2026-03-20", "bills", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime")),
+                        end=date(2026, 4, 30))
+    assert not any(r.category == "Amazon Prime" for r in tl.rows if r.projected)
+
+
+def test_thisweek_lists_yearly_bills_8_weeks_ahead(items):
+    f = feed(txn("2026-02-25", "bills", "VERIZON", -7115, 10000, "Phone Payment"))
+    tw = thisweek.build(items, f, date(2026, 2, 25))  # Amazon Prime $148.38 on 4/15: 7 weeks away
+    assert [(u.item.name, u.due) for u in tw.upcoming] == [("Amazon Prime", date(2026, 4, 15))]
+    text = thisweek.upcoming_text(tw.upcoming[0], tw.today)
+    assert text == "Amazon Prime $148.38, due 4/15 (in 7 weeks): Daily will have it ($771.62 left after)"
+    short = thisweek.Upcoming(tw.upcoming[0].item, date(2026, 4, 15), "bills", -4838)
+    assert thisweek.upcoming_text(short, date(2026, 4, 10)).endswith(
+        "(in 5 days): Bills will be $48.38 short: move it in before 4/15")
+    assert [text] in thisweek.as_rows(tw) and "COMING UP" in thisweek.as_text(tw)
+    # Beyond 8 weeks: not yet. Paid: not listed.
+    assert thisweek.build(items, f, date(2026, 2, 11)).upcoming == []
+    paid = feed(txn("2026-03-20", "checking", "Amazon Prime*AB12", -14838, 10000, "Amazon Prime"))
+    assert thisweek.build(items, paid, date(2026, 3, 20)).upcoming == []
 
 
 def test_timeline_includes_yearly_lines_on_their_day(items):

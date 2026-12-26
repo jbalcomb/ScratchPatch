@@ -15,6 +15,7 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
 | [discord-capture/](discord-capture/) | Discord Capture: pulls Discord server messages into SQLite, with a resumable historic backfill and a scheduled sync that stays far inside the rate limits. |
 | [CrossMess/](CrossMess/) | Courier: a cross-device message bus. Signed messages, a fixed screening stage every message passes before any device acts on it, a gateway and NATS broker (in Docker on imustai, https://crossmess.tailc54221.ts.net), and device agents. Chosen channels also reach the phone as ntfy notifications. To send, see [SENDING.md](CrossMess/SENDING.md). |
 | [photo-ocr/](photo-ocr/) | Photo OCR: phone photos of receipts and products read by local models on the AI Workstation, checked and reviewed, then used for a shopping list and for matching receipts to the bank transactions in budget. Immich holds the photos; one Docker service behind Tailscale; TaskDeck jobs on the phone. |
+| [flow-maker/](flow-maker/) | Flow Maker: pipelines across the tailnet's machines (Chromers browser flows, Home Runner jobs, services), with the files passed along, and one list of every automation that exists. First: Bank of America exports into the budget service. |
 | [pdf-parser/](pdf-parser/) | PDF Parser: a PDF from the phone becomes a folder of text (with fonts and positions), tables, images and OCR, plus a manifest for rebuilding the document later. Images get heuristic checks, then the local vision model, with retries. Docker service on the AI Workstation; a TaskDeck job on the phone. |
 | [recommender/](recommender/) | Recommender: a personal recommendation engine for Spotify, then YouTube, Netflix and Prime Video. So far, a Docker service on the AI Workstation that captures Spotify listening (plays with device and skips, top items, Liked Songs, playlists) into SQLite, plus an importer for Spotify's privacy export. |
 
@@ -44,6 +45,7 @@ A patch of scratch projects: proofs of concept and MVPs, each in its own folder.
   | 8447 | 8101 | recommender screens (TaskDeck Playlist recording) |
   | 8448 | 8100 | recommender context and boosts |
   | 8449 | 8102 | taskdeck-keys |
+  | 8765 | 8765 | home-runner (systemd user service, not Docker) |
 
   Local ports already taken: 8090 develai-status-api, 8092 budget, 8093 photo-ocr, 8095 voice-rec, 8096
   pdf-parser, 8097 llama-embed, 8098 h3-proxy, 8099 h3 (sd-server), 8100-8101 recommender, 8102 taskdeck-keys, 8103 crossmess-gateway, 8180 ntfy,

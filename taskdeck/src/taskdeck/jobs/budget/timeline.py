@@ -11,6 +11,7 @@ from .data import (
     ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months, cash_payments, cash_side,
     cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
 )
+from .reconcile import yearly_payment
 from .snapshot import Item
 
 ACCOUNTS = tuple(ACCOUNT_LABELS)  # column order: checking (Daily), bills, savings (Save), cash
@@ -42,6 +43,7 @@ class Timeline:
     end: date
     rows: list[Row] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)  # transfers left out by their condition (also in notes)
 
     def first_negative(self) -> dict[str, Row]:
         """Per account, the first projected row that leaves it below zero."""
@@ -84,11 +86,24 @@ def _paid_in(txns: list[Txn], item: Item, first: date, last: date) -> bool:
     return any(t.category == item.name and first <= t.date <= last for t in txns)
 
 
-def _transfer(item: Item, feed: Feed, through: date, end: date, events: list[Row]) -> None:
+def _income(items: list[Item], feed: Feed, name: str, week: date) -> tuple[int, bool]:
+    """A week's income of one line (Instacart): what came in (the bank's, or typed on TimeLine while pending),
+    else, while it hasn't, its SnapShot baseline. And whether that's what came in."""
+    came = sum(t.amount for t in feed.txns
+               if t.category == name and t.amount > 0 and week_start(t.date) == week)
+    if came:
+        return came, True
+    baseline = next((i.amount or 0 for i in items if i.section == "income" and i.name == name and not i.cancelled), 0)
+    return baseline, False
+
+
+def _transfer(item: Item, feed: Feed, through: date, end: date, events: list[Row], tl: "Timeline" = None,
+              items: list[Item] = ()) -> None:
     """A weekly transfer on SnapShot (Bills funding: Daily to Bills; a savings line: Daily to Save), on its weekday:
     a row out of one account and a row into the other. A week's is left out when a transfer between those two
     accounts is already in that week (from the bank, or typed on TimeLine while it's pending); this week's, when
-    it isn't, is expected the day after the bank data ends."""
+    it isn't, is expected the day after the bank data ends. A transfer with a condition (SnapShot "When Instacart
+    ≥ $700") is made only in a week whose income reaches it: the deposit when it's in, else the baseline."""
     source, dest = item.source or "checking", item.account
     sent = {(t.date, -t.amount) for t in feed.txns
             if t.account == source and t.category == TRANSFER and t.amount < 0}
@@ -104,10 +119,27 @@ def _transfer(item: Item, feed: Feed, through: date, end: date, events: list[Row
         if week_start(day) not in done:
             days.append(day)
         day += timedelta(days=7)
+    held = []
     for day in days:
+        if day <= end and item.when:
+            name, least = item.when
+            income, came = _income(items, feed, name, week_start(day))
+            if income < least:
+                held.append((day, income, came))
+                continue
         if day <= end:
             events.append(Row(day, source, f"{item.name} (to {ACCOUNT_LABELS[dest]})", TRANSFER, -item.amount, {}))
             events.append(Row(day, dest, f"{item.name} (from {ACCOUNT_LABELS[source]})", TRANSFER, item.amount, {}))
+    if held and tl is not None:
+        name, least = item.when
+        for day, income in [(d, i) for d, i, came in held if came]:
+            tl.held.append(f"{item.name}: {name} {money(income)} the week of {md(week_start(day))}, under "
+                           f"{money(least)}, so no transfer that week.")
+        later = [(d, i) for d, i, came in held if not came]
+        if later:
+            tl.held.append(f"{item.name}: not projected from the week of {md(week_start(later[0][0]))} on: it's "
+                           f"made only in a week with {name} of {money(least)} or more, and the baseline is "
+                           f"{money(later[0][1])}.")
 
 
 def _money_in_first(events: list[Row]) -> None:
@@ -163,7 +195,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
 
     for item in items:
         if item.section == "transfer" and not item.cancelled:
-            _transfer(item, feed, through, end, events)
+            _transfer(item, feed, through, end, events, tl, items)
             continue
         if item.cancelled or not item.amount:
             if not item.cancelled and item.section == "expense" and item.kind == "spending":
@@ -203,7 +235,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
             if item.day:
                 for year in range(start.year, end.year + 1):
                     due = due_date(year, *item.day)
-                    if through < due <= end and not _paid_in(feed.txns, item, due.replace(day=1), month_end(due)):
+                    if through < due <= end and not yearly_payment(item, feed.txns, due):
                         add(due, item, sign * item.amount)
         else:  # monthly, on its day
             for m in _months(start, end):
@@ -249,7 +281,7 @@ def as_text(tl: Timeline) -> str:
             line += (f". Goes negative on {md(row.date)} ({row.description} {money(row.amount)}): {how} "
                      f"before then to stay above zero to {md(tl.end)}")
         out.append(line)
-    out += [f"• {n}" for n in tl.notes]
+    out += [f"• {n}" for n in tl.notes + tl.held]
     return "\n".join(out)
 
 

@@ -489,3 +489,98 @@ def test_grouped_fields_share_a_box_and_the_run_sorts_files_into_it(tmp_path):
     assert screen.fields["daily"].value == "C:/dl/stmt.csv" and not more.input.visible
     assert screen.app.drafts.get("budget_upload")["daily"] == "C:/dl/stmt.csv"
     assert screen.payload == {"files": []}  # sorting the files doesn't make the preview stale
+
+
+def test_a_job_that_started_something_elsewhere_shows_it_live(tmp_path):
+    """commit returns a Follow: the preview gives way to a card saying what the run is doing, then how it went.
+    resume does the same when the job opens, and never twice."""
+    import flet as ft
+
+    from taskdeck.core import CommitOutcome, Follow, TaskManager
+    from taskdeck.jobs.home_runner import bank_job
+    from taskdeck.ui.background import describe
+
+    app = fake_app(tmp_path)
+    app.tasks = TaskManager(start_thread=lambda fn: fn())
+    screen = JobScreen(app, bank_job.PLUGIN)
+    screen.output.controls = [ft.Text("the preview")]
+    seen = {}
+
+    def work(t):
+        t.say("Downloading bills (account 1 of 3)", "Running for 40 s", 1, 6)
+        screen._render_task()
+        seen["texts"] = [c.value for c in screen.task_box.controls if isinstance(c, ft.Text)]
+        seen["bar"] = next(c.value for c in screen.task_box.controls if isinstance(c, ft.ProgressBar))
+        seen["notification"] = describe(t)
+        seen["preview"], seen["blocked"] = list(screen.output.controls), screen.blocked
+        screen._follow(Follow("again", lambda t: "x"))  # the open-time check finding the same run
+        t._progress_at -= 3600
+        t.say("Downloading bills (account 1 of 3)", "Running for 50 s", 1, 6)
+        t.watch()
+        seen["note"] = t.note
+        return "Finished."
+
+    assert CommitOutcome(True, "x").follow is None
+    screen._follow(Follow("Bank run #4", work))
+    assert seen["texts"][:3] == ["Bank run #4", "Downloading bills (account 1 of 3)", "Running for 40 s"]
+    assert seen["bar"] == 1 / 6 and seen["notification"] == ("Bank run #4", "Downloading bills (account 1 of 3)", 16)
+    assert seen["preview"] == [] and seen["blocked"] and seen["note"] == ""
+    assert [t.title for t in app.tasks.tasks] == ["Bank run #4"]
+    assert screen.task_box.controls[0].content.controls[0].controls[1].value == "Finished."
+    assert not screen.blocked
+
+
+def test_a_background_run_ends_in_a_result_to_save_and_a_reopened_job_shows_it(tmp_path):
+    """Bank → Budget's two buttons: the first starts a background run, whose Result then takes the live card's
+    place with the commit button. Opening the job later shows the same from ``resume``, over nothing newer."""
+    import asyncio
+
+    import flet as ft
+
+    from taskdeck.core import Result, RunReport, TaskManager
+    from taskdeck.jobs.home_runner import bank_job
+
+    app = fake_app(tmp_path)
+    app.tasks = TaskManager(start_thread=lambda fn: fn())
+    result = Result(title="Budget through 12/23", payload={"record": "r"})
+
+    def work(t):
+        t.result = result
+        return "Finished."
+
+    screen = JobScreen(app, bank_job.PLUGIN)
+    screen._start_task("Bank run #4", work)
+    assert screen.payload == {"record": "r"} and screen.commit_button.content == "Write to sheet"
+    assert screen.commit_button in screen.output.controls and screen.task_box.controls == []
+    before = list(screen.output.controls)
+    screen._on_task(app.tasks.tasks[0])  # told again: the same result, not rebuilt
+    assert screen.output.controls == before
+
+    reopened = JobScreen(app, bank_job.PLUGIN)
+    plugin = type("P", (bank_job.BankToBudget,), {"resume": lambda self, settings: result})()
+    reopened.plugin = plugin
+    reopened._resume({})
+    assert reopened.payload == {"record": "r"}
+    other = JobScreen(app, bank_job.PLUGIN)
+    other.plugin = plugin
+    other.output.controls, other.has_output = [ft.Text("newer")], True
+    other._resume({})
+    assert other.payload is None
+
+    # The first button: the run hands the screen to the task it started, and only the task goes into History
+    app.tasks = TaskManager(start_thread=lambda fn: None)  # still going when the run returns
+    fresh = JobScreen(app, bank_job.PLUGIN)
+
+    def started(self, raw, on_progress, ctx, settings):
+        ctx.services["start_task"]("Bank run #5", work)
+        return RunReport(True, None, [], None)
+
+    fresh.plugin = type("P", (bank_job.BankToBudget,), {"run": started})()
+    fresh.view.update = lambda: None
+    added = []
+    app.job_settings, app.on_history_changed = (lambda job_id: {}), (lambda: None)
+    app.page = SimpleNamespace(update=lambda: None)
+    app.history = SimpleNamespace(add=lambda *a: added.append(a))
+    asyncio.run(fresh.run())
+    assert fresh.output.controls == [] and fresh.status.value == "" and fresh.blocked
+    assert fresh.task_box.controls and added == []

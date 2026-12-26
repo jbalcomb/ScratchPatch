@@ -1,4 +1,4 @@
-"""Discord: Capture Channel. Finds the channel in the workstation's capture database,
+"""Discord: Capture Channel. Finds the channel in Discord Capture's database,
 shows how far its capture has got, then starts a backfill or sync there."""
 
 import difflib
@@ -17,7 +17,7 @@ SNOWFLAKE = re.compile(r"\d{17,20}")
 
 @step(Stage.EXECUTE, name="find the channel")
 def find(ctx):
-    """Ask the workstation which channels it knows, and pick the one asked for."""
+    """Ask Discord Capture which channels it knows, and pick the one asked for."""
     known = client.run_quick(ctx.settings, "discord-channels")
     ctx["channel"] = match_channel(ctx["channel_query"], known)
 
@@ -45,8 +45,8 @@ def preview(ctx):
 def match_channel(query, channels):
     """Find one channel by ID, name or "Server / name". Names ignore case and a leading #."""
     if not channels:
-        raise StepError("The workstation hasn't recorded any channels yet. The hourly sync finds them; "
-                        "or run `python -m discord_capture channels` there.")
+        raise StepError("Discord Capture hasn't recorded any channels yet. Its hourly sync finds them; "
+                        "or run `python -m discord_capture channels`.")
     query = query.strip()
     if SNOWFLAKE.fullmatch(query):
         hits = [c for c in channels if c["id"] == query]
@@ -73,10 +73,10 @@ def _norm(text):
 class DiscordCapture(JobPlugin):
     id = "discord_capture"
     title = "Discord: Capture Channel"
-    description = "Have the workstation save a Discord channel's messages: its full history, or just what's new."
+    description = "Have Discord Capture save a Discord channel's messages: its full history, or just what's new."
     category = "Home"
     icon = "FORUM_OUTLINED"
-    tags = ("discord", "channel", "messages", "archive", "backfill", "sync", "capture", "workstation")
+    tags = ("discord", "channel", "messages", "archive", "backfill", "sync", "capture", "discord capture", "home runner")
     fields = (
         Field.text("channel_query", "Channel", required=True,
                    help="Name (#general), “Server / #general” if names repeat, or the channel ID."),

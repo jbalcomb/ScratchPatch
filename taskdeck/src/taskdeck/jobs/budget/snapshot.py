@@ -19,6 +19,9 @@ WEEKDAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6
 FUNDING = "bills funding"  # a row at the top: the weekly transfer from Daily to Bills, every Wednesday
 # Other rows at the top move money weekly too, by their Account cell: "Savings | Daily → Save | Weekly | Wed".
 MOVE = re.compile(r"^\s*(\w+)\s*(?:→|->)\s*(\w+)\s*$")
+# A condition on a transfer row, in any cell after its amount: "When Instacart ≥ $700" (the transfer is made only
+# in a week whose Instacart reaches that).
+WHEN = re.compile(r"^\s*when\s+(.+?)\s*(?:≥|>=|=>)\s*\$?\s*([\d,]+(?:\.\d+)?)\s*$", re.I)
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,7 @@ class Item:
     amount: int | None = None  # cents per period: Monthly, Weekly or Annually column, by periodicity
     cancelled: bool = False    # Status "Cancelled": kept one more month, not projected
     source: str | None = None  # a transfer's: the account it comes out of
+    when: tuple[str, int] | None = None  # a transfer's condition: (an income line's name, its least cents that week)
 
     @property
     def kind(self) -> str:
@@ -92,8 +96,9 @@ def parse(values: list[list[Any]], tab: str = "SnapShot", struck: set[int] | Non
             amount = cents(row[i]) if 0 <= i < len(row) else None
             if source and dest and source != dest and amount:
                 day = _day("weekly", str(row[3])) if len(row) > 3 else None
+                when = next((m for m in (WHEN.match(str(c)) for c in row[4:]) if m), None)
                 items.append(Item(first, "transfer", dest, "weekly", WEEKDAYS["wed"] if day is None else day, amount,
-                                  r in struck, source))
+                                  r in struck, source, (when[1], cents(when[2])) if when else None))
             continue
         if not section or not first:
             continue

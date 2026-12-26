@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, CASH, TRANSFER, Feed, Txn, add_months, cash_payments, cash_withdrawal, due_date, md, mdy, merchant,
+    ACCOUNT_LABELS, ATM, BANK, CASH, TRANSFER, Feed, Txn, add_months, cash_payments, cash_withdrawal, due_date, md, mdy, merchant,
     money, month_end,
     wednesdays,
 )
@@ -103,6 +103,59 @@ def _cash_bill(report: Report, item: Item, usable: list[Txn], in_month: list[Txn
                              due, None, item.amount))
 
 
+YEARLY_WINDOW = timedelta(days=31)  # a yearly bill's payment counts for its due date from a month before to a month after
+
+
+def yearly_payment(item: Item, txns: list[Txn], due: date) -> Txn | None:
+    """The payment for one year's due date of a yearly bill: from a month before it to a month after."""
+    paid = [t for t in txns if t.category == item.name and t.amount < 0
+            and due - YEARLY_WINDOW <= t.date <= due + YEARLY_WINDOW]
+    return min(paid, key=lambda t: abs((t.date - due).days)) if paid else None
+
+
+def _paid_status(item: Item, t: Txn, due: date, dated: bool = False) -> str:
+    """paid; "paid 12/10/2026" when dated; then ", late" (more than 3 days after its due date) and the difference
+    from the budget, if any."""
+    diff = -t.amount - (item.amount or 0)
+    off = item.amount is not None and abs(diff) > max(100, item.amount * 2 // 100)
+    return ("paid" + (f" {mdy(t.date)}" if dated else "") + (", late" if t.date > due + GRACE else "")
+            + (f" {money(diff, sign=True)} vs the budget" if off else ""))
+
+
+def _yearly(item: Item, feed: Feed, usable: list[Txn], month: date, used: set[int]) -> Line:
+    """A yearly bill, whatever the month. Its due month: paid (late after 3 days), due, or missing. Any other
+    month: paid, with when it's next due, until it's due again; or, when its last due date is before the bank
+    data starts, that its payment can't be seen."""
+    m, d = item.day
+    last = month_end(month)
+    this_year = due_date(month.year, m, d)
+    if this_year.month == month.month:
+        t = yearly_payment(item, usable, this_year)
+        if t and t.date <= max(last, feed.through or last):
+            used.add(id(t))
+            return Line(BILLS, item.name, _paid_status(item, t, this_year), t.date, t.amount, item.amount)
+        late = feed.through is not None and feed.through >= this_year + GRACE
+        return Line(BILLS, item.name, "missing" if late else f"due {md(this_year)}", this_year, None, item.amount)
+    previous = this_year if this_year < month else due_date(month.year - 1, m, d)
+    upcoming = due_date(previous.year + 1, m, d)
+    early = yearly_payment(item, usable, upcoming)
+    if early and early.date <= last:  # paid ahead of a due date next month
+        used.add(id(early))
+        return Line(BILLS, item.name, f"{_paid_status(item, early, upcoming, dated=True)} for {mdy(upcoming)}",
+                    early.date, early.amount, item.amount)
+    t = yearly_payment(item, usable, previous)
+    if t and t.date <= last:
+        used.add(id(t))
+        return Line(BILLS, item.name, f"{_paid_status(item, t, previous, dated=True)}; next due {mdy(upcoming)}",
+                    t.date, t.amount, item.amount)
+    starts = min((t.date for t in feed.txns if t.source == BANK), default=None)
+    if starts and previous - YEARLY_WINDOW < starts:
+        return Line(BILLS, item.name, f"next due {mdy(upcoming)} (the {mdy(previous)} payment is from before the "
+                                      f"bank data starts, {mdy(starts)})", expected=item.amount)
+    return Line(BILLS, item.name, f"not paid {mdy(previous)}; next due {mdy(upcoming)}", previous, None,
+                item.amount)
+
+
 def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.Entry] = ()) -> Report:
     month = month.replace(day=1)
     last = month_end(month)
@@ -147,6 +200,9 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
             continue
         if item.account == CASH and item.kind != "annual" and item.day and not item.cancelled:
             _cash_bill(report, item, usable, in_month, used, feed.through)
+            continue
+        if item.kind == "annual" and item.day and not item.cancelled and item.name not in disputed_names:
+            report.lines.append(_yearly(item, feed, usable, month, used))
             continue
         options = [t for t in in_month if t.category == item.name and t.amount < 0 and id(t) not in used]
         if item.kind == "annual":
