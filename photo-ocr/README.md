@@ -260,6 +260,10 @@ set). `PHOTO_OCR_NOTE_ENGINE` picks the vision engine (default: the receipt engi
   *No receipt* on a charge marks that charge only (a cash withdrawal, an online order): it leaves the list and is
   never matched, with *Undo* under "Marked as no receipt". Marking one like it again suggests a budget rule
   instead, which leaves such charges out every month.
+  *Paid cash* on a receipt with no bank charge marks it as paid in cash (kept with the receipt): it leaves
+  reconciliation, and budget's *Update budget* adds it to the budget sheet's Cash tab (from
+  `GET /api/reconcile/cash`, each receipt once, "receipt #17" in the Note). *Undo* under "Paid cash" puts it back;
+  a Cash tab row already written stays.
 
 ### Load times
 

@@ -121,7 +121,8 @@ def run(store):
     with store.tx():
         store.x("DELETE FROM reconcile_matches WHERE method = 'auto'")
         receipts = store.q("SELECT * FROM receipts WHERE status = 'approved' AND purchase_date IS NOT NULL AND "
-                           "id NOT IN (SELECT receipt_id FROM reconcile_matches) ORDER BY purchase_date, id")
+                           "paid_cash_at IS NULL AND id NOT IN (SELECT receipt_id FROM reconcile_matches) "
+                           "ORDER BY purchase_date, id")
         bank = store.q("SELECT * FROM bank_txns WHERE id NOT IN (SELECT bank_id FROM reconcile_matches)")
         used, n = set(), 0
         for r in receipts:
@@ -148,7 +149,8 @@ def report(store, since=None):
     """Receipts with no bank match, money-out charges with no receipt, and the matches."""
     since = since or (date.today() - timedelta(days=120)).isoformat()
     receipts = store.q("SELECT * FROM receipts WHERE status = 'approved' AND (purchase_date IS NULL OR purchase_date >= ?) "
-                       "AND id NOT IN (SELECT receipt_id FROM reconcile_matches) ORDER BY purchase_date DESC", since)
+                       "AND paid_cash_at IS NULL AND id NOT IN (SELECT receipt_id FROM reconcile_matches) "
+                       "ORDER BY purchase_date DESC", since)
     bank = store.q("SELECT id, date, description, amount, account, category FROM bank_txns WHERE amount < 0 "
                    "AND date >= ? AND receipt IS NOT 'never' AND no_receipt_at IS NULL "
                    "AND id NOT IN (SELECT bank_id FROM reconcile_matches) ORDER BY date DESC", since)
@@ -177,3 +179,22 @@ def marked_no_receipt(store, since=None):
     since = since or (date.today() - timedelta(days=120)).isoformat()
     return store.q("SELECT id, date, description, amount, account, category, no_receipt_at FROM bank_txns "
                    "WHERE no_receipt_at IS NOT NULL AND date >= ? ORDER BY date DESC", since)
+
+
+def mark_paid_cash(store, receipt_id, undo=False):
+    """A receipt paid in cash: no bank charge will come, so it leaves reconciliation (any match it had is let
+    go), and budget's Update budget puts it on the Cash tab (cash_receipts). Undo puts it back in reconciliation;
+    a Cash tab row already written stays (budget's to remove)."""
+    if not store.one("SELECT id FROM receipts WHERE id = ?", receipt_id):
+        raise KeyError(f"no receipt {receipt_id}")
+    with store.tx():
+        store.x("UPDATE receipts SET paid_cash_at = ? WHERE id = ?", None if undo else now(), receipt_id)
+        if not undo:
+            store.x("DELETE FROM reconcile_matches WHERE receipt_id = ?", receipt_id)
+    return {"id": receipt_id, "paid_cash": not undo}
+
+
+def cash_receipts(store):
+    """Every receipt marked Paid cash, for budget: [{id, purchase_date, merchant, total (cents)}], oldest first."""
+    return store.q("SELECT id, purchase_date, merchant, total FROM receipts WHERE paid_cash_at IS NOT NULL "
+                   "ORDER BY purchase_date, id")

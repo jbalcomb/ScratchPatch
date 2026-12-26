@@ -131,6 +131,8 @@ class App:
             ("GET", r"/api/reconcile", self.get_reconcile),
             ("POST", r"/api/reconcile/match", self.reconcile_match),
             ("POST", r"/api/reconcile/no-receipt", self.reconcile_no_receipt),
+            ("POST", r"/api/reconcile/paid-cash", self.reconcile_paid_cash),
+            ("GET", r"/api/reconcile/cash", lambda m, q, b, h: (200, {"receipts": reconcile.cash_receipts(self.s.store)})),
             ("GET", r"/picker/auth", self.picker_auth),
             ("GET", r"/picker/callback", self.picker_callback),
             ("GET", r"/manifest.webmanifest", lambda m, q, b, h: (200, (pages.MANIFEST.encode(), "application/manifest+json"))),
@@ -354,7 +356,19 @@ class App:
     def get_reconcile(self, m, q, b, h):
         receipts, bank, matched = reconcile.report(self.s.store, q.get("since"))
         return 200, {"receipts_unmatched": [self.s.summary(r) for r in receipts], "bank_unmatched": bank, "matched": matched,
-                     "bank_marked_no_receipt": reconcile.marked_no_receipt(self.s.store, q.get("since"))}
+                     "bank_marked_no_receipt": reconcile.marked_no_receipt(self.s.store, q.get("since")),
+                     "receipts_paid_cash": [self.s.summary(r) for r in self.s.store.q(
+                         "SELECT * FROM receipts WHERE paid_cash_at IS NOT NULL ORDER BY purchase_date DESC, id DESC")]}
+
+    def reconcile_paid_cash(self, m, q, b, h):
+        data = self.json(b)
+        rid = data.get("receipt_id")
+        if not isinstance(rid, int):
+            raise HttpError(400, "send receipt_id (and undo to take the mark back)")
+        try:
+            return 200, reconcile.mark_paid_cash(self.s.store, rid, bool(data.get("undo")))
+        except KeyError:
+            raise HttpError(400, "unknown receipt_id") from None
 
     def reconcile_no_receipt(self, m, q, b, h):
         data = self.json(b)

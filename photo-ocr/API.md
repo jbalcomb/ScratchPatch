@@ -68,6 +68,12 @@ Receipt summary:
 
 `POST /api/receipts/{id}/reparse` → `{"status": "pending"}`
 
+`POST /api/reconcile/paid-cash` `{"receipt_id", "undo"}`: marks a receipt as paid in cash (or takes the mark
+back) → `{"id", "paid_cash"}`. A Paid cash receipt leaves reconciliation (a match it had is let go); `GET
+/api/reconcile` lists them as `receipts_paid_cash`. `GET /api/reconcile/cash` → `{"receipts": [{"id",
+"purchase_date", "merchant", "total"}]}`, every receipt marked Paid cash, total in cents, oldest first: what
+budget's Update budget puts on the Cash tab.
+
 `POST /api/reconcile/no-receipt` `{"bank_id", "undo"}`: marks one charge as having no receipt (or takes the mark
 back) → `{"id", "marked", "marked_before"}` (charges with the same description marked before). `GET
 /api/reconcile` lists marked ones as `bank_marked_no_receipt`. Charges whose budget category never has a receipt

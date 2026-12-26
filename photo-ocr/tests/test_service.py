@@ -1423,3 +1423,34 @@ def test_another_total_is_not_a_duplicate(api, model):
     r = svc.receipt(2)
     assert not any(c["name"] == "duplicate" for c in r["checks"]) and r["status"] == "approved"
     assert api("GET", "/api/receipts/duplicates")[1]["groups"] == []
+
+
+def test_a_receipt_paid_in_cash(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_categories(api.svc.budget_db, [
+        ("checking", "2026-10-13", "GIANT EAGLE #4 10/12 PURCHASE MENTOR OH", -719, 9281, "Groceries")], {})
+    api.svc.store.x("INSERT INTO receipts (id, created_at, status, merchant, purchase_date, total) VALUES "
+                    "(17, 'x', 'approved', 'Giant Eagle', '2026-10-05', 847), "
+                    "(18, 'x', 'approved', 'Giant Eagle', '2026-10-12', 719)")
+    api("POST", "/api/reconcile/run", {})
+    assert [r["id"] for r in api("GET", "/api/reconcile")[1]["receipts_unmatched"]] == [17]
+
+    assert api("POST", "/api/reconcile/paid-cash", {"receipt_id": 17})[1] == {"id": 17, "paid_cash": True}
+    rec = api("GET", "/api/reconcile")[1]
+    assert rec["receipts_unmatched"] == [] and [r["id"] for r in rec["receipts_paid_cash"]] == [17]
+    assert api("GET", "/api/reconcile/cash")[1] == {"receipts": [
+        {"id": 17, "purchase_date": "2026-10-05", "merchant": "Giant Eagle", "total": 847}]}
+
+    # a matched receipt marked paid cash lets its charge go, and isn't matched again
+    api("POST", "/api/reconcile/paid-cash", {"receipt_id": 18})
+    api("POST", "/api/reconcile/run", {})
+    assert api("GET", "/api/reconcile")[1]["matched"] == []
+    assert [r["id"] for r in api("GET", "/api/reconcile/cash")[1]["receipts"]] == [17, 18]
+
+    # Undo: back in reconciliation, out of the cash list
+    api("POST", "/api/reconcile/paid-cash", {"receipt_id": 18, "undo": True})
+    api("POST", "/api/reconcile/run", {})
+    assert [m["receipt_id"] for m in api("GET", "/api/reconcile")[1]["matched"]] == [18]
+    assert [r["id"] for r in api("GET", "/api/reconcile/cash")[1]["receipts"]] == [17]
+    assert api("POST", "/api/reconcile/paid-cash", {"receipt_id": 999})[0] == 400
+    assert api("POST", "/api/reconcile/paid-cash", {})[0] == 400
