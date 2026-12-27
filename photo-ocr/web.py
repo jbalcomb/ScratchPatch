@@ -391,7 +391,12 @@ class App:
             if not isinstance(bid, int) or not self.s.store.one("SELECT id FROM bank_txns WHERE id = ?", bid):
                 raise HttpError(400, "unknown bank_id")
         reconcile.match(self.s.store, rid, data.get("bank_id"), bool(data.get("unmatch")))
-        return 200, {"ok": True}
+        out = {"ok": True}
+        if not data.get("unmatch"):
+            line = reconcile.suggested_store_line(self.s.store, rid, data.get("bank_id"))
+            if line:
+                out["suggested_store_line"] = line  # for budget/stores.tsv, which budget owns
+        return 200, out
 
     # ---- pages ----
 

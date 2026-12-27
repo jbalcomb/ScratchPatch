@@ -1454,3 +1454,69 @@ def test_a_receipt_paid_in_cash(api, tmp_path):
     assert [r["id"] for r in api("GET", "/api/reconcile/cash")[1]["receipts"]] == [17]
     assert api("POST", "/api/reconcile/paid-cash", {"receipt_id": 999})[0] == 400
     assert api("POST", "/api/reconcile/paid-cash", {})[0] == 400
+
+
+STORES_TSV = [("WAL-MART", "Walmart"), ("WM SUPERCENTER", "Walmart"), ("WALMART", "Walmart"),
+              ("GIANT EAGLE GETGO", "GetGo"), ("GIANT EAGLE", "Giant Eagle"), ("MEIJER", "Meijer")]
+
+
+def make_budget_db_with_stores(path, rows, stores=STORES_TSV):
+    """budget.db as budget writes it since stores.tsv (budget commit 0c0330e): transactions.store and stores."""
+    import reconcile
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE transactions (account TEXT, date TEXT, description TEXT, amount INTEGER, balance INTEGER, "
+                "category TEXT, store TEXT)")
+    con.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [r + (reconcile.store_of([(reconcile.store_key(p), s) for p, s in stores], r[2]),) for r in rows])
+    con.execute("CREATE TABLE stores (position INTEGER PRIMARY KEY, pattern TEXT, key TEXT, store TEXT)")
+    con.executemany("INSERT INTO stores (pattern, key, store) VALUES (?, ?, ?)",
+                    [(p, reconcile.store_key(p), s) for p, s in stores])
+    con.commit()
+    con.close()
+
+
+def test_the_store_rule_is_budgets():
+    import reconcile
+    assert reconcile.store_key("Giant-Eagle #1") == "GIANTEAGLE1" and reconcile.store_key("GetGo") == "GETGO"
+    stores = [(reconcile.store_key(p), s) for p, s in STORES_TSV]
+    assert reconcile.store_of(stores, "WM SUPERCENTER 12/11 PURCHASE ASHTABULA OH") == "Walmart"
+    assert reconcile.store_of(stores, "Walmart Supercenter") == "Walmart"
+    assert reconcile.store_of(stores, "GIANT EAGLE GETGO #12") == "GetGo"  # first by position wins
+    assert reconcile.store_of(stores, "Sheetz") is None and reconcile.store_of(stores, "") is None
+
+
+def receipt_at(api, rid, merchant, day, total, raw=None):
+    api.svc.store.x("INSERT INTO receipts (id, created_at, status, merchant, merchant_raw, purchase_date, total) "
+                    "VALUES (?, 'x', 'approved', ?, ?, ?, ?)", rid, merchant, raw, day, total)
+
+
+def test_receipts_match_charges_by_budgets_store_names(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_stores(api.svc.budget_db, [
+        ("checking", "2026-10-12", "WM SUPERCENTER 10/11 PURCHASE ASHTABULA OH", -6051, 100, "Groceries"),
+        ("checking", "2026-10-14", "GIANT EAGLE GETGO #12 10/13 PURCHASE", -3000, 200, "Motor Fuel"),
+        ("checking", "2026-10-16", "CORNER SHOP 10/15 PURCHASE", -999, 300, "Groceries")])
+    receipt_at(api, 1, "Walmart Supercenter", "2026-10-11", 6051)  # name score alone: too low (0.4)
+    receipt_at(api, 2, "Giant Eagle", "2026-10-13", 3000)  # the name fits, but budget says GetGo: not this charge
+    receipt_at(api, 3, "Corner Shop", "2026-10-15", 999)  # no store on either side: the name score, as before
+    api("POST", "/api/reconcile/run", {})
+    matched = {m["receipt_id"]: api.svc.store.one("SELECT store, description FROM bank_txns WHERE id = ?", m["bank_id"])
+               for m in api("GET", "/api/reconcile")[1]["matched"]}
+    assert matched == {1: {"store": "Walmart", "description": "WM SUPERCENTER 10/11 PURCHASE ASHTABULA OH"},
+                       3: {"store": None, "description": "CORNER SHOP 10/15 PURCHASE"}}
+
+
+def test_a_hand_match_suggests_a_line_for_budgets_store_list(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_stores(api.svc.budget_db, [
+        ("checking", "2026-10-12", "WM SUPERCENTER 10/11 PURCHASE", -6051, 100, "Groceries"),
+        ("checking", "2026-10-14", "MEIJER STORE #309 10/13 PURCHASE", -1179, 200, "Groceries")],
+        stores=[("WM SUPERCENTER", "Walmart"), ("MEIJER", "Meijer")])  # no pattern covers WALMART
+    receipt_at(api, 1, "Walmart Superctr", "2026-10-11", 6051, raw="WALMART SUPERCTR #3608")
+    receipt_at(api, 2, "Meijer", "2026-10-13", 1179)
+    api("POST", "/api/reconcile/run", {})
+    walmart, meijer = [r["id"] for r in api.svc.store.q("SELECT id FROM bank_txns ORDER BY date")]
+    r = api("POST", "/api/reconcile/match", {"receipt_id": 1, "bank_id": walmart})[1]
+    assert r == {"ok": True, "suggested_store_line": "WALMART SUPERCTR\tWalmart"}  # the store number left off
+    r = api("POST", "/api/reconcile/match", {"receipt_id": 2, "bank_id": meijer})[1]
+    assert r == {"ok": True}  # Meijer maps to Meijer already: nothing to suggest

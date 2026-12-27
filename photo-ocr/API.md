@@ -68,6 +68,10 @@ Receipt summary:
 
 `POST /api/receipts/{id}/reparse` → `{"status": "pending"}`
 
+`POST /api/reconcile/match` answers `{"ok": true}`, plus `"suggested_store_line": "WALMART SUPERCTR\tWalmart"`
+when the receipt's store name doesn't map, by budget's `stores` list, to the charge's store: a line for
+`budget/stores.tsv`.
+
 `POST /api/reconcile/paid-cash` `{"receipt_id", "undo"}`: marks a receipt as paid in cash (or takes the mark
 back) → `{"id", "paid_cash"}`. A Paid cash receipt leaves reconciliation (a match it had is let go); `GET
 /api/reconcile` lists them as `receipts_paid_cash`. `GET /api/reconcile/cash` → `{"receipts": [{"id",

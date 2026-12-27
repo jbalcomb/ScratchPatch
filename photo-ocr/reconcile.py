@@ -3,6 +3,11 @@
 Bank transactions come only from the budget project's store (budget.db), read-only. Budget is where bank
 exports are imported; more accounts or banks are added there, not here.
 
+Budget also names each charge's store (transactions.store, from its stores.tsv) and keeps that list in its
+stores table; photo-ocr applies the same list to each receipt's store name (store_of). When both sides have a
+store, the same store is a full merchant match and different stores rule the charge out; otherwise the fuzzy
+name score decides, as before.
+
 Budget also says which charges never come with a receipt (Spotify, car insurance, transfers): its categories
 table, receipt = 'never', for the category it gave each transaction. Those are never matched to a receipt and
 not listed as missing one; a category budget doesn't list, or no category, counts as expecting a receipt.
@@ -16,6 +21,24 @@ from db import now
 from parsing import norm_store
 
 DAYS_BEFORE, DAYS_AFTER = 1, 5   # the bank date may be this far before / after the purchase date
+STORES_KEY = "budget_stores"     # kv: budget's stores list, [(key, store)], copied on every sync
+
+
+def store_key(text):
+    """budget's rule: uppercased, letters and digits only ('Wal-Mart #3608' -> 'WALMART3608')."""
+    return re.sub(r"[^A-Z0-9]", "", (text or "").upper())
+
+
+def store_of(stores, text):
+    """budget's rule: the store of the first row (by position) whose key is in the text's key, or None."""
+    k = store_key(text)
+    return next((store for key, store in stores if key and key in k), None) if k else None
+
+
+def receipt_store(store, receipt, stores=None):
+    """A receipt's store by budget's list, from its store name as approved, else as read."""
+    stores = store.get(STORES_KEY, []) if stores is None else stores
+    return store_of(stores, receipt["merchant"]) or store_of(stores, receipt.get("merchant_raw"))
 PRINTED_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])")  # "MEIJER STORE #309 12/11 PURCHASE"
 SAME_STORE = 0.1  # merchant scores this close count as the same store: then the earlier charge goes first
 
@@ -44,11 +67,12 @@ def add_bank_rows(store, rows, account, origin):
     with store.tx():
         before = store.one("SELECT COUNT(*) AS n FROM bank_txns")["n"]
         for r in rows:
-            store.x("INSERT INTO bank_txns (account, date, description, amount, balance, origin, category, receipt) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (account, date, description, amount, balance) "
-                    "DO UPDATE SET category = excluded.category, receipt = excluded.receipt",
+            store.x("INSERT INTO bank_txns (account, date, description, amount, balance, origin, category, receipt, "
+                    "store) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (account, date, description, amount, "
+                    "balance) DO UPDATE SET category = excluded.category, receipt = excluded.receipt, "
+                    "store = excluded.store",
                     account, r["date"], r["description"], r["amount"], r["balance"], origin, r.get("category"),
-                    r.get("receipt"))
+                    r.get("receipt"), r.get("store"))
         new = store.one("SELECT COUNT(*) AS n FROM bank_txns")["n"] - before
     return {"rows": len(rows), "new": new}
 
@@ -58,17 +82,20 @@ def sync_budget(store, budget_db):
     budget replaces its categories table whole on every categorize or upload: the busy timeout waits that out."""
     src = sqlite3.connect(f"file:{budget_db}?mode=ro", uri=True, timeout=30)
     try:
-        receipt_of = {}
-        if src.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'categories'").fetchone():
-            receipt_of = dict(src.execute("SELECT name, receipt FROM categories"))
+        tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        receipt_of = dict(src.execute("SELECT name, receipt FROM categories")) if "categories" in tables else {}
+        stores = ([[k, s] for k, s in src.execute("SELECT key, store FROM stores ORDER BY position")]
+                  if "stores" in tables else [])
         cols = {r[1] for r in src.execute("PRAGMA table_info(transactions)")}
         category = "category" if "category" in cols else "NULL"
+        store_col = "store" if "store" in cols else "NULL"
         rows = [{"date": d, "description": desc, "amount": amt, "balance": bal, "account": acct, "category": cat,
-                 "receipt": receipt_of.get(cat, "expected") if cat else None}
-                for acct, d, desc, amt, bal, cat in src.execute(
-                    f"SELECT account, date, description, amount, balance, {category} FROM transactions")]
+                 "receipt": receipt_of.get(cat, "expected") if cat else None, "store": st}
+                for acct, d, desc, amt, bal, cat, st in src.execute(
+                    f"SELECT account, date, description, amount, balance, {category}, {store_col} FROM transactions")]
     finally:
         src.close()
+    store.put(STORES_KEY, stores)
     total = {"rows": 0, "new": 0}
     for acct in sorted({r["account"] for r in rows}):
         res = add_bank_rows(store, [r for r in rows if r["account"] == acct], acct, "budget")
@@ -97,6 +124,7 @@ def candidates(store, receipt, bank_rows=None):
     d = date.fromisoformat(receipt["purchase_date"])
     rows = bank_rows if bank_rows is not None else store.q(
         "SELECT * FROM bank_txns WHERE id NOT IN (SELECT bank_id FROM reconcile_matches)")
+    shop = receipt_store(store, receipt)
     out = []
     for b in rows:
         if b["amount"] != -receipt["total"] or b.get("receipt") == "never" or b.get("no_receipt_at"):
@@ -104,7 +132,12 @@ def candidates(store, receipt, bank_rows=None):
         bd = purchase_date(b)
         if not d - timedelta(days=DAYS_BEFORE) <= bd <= d + timedelta(days=DAYS_AFTER):
             continue
-        ms = _merchant_score(receipt["merchant"], b["description"])
+        if shop and b.get("store"):  # both named by budget's list: the same store or not this charge
+            if shop != b["store"]:
+                continue
+            ms = 1.0
+        else:
+            ms = _merchant_score(receipt["merchant"], b["description"])
         if ms >= 0.5:
             out.append((ms, bd, b))
     best = max((ms for ms, _, _ in out), default=0)
@@ -198,3 +231,16 @@ def cash_receipts(store):
     """Every receipt marked Paid cash, for budget: [{id, purchase_date, merchant, total (cents)}], oldest first."""
     return store.q("SELECT id, purchase_date, merchant, total FROM receipts WHERE paid_cash_at IS NOT NULL "
                    "ORDER BY purchase_date, id")
+
+
+def suggested_store_line(store, receipt_id, bank_id):
+    """A receipt matched by hand whose store name doesn't map to the charge's store: the stores.tsv line that
+    would ("WALMART SUPERCTR<TAB>Walmart"), for budget's file (budget owns it; photo-ocr only suggests). None
+    when it maps already, the charge has no store, or the name has fewer than 3 letters or digits."""
+    r = store.one("SELECT merchant, merchant_raw FROM receipts WHERE id = ?", receipt_id)
+    b = store.one("SELECT store FROM bank_txns WHERE id = ?", bank_id)
+    if not r or not b or not b["store"] or receipt_store(store, r) == b["store"]:
+        return None
+    name = (r["merchant_raw"] or r["merchant"] or "").strip().upper()
+    name = re.sub(r"\s*#?\s*\d+\s*$", "", name).strip()  # a store number at the end varies between stores
+    return f"{name}\t{b['store']}" if len(store_key(name)) >= 3 else None

@@ -253,7 +253,12 @@ set). `PHOTO_OCR_NOTE_ENGINE` picks the vision engine (default: the receipt engi
   to five days after the purchase. The bank date is the purchase date the description prints ("MEIJER STORE
   #309 12/11 PURCHASE"), else the day it posted. Receipts are matched in date order, the earliest taking the
   earliest charge that fits (of the best-fitting store), so two purchases of the same amount a few days apart
-  pair the right way round. Automatic matches are worked out afresh on every run (a charge freed by deleting a
+  pair the right way round. Stores come from budget: it names each charge's store (`transactions.store`, from
+  `budget/stores.tsv`) and photo-ocr applies the same list (budget's `stores` table) to each receipt's store
+  name, so "WM SUPERCENTER", "WAL-MART #3608" and a receipt's "Walmart Supercenter" are all Walmart. When both
+  have a store, the same store matches and a different one rules the charge out; otherwise the name similarity
+  decides. Matching a receipt by hand whose store name isn't in the list shows the `stores.tsv` line that would
+  cover it, to add in budget (photo-ocr never writes budget's files). Automatic matches are worked out afresh on every run (a charge freed by deleting a
   duplicate receipt goes to the other copy); matches made by hand stay. Charges whose budget category never comes with a receipt (budget's
   `categories` table, `receipt = 'never'`: Spotify, car insurance, transfers, …) are never matched and not
   listed; a category budget doesn't list, or none, still expects a receipt.

@@ -624,7 +624,10 @@ async function load() {
   document.querySelectorAll('.pickable').forEach(c => c.onclick = e => { if (e.target.tagName === 'A') return;
     document.querySelectorAll('.pickable').forEach(x => x.style.outline = ''); c.style.outline = '2px solid var(--accent)'; sel = Number(c.dataset.id); });
   document.querySelectorAll('.link').forEach(b => b.onclick = async () => { if (!sel) return say('Tap a receipt first.', true);
-    await api('/api/reconcile/match', {json: {receipt_id: sel, bank_id: Number(b.dataset.b)}}); sel = null; say('Matched.'); load(); });
+    const m = await api('/api/reconcile/match', {json: {receipt_id: sel, bank_id: Number(b.dataset.b)}}); sel = null; await load();
+    say(m.suggested_store_line ? "Matched. The receipt's store name isn't in budget's store list; this line for "
+      + "budget/stores.tsv would match it next time: " + m.suggested_store_line.split(String.fromCharCode(9)).join(" <TAB> ")
+      : "Matched."); });
 }
 $('#run').onclick = async () => { try { const r = await api('/api/reconcile/run', {json: {}});
   say(`${r.bank_new} new bank charges from budget; ${r.matched} matched.`); load(); } catch (x) { say(x.message, true); } };
