@@ -478,7 +478,7 @@ class FlowMakerTest(unittest.TestCase):
             with self.assertRaisesRegex(sheet.SheetError, "no TaskDeck budget job"):
                 sheet.taskdeck_src({})
         self.assertNotIn("taskdeck_src", sheet.settings({"sheet": {"taskdeck_src": "x", "key_file": str(
-            Path(self.tmp.name) / "home" / ".." / "token")}, "hosts": {"budget": {"url": "u"}}}))
+            Path(self.tmp.name) / "token")}, "hosts": {"budget": {"url": "u"}}}))
 
     def test_code_version_names_the_commit(self):
         import subprocess
