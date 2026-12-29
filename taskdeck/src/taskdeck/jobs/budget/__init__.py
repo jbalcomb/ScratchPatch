@@ -54,9 +54,10 @@ def cash_plan(settings, values) -> cashreceipts.Plan:
     if problem:
         return cashreceipts.Plan(problem=problem)
     new = [r for r in receipts if r.id not in cashreceipts.known_ids(values)]
-    lines = dict(zip((r.id for r in new), cashreceipts.categories(
-        data.service_url(settings.get("budget_url")), [r.store for r in new]))) if new else {}
-    return cashreceipts.plan(values, receipts, lines)
+    lines, names = cashreceipts.categories(data.service_url(settings.get("budget_url")),
+                                           [r.store for r in new]) if new else ([], [])
+    ids = [r.id for r in new]
+    return cashreceipts.plan(values, receipts, dict(zip(ids, lines)), dict(zip(ids, names)))
 
 
 @step(Stage.EXECUTE, name="reconcile, project and lay out the week")

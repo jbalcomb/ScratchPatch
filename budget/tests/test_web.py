@@ -149,6 +149,7 @@ def test_api_upload_works_out_accounts_and_stores_all_or_nothing(tmp_path):
 
 
 def test_categorize_gives_each_description_its_rules_category(tmp_path):
+    (tmp_path / "stores.tsv").write_text("pattern\tstore\nSUNOCO\tSunoco\n")
     server, base = serve(tmp_path)
     try:
         got = json.load(urllib.request.urlopen(base + "/api/categorize?d=Sunoco%20Madison&d=Corner%20Store"))
@@ -159,5 +160,5 @@ def test_categorize_gives_each_description_its_rules_category(tmp_path):
             bad = e.code
     finally:
         server.shutdown()
-    assert got == {"categories": ["Gas", None]}
+    assert got == {"categories": ["Gas", None], "stores": ["Sunoco", None]}
     assert bad == 400

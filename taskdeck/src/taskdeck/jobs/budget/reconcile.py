@@ -7,7 +7,7 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, BANK, CASH, TRANSFER, Feed, Txn, add_months, cash_payments, cash_withdrawal, due_date, md, mdy,
+    ACCOUNT_LABELS, ATM, BANK, CASH, TRANSFER, Feed, Txn, add_months, cash_opening, cash_payments, cash_withdrawal, due_date, md, mdy,
     money, month_end,
     wednesdays,
 )
@@ -179,7 +179,7 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
             report.lines.append(Line(INCOME, item.name, f"{money(got)} of {money(item.amount)}", amount=got,
                                      expected=item.amount))
     other: dict[str, int] = {}
-    starting = next((t for t in feed.txns if t.account == CASH), None)  # the Cash tab's first row: cash on hand
+    starting = cash_opening(feed.txns)  # the Cash tab's first row: cash on hand
     adjusted = [t for t in in_month if _is_reconciliation(t) and t is not starting]
     for t in in_month:
         if _is_reconciliation(t):
@@ -193,8 +193,8 @@ def reconcile(items: list[Item], feed: Feed, month: date, rows: list[exceptions.
 
     if adjusted:  # neither income nor spending: what made cash on hand match the count
         total = sum(t.amount for t in adjusted)
-        report.lines.append(Line(NOT_LISTED, RECONCILIATION, f"{money(total, sign=True)}: cash on hand set to what "
-                                 f"was there ({', '.join(md(t.date) for t in adjusted)})", adjusted[-1].date, total))
+        report.lines.append(Line(NOT_LISTED, RECONCILIATION, f"cash on hand set to what was there "
+                                 f"({', '.join(md(t.date) for t in adjusted)}): {money(total, sign=True)}", adjusted[-1].date, total))
 
     # Bills: each expected once (monthly on its day, yearly in its month), unless cancelled or disputed.
     disputed_names = {}

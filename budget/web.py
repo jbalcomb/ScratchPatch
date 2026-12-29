@@ -4,8 +4,8 @@
     python budget/web.py --port 8091
 
 GET /api/transactions?since=YYYY-MM-DD is a read-only JSON feed of balances and transactions, for the
-TaskDeck budget jobs. GET /api/categorize?d=...&d=... gives rules.txt's category for each description (Update
-budget's cash receipts). POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
+TaskDeck budget jobs. GET /api/categorize?d=...&d=... gives rules.txt's category and stores.tsv's store for each
+description (Update budget's cash receipts). POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
 checked, its account worked out when not given, and they're all stored or none.
 
 An upload is checked (a Bank of America export whose running balance fits the account), archived and
@@ -168,17 +168,20 @@ def make_handler(opts):
                 db.close()
 
         def api_categorize(self, query):
-            """The category rules.txt gives each description (``d``, repeated), for an account (default cash):
-            Update budget names the Line of a cash receipt it puts on the Cash tab with it. Read-only."""
+            """The category rules.txt and the store stores.tsv give each description (``d``, repeated), for an
+            account (default cash): Update budget names the Line and Description of a cash receipt it puts on the
+            Cash tab with them. Read-only."""
             descriptions = query.get("d", [])
             if not descriptions or len(descriptions) > 200:
                 return self.message(400, "give 1 to 200 descriptions as d=...")
             account = query.get("account", ["cash"])[0]
             try:
                 rules = budget.load_rules(opts.rules)
+                stores = budget.load_stores(getattr(opts, "stores", None) or budget.stores_path(opts.rules))
             except ValueError as e:
                 return self.message(500, str(e))
-            self.reply(200, json.dumps({"categories": [budget.match(rules, d, account) for d in descriptions]}))
+            self.reply(200, json.dumps({"categories": [budget.match(rules, d, account) for d in descriptions],
+                                        "stores": [budget.store_of(stores, d) for d in descriptions]}))
 
         def do_POST(self):
             url = urlparse(self.path)

@@ -39,8 +39,11 @@ projection moves it from Bills to Daily and withdraws it, unless an ATM withdraw
 already happened in the week before.
 
 **Cash tab** (hand-entered): Date, Description, Amount (+ in, − out), Line, Note. Line is the SnapShot line it
-counts against (Rent, Groceries…), or blank. Its first row is the cash on hand when you start it; from that day on,
-Cash is that plus every entry and every ATM withdrawal (minus deposits). With no entries Cash starts at $0.
+counts against (Rent, Groceries…), or blank. Its first row is the cash on hand when you start it, whatever the
+dates of the rows below it; from that day on, Cash is that plus every entry and every ATM withdrawal (minus
+deposits). With no entries Cash starts at $0. A row dated before the first row's (a cash receipt from before you
+started the tab) counts as spending in its month but not in cash on hand, which the first row already gives; the
+preview's notes list them.
 A cash bill (rent) counts as paid only when the Cash tab has it on its line (Rent, or Back Rent). A Note that names a
 month ("October's") says which month it pays, whenever it was paid; without one, the month it's dated in. A month
 paid after its day (plus 3 days) shows *paid late*; one not paid shows *late: not paid* and isn't projected (it's a
@@ -56,7 +59,8 @@ gets them from photo-ocr (`GET /api/reconcile/cash`, the *Photo OCR service addr
 adds each one not on the Cash tab yet, below the last row: its date, the store as Description, the total as money
 out, a Line from rules.txt (budget's `GET /api/categorize`), and `receipt #id (photo-ocr)` in the Note, so it's
 added once. Deleting or changing that row later is up to you; it isn't added again.
-A receipt dated on or before a Cash reconciliation was spent inside it: that money is already in its amount. So the
+A receipt dated before the Cash tab's first row changes no reconciliation (see above). One dated on or before a
+Cash reconciliation was spent inside it: that money is already in its amount. So the
 first reconciliation on or after the receipt's date grows by the receipt's total, and its Note says so
 (*was +$47.00; +$8.47 for receipt #123 Giant Eagle 12/5*): cash on hand on that date stays what you counted, and
 the receipt still counts against its line. That amount and Note are the only cells on the Cash tab the job changes.

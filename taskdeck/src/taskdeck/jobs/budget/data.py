@@ -37,6 +37,7 @@ class Txn:
     source: str = BANK     # BANK (an export), CASH_TAB, or TIMELINE (a row typed on the TimeLine tab)
     note: str = ""         # the Cash tab's Note column
     store: str | None = None  # the store, from budget's stores.tsv (bank transactions only)
+    opening: bool = False     # the Cash tab's first row: the cash on hand when the tab was started
 
     @property
     def shop(self) -> str:
@@ -202,6 +203,18 @@ def sheet_date(text: str) -> date | None:
     except ValueError:
         return None
     return None
+
+
+def cash_opening(txns: list[Txn]) -> Txn | None:
+    """The Cash tab's first row (the cash on hand it starts from); else the earliest cash entry."""
+    cash = [t for t in txns if t.account == CASH]
+    return next((t for t in cash if t.opening), cash[0] if cash else None)
+
+
+def before_opening(t: Txn, opening: Txn | None) -> bool:
+    """A Cash tab row dated before the cash on hand it starts from (a receipt from before then): it counts as
+    spending in its month, but not in cash on hand, which the opening row already gives."""
+    return opening is not None and t.account == CASH and t is not opening and t.date < opening.date
 
 
 def with_cash(feed: Feed, cash: list[Txn]) -> Feed:

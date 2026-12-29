@@ -379,13 +379,36 @@ def test_cash_receipts_go_on_the_cash_tab_and_keep_the_reconciled_balance():
         (6747, written[4][4] + "; +$10.00 for receipt #11 Diner 12/1")]
 
 
+def test_a_cash_receipt_from_before_the_cash_tab_starts_is_spending_not_cash_on_hand(items):
+    receipts = [cashreceipts.Receipt(80, date(2026, 9, 18), "walmart", 2169),
+                cashreceipts.Receipt(38, date(2026, 11, 15), "meijer", 780)]
+    plan = cashreceipts.plan(RECONCILED, receipts, {80: "Groceries", 38: "Groceries"}, {80: "Walmart", 38: "Meijer"})
+    assert [r[:2] for r in plan.add] == [["9/18/2026", "Walmart"], ["11/15/2026", "Meijer"]]
+    assert plan.lines[0] == ("9/18 Walmart -$21.69 (receipt #80): before the Cash tab's start (11/4), so it counts "
+                             "as spending, not in cash on hand")
+    assert [(f.row, f.amount, f.note) for f in plan.fixes] == [(3, 3155, "was +$23.75; +$7.80 for receipt #38 Meijer 11/15")]
+
+    tab = cashreceipts.apply(RECONCILED, plan)  # the receipts below the opening row, as written
+    bank = feed(txn("2026-09-21", "checking", "BKOFAMERICA ATM 09/20 #000006424 DEPOSIT MENTOR", 20000, 30000, "Cash"),
+                txn("2026-12-10", "checking", "GIANT EAGLE", -1000, 29000, "Groceries"))
+    f = data.with_cash(bank, cashbook.parse(tab))
+    tl = timeline.build([i for i in items if i.section != "transfer"], f, start=date(2026, 9, 1))
+    cash = [(r.date, r.description, r.balances["cash"]) for r in tl.rows if r.account == "cash"]
+    # Cash starts at the opening row's $2.00 on 11/4: not the 9/18 receipt, nor the 9/20 ATM deposit before it.
+    assert cash[:3] == [(date(2026, 11, 4), "Cash on hand", 200), (date(2026, 11, 15), "Meijer", -580),
+                        (date(2026, 11, 30), "Cash reconciliation", 2575)]
+    assert any("9/18 Walmart -$21.69" in n for n in tl.notes)
+    sept = reconcile.reconcile(items, f, date(2026, 9, 1))
+    assert next(l for l in sept.section(reconcile.SPENDING) if l.name == "Groceries").amount == -2169
+
+
 def test_a_cash_reconciliation_is_its_own_line_in_reconcile(items):
     f = data.with_cash(feed(txn("2026-12-01", "checking", "GIANT EAGLE", -1000, 50000, "Groceries")),
                        cashbook.parse(RECONCILED))
     report = reconcile.reconcile([i for i in items if i.section != "transfer"], f, date(2026, 12, 1))
     assert "Cash received (no Line)" not in {l.name for l in report.section(reconcile.INCOME)}
     line = next(l for l in report.section(reconcile.NOT_LISTED) if l.name == "Cash reconciliation")
-    assert (line.status, line.amount) == ("+$47.00: cash on hand set to what was there (12/9)", 4700)
+    assert (line.status, line.amount) == ("cash on hand set to what was there (12/9): +$47.00", 4700)
 
 
 def test_not_on_snapshot_names_each_store_once(items):
@@ -1010,3 +1033,8 @@ def test_pending_rows_typed_on_timeline_are_written_back():
     rows = [["Date", "Account", "Description", "Category", "Amount"],
             ["12/9/2026", "Daily", "ACH CREDIT STRIPE Instacart (pending)", "Instacart", 853.95]]
     assert ledger.row_keys(rows) == ledger.keys([typed("2026-12-09", "checking", "x", 85395)])
+
+
+def test_text_that_looks_like_a_formula_is_written_as_text():
+    assert budget.sheets._cells([["+$47.00: cash", "=SUM(F5:I5)", "+5", "-16.06", 3, ""]]) == [
+        ["'+$47.00: cash", "=SUM(F5:I5)", "+5", "-16.06", 3, ""]]

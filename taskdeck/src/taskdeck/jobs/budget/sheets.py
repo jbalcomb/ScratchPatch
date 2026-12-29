@@ -143,6 +143,21 @@ def read_savings(settings: dict[str, Any]) -> savings.Plan:
         raise StepError(str(exc)) from None
 
 
+def _as_text(cell: Any) -> Any:
+    """Text starting with + ("+$47.00 ..."), which the sheet would take for a formula, kept as text; "+5" stays a
+    number, and "=..." is a formula on purpose (TimeLine's Total)."""
+    if isinstance(cell, str) and cell.startswith("+"):
+        try:
+            float(cell)
+        except ValueError:
+            return "'" + cell
+    return cell
+
+
+def _cells(rows: list[list]) -> list[list]:
+    return [[_as_text(c) for c in r] for r in rows]
+
+
 def write_columns(settings: dict[str, Any], title: str, columns: str, note: str, rows: list[list]) -> str:
     """Replace only ``columns`` (e.g. "A:J") of the tab ``title`` (created if missing) with a note line and
     ``rows``; the rest of the tab is left as it is."""
@@ -153,7 +168,7 @@ def write_columns(settings: dict[str, Any], title: str, columns: str, note: str,
         c = client(settings)
         c.add_tab(title)
         c.clear(a1_range(title, columns))
-        c.write_rows(a1_range(title, f"{first}1:{last}{len(body)}"), body)
+        c.write_rows(a1_range(title, f"{first}1:{last}{len(body)}"), _cells(body))
     except GoogleError as exc:
         raise StepError(str(exc)) from None
     return f"Wrote the “{title}” tab"
@@ -168,7 +183,7 @@ def write_tab(settings: dict[str, Any], title: str, note: str | None, rows: list
         c = client(settings)
         c.add_tab(title)
         c.clear(a1_range(title))
-        c.write_rows(a1_range(title, f"A1:{last_col}{len(body)}"), body)
+        c.write_rows(a1_range(title, f"A1:{last_col}{len(body)}"), _cells(body))
     except GoogleError as exc:
         raise StepError(str(exc)) from None
     return f"Wrote {len(rows) - 1} rows to the “{title}” tab"

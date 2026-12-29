@@ -8,8 +8,8 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months, cash_payments, cash_side,
-    cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
+    ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months,
+    before_opening, cash_opening, cash_payments, cash_side, cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
 )
 from .reconcile import yearly_payment
 from .snapshot import Item
@@ -167,15 +167,22 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
     # Balances at the start: before each bank account's first transaction from then on. Cash is what the Cash
     # tab and the ATM say: its entries, plus ATM withdrawals (minus deposits) from its first entry on (the first
     # entry is the cash on hand then). With no Cash tab entries, Cash starts at $0 here.
-    cash = [t for t in feed.txns if t.account == CASH]
-    origin = cash[0].date if cash else start
+    opening = cash_opening(feed.txns)
+    early = [t for t in feed.txns if before_opening(t, opening)]
+    cash = [t for t in feed.txns if t.account == CASH and not before_opening(t, opening)]
+    origin = opening.date if opening else start
+    if early:
+        tl.notes.append(f"Cash on hand starts from the Cash tab's first row ({money(opening.amount)} on "
+                        f"{md(opening.date)}), so these earlier Cash tab rows count as spending but not in it: "
+                        + ", ".join(f"{md(t.date)} {t.description} {money(t.amount)}" for t in early) + ".")
     # The cash side of each ATM withdrawal or deposit, dated the day it was made (its bank side keeps the
     # posting date, to stay in step with the bank's running balance).
     side_of = {id(t): cash_side(t) for t in feed.txns if is_atm(t)}
     sides = [s for s in side_of.values() if s.date >= origin]
     balances = {a: feed.balances.get(a, (0, through))[0] for a in BANK_ACCOUNTS} | {CASH: (
         sum(t.amount for t in cash if t.date < start) + sum(s.amount for s in sides if s.date < start))}
-    actual = [t for t in feed.txns if start <= t.date and (t.date <= through or t.source != BANK)]
+    actual = [t for t in feed.txns if start <= t.date and (t.date <= through or t.source != BANK)
+              and not before_opening(t, opening)]
     for a in BANK_ACCOUNTS:
         first = next((t for t in actual if t.account == a), None)
         if first and first.balance is not None:

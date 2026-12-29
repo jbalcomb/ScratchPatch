@@ -71,16 +71,25 @@ def fetch(url: str, timeout: float = 20) -> tuple[list[Receipt], str | None]:
     return out, None
 
 
-def categories(budget_url: str, stores: list[str], timeout: float = 20) -> list[str | None]:
-    """rules.txt's category for each store, from the budget service; none (blank Lines) when it can't say."""
+def categories(budget_url: str, stores: list[str], timeout: float = 20) -> tuple[list[str | None], list[str | None]]:
+    """rules.txt's category and stores.tsv's store name for each receipt's store, from the budget service; none
+    (blank Lines, the store as read) when it can't say."""
+    blank = [None] * len(stores)
     if not stores:
-        return []
+        return [], []
     query = urllib.parse.urlencode([("d", s) for s in stores] + [("account", "cash")])
     try:
-        got = get_json(f"{budget_url.rstrip('/')}/api/categorize?{query}", timeout=timeout).get("categories")
-    except (HttpError, AttributeError):
-        return [None] * len(stores)
-    return got if isinstance(got, list) and len(got) == len(stores) else [None] * len(stores)
+        got = get_json(f"{budget_url.rstrip('/')}/api/categorize?{query}", timeout=timeout)
+    except HttpError:
+        return blank, blank
+    if not isinstance(got, dict):
+        return blank, blank
+
+    def each(key):
+        v = got.get(key)
+        return v if isinstance(v, list) and len(v) == len(stores) else blank
+
+    return each("categories"), each("stores")
 
 
 def known_ids(values: list[list[Any]]) -> set[int]:
@@ -92,8 +101,11 @@ def _columns(values: list[list[Any]]) -> list[str]:
     return [str(c).strip().lower() for c in values[0]] if values else [h.lower() for h in HEADER]
 
 
-def plan(values: list[list[Any]], receipts: list[Receipt], lines: dict[int, str | None]) -> Plan:
-    """The Cash tab rows to add for receipts not on it yet, and the reconciliation rows they change."""
+def plan(values: list[list[Any]], receipts: list[Receipt], lines: dict[int, str | None],
+         names: dict[int, str | None] | None = None) -> Plan:
+    """The Cash tab rows to add for receipts not on it yet, and the reconciliation rows they change. ``lines``
+    and ``names`` are each receipt's Line and store name (budget's rules.txt and stores.tsv)."""
+    names = names or {}
     out = Plan()
     header = _columns(values)
     if not values or "amount" not in header or "date" not in header:
@@ -112,21 +124,27 @@ def plan(values: list[list[Any]], receipts: list[Receipt], lines: dict[int, str 
         if day and amount is not None and cell(row, "description").lower() == RECONCILIATION.lower():
             recon.append([n, day, amount, cell(row, "note"), []])
     recon.sort(key=lambda r: r[1])
+    # The first row is the cash on hand the tab starts from: a receipt from before it was spent before then.
+    opening = next((sheet_date(cell(row, "date")) for row in values[1:]
+                    if sheet_date(cell(row, "date")) and cents(cell(row, "amount")) is not None), None)
     seen = known_ids(values)
     for r in sorted((r for r in receipts if r.id not in seen), key=lambda r: (r.date, r.id)):
         row = [""] * len(header)
         row[col["date"]] = mdy(r.date)
         row[col["amount"]] = -r.total / 100
         if "description" in col:
-            row[col["description"]] = r.store
+            row[col["description"]] = names.get(r.id) or r.store
         if "line" in col:
             row[col["line"]] = lines.get(r.id) or ""
         if "note" in col:
             row[col["note"]] = f"receipt #{r.id} (photo-ocr)"
         out.add.append(row)
-        text = f"{md(r.date)} {r.store} {money(-r.total)} (receipt #{r.id})"
+        store = names.get(r.id) or r.store
+        text = f"{md(r.date)} {store} {money(-r.total)} (receipt #{r.id})"
         target = next((x for x in recon if x[1] >= r.date), None)
-        if target:
+        if opening and r.date < opening:
+            text += f": before the Cash tab's start ({md(opening)}), so it counts as spending, not in cash on hand"
+        elif target:
             target[4].append((r, target[2]))
             target[2] += r.total
             text += f": the {md(target[1])} cash reconciliation becomes {money(target[2], sign=True)}"
@@ -137,7 +155,8 @@ def plan(values: list[list[Any]], receipts: list[Receipt], lines: dict[int, str 
         parts = [note] if note else []
         if not re.search(r"\bwas [+-]?\$", note):
             parts.append(f"was {money(adds[0][1], sign=True)}")
-        parts += [f"{money(r.total, sign=True)} for receipt #{r.id} {r.store} {md(r.date)}" for r, _ in adds]
+        parts += [f"{money(r.total, sign=True)} for receipt #{r.id} {names.get(r.id) or r.store} {md(r.date)}"
+                  for r, _ in adds]
         out.fixes.append(Fix(n, amount, "; ".join(parts)))
     return out
 
