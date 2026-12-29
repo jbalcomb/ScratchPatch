@@ -67,6 +67,16 @@ class Feed:
     txns: list[Txn]                          # oldest first
     pending: list[Txn] = field(default_factory=list)  # the last capture's pending rows (not in txns)
     captured: dict[str, Capture] = field(default_factory=dict)
+    split: list[Txn] | None = None  # txns with charges split by line from their receipts (splits.py), if any
+
+    @property
+    def by_line(self) -> list[Txn]:
+        """The transactions to count spending by line from: split charges in their parts."""
+        return self.txns if self.split is None else self.split
+
+    def counted_by_line(self) -> "Feed":
+        """This feed with its split charges in parts, for what only counts by line (Reconcile)."""
+        return Feed(self.balances, self.by_line, self.pending, self.captured)
 
     @property
     def through(self) -> date | None:

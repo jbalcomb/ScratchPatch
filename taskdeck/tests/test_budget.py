@@ -1,6 +1,7 @@
 """Budget jobs: SnapShot and Exceptions parsing, the month reconcile, the balance timeline and ThisWeek.
 No network or Google needed."""
 
+import dataclasses
 from datetime import date
 
 import pytest
@@ -40,6 +41,13 @@ def feed(*txns, balances=None):
     for t in txns:
         accounts[t["account"]] = {"balance": t["balance"], "as_of": t["date"]}
     return data.parse_feed({"accounts": accounts, "transactions": list(txns)})
+
+
+@pytest.fixture(autouse=True)
+def no_receipt_splits(monkeypatch):
+    """photo-ocr has no receipts split by line, unless a test says otherwise (no network in tests)."""
+    from taskdeck.jobs.budget import splits
+    monkeypatch.setattr(splits, "get_json", lambda url, timeout: {"receipts": []})
 
 
 @pytest.fixture
@@ -1092,3 +1100,60 @@ def test_the_banks_pending_rows_are_pending_until_posted_and_each_capture_replac
                      ("Pizza", 278.0), ("GIANT EAGLE", 290.0)]
     assert ("Daily: the bank showed $221.60 on 10/20 05:10; the export through 10/20 plus pending gives "
             "$231.60 ($10.00 more).") in report.result.warning
+
+
+def test_a_charge_split_by_its_receipt_counts_toward_each_line(monkeypatch):
+    from taskdeck.jobs.budget import splits
+    got = {"receipts": [
+        {"receipt_id": 7, "bank": {"account": "checking", "date": "2026-10-16", "description": "WAL-MART #1857",
+                                   "amount": -6100}, "lines": {"Groceries": 4210, "Household": 1200, "Beer": 700}},
+        {"receipt_id": 8, "paid_cash": True, "lines": {"Beer": 441}},
+        {"receipt_id": 9, "bank": {"account": "checking", "date": "2026-10-17", "description": "MEIJER",
+                                   "amount": -1000}, "lines": {"Household": 1500}},   # more than the charge
+        {"receipt_id": 10, "lines": {}}]}                                             # nothing to split
+    monkeypatch.setattr(splits, "get_json", lambda url, timeout: got)
+    found, problem = splits.fetch("https://photo.x.ts.net:8444")
+    assert problem is None and [s.receipt for s in found] == [7, 8, 9]
+    walmart = data.Txn("checking", date(2026, 10, 16), "WAL-MART #1857", -6100, 23900, "Groceries", store="Walmart")
+    meijer = data.Txn("checking", date(2026, 10, 17), "MEIJER", -1000, 22900, "Groceries")
+    cash = data.Txn("cash", date(2026, 10, 15), "Giant Eagle", -441, None, "Groceries", data.CASH_TAB,
+                    note="receipt #8 (photo-ocr)")
+    other = data.Txn("checking", date(2026, 10, 16), "WAL-MART #1857", -6100, 17800, "Groceries")  # a second one
+    out, lines = splits.apply([cash, walmart, other, meijer], found)
+    assert [(t.category, t.amount) for t in out] == [
+        ("Beer", -441),                                                    # the cash receipt: all beer
+        ("Beer", -700), ("Household", -1200), ("Groceries", -4200),       # groceries keep the rest, tax included
+        ("Groceries", -6100), ("Groceries", -1000)]                        # only one charge per receipt
+    # The parts follow no bank balance; what's left of the charge keeps it (and its description).
+    assert out[1].balance is None and (out[3].balance, out[3].description) == (23900, "WAL-MART #1857")
+    assert lines == [
+        "10/15 Giant Eagle $4.41: Beer $4.41 (receipt #8).",
+        "10/16 Walmart $61.00: Beer $7.00, Household $12.00, the rest $42.00 Groceries (receipt #7).",
+        "10/17 MEIJER $10.00: receipt #9's lines come to more than the charge, so it counts whole as Groceries."]
+
+    # photo-ocr without the update: charges count whole, and the preview says why.
+    def missing(url, timeout):
+        raise splits.HttpError("404 Not Found", status=404)
+    monkeypatch.setattr(splits, "get_json", missing)
+    assert splits.fetch("https://photo.x.ts.net:8444") == (
+        [], "photo-ocr doesn't split receipts by line yet (it needs its splits update).")
+
+
+def test_split_charges_count_by_line_in_reconcile_and_the_weekly_targets(items):
+    from taskdeck.jobs.budget import splits
+    giant = next(t for t in OCT.txns if t.description == "GIANT EAGLE")  # $10 of Groceries on 10/16
+    s = splits.Split(1, "checking", giant.date, giant.description, giant.amount, {"Dining Out": 400})
+    parts, _ = splits.apply(OCT.txns, [s])
+    split = dataclasses.replace(OCT, split=parts)
+    assert sorted((t.category, t.amount) for t in split.by_line if t.date == giant.date) == [
+        ("Dining Out", -400), ("Groceries", -600)]
+    assert split.txns == OCT.txns  # TimeLine still has the one charge
+
+    def rest(feed, name):
+        return sum(r.amount for r in timeline.build(items, feed).rows if r.description == f"{name} (rest of this week)")
+    assert rest(split, "Groceries") - rest(OCT, "Groceries") == -400   # $4 less groceries spent: $4 more left
+
+    def spent(feed, name):
+        return next(l.amount for l in reconcile.reconcile(items, feed, date(2026, 10, 1)).lines
+                    if l.name == name and not l.detail)
+    assert abs(spent(split.counted_by_line(), "Groceries")) == abs(spent(OCT, "Groceries")) - 400

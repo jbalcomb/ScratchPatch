@@ -76,6 +76,15 @@ By name. A SnapShot line's name is also a **category** in the budget service's `
 exactly the same name, then `categorize` on the workstation (or upload anything). A rule can be limited to one
 account, e.g. `[bills] Monthly Maintenance Fee = BofA Fee - Bills`.
 
+**A charge split by its receipt.** One charge can hold more than one line's spending: a Walmart trip of
+groceries, paper towels and beer. photo-ocr knows each receipt's charge (its Reconciliation) and each item's
+product, and each product has a SnapShot line. Update budget gets each matched receipt's item totals by line
+(`GET /api/reconcile/splits` on photo-ocr) and counts the charge in parts: one per line other than the charge's own
+category, and what's left (tax, and items with no line yet) in its own category. A receipt marked Paid cash splits
+its Cash tab row the same way. The parts count in the weekly targets, on ThisWeek and in Reconcile (auto);
+TimeLine still has one row per charge, at the bank's amount and balance. The preview lists each charge split. A
+receipt whose lines come to more than its charge (a misread total) isn't split, and the preview says so.
+
 SnapShot's top rows: **Expense totals**, **Bills total** (the lines whose Account is Bills), **Bills funding** (the
 weekly transfer from Daily to Bills) and any other weekly transfer, such as **Savings** (`Daily → Save`, `Weekly`,
 `Fri`, amount in the Weekly column). A top row is a transfer when its Account cell names two accounts with an arrow

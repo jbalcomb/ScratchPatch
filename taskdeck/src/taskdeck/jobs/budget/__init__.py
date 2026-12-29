@@ -3,6 +3,7 @@ the AI Workstation collects (see docs/jobs/budget.md)."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections import Counter
 from datetime import date, timedelta
 
@@ -10,7 +11,7 @@ from taskdeck.core import (
     JobPlugin, Pipeline, Problem, Result, Stage, StepError, step,
 )
 
-from . import cashbook, cashreceipts, data, ledger, reconcile, savings, sheets, thisweek, timeline, upload
+from . import cashbook, cashreceipts, data, ledger, reconcile, savings, sheets, splits, thisweek, timeline, upload
 from .config import SETTINGS
 
 # The tabs the job writes (settings key -> default name). It alone writes ThisWeek and Reconcile; TimeLine is
@@ -41,9 +42,24 @@ def load(ctx):
         raise StepError("The budget service has no transactions yet. Upload a bank export first.")
     added = ledger.merge(feed.txns, cash, typed, ledger.window_start(date.today()), feed.pending, feed.captured)
     ctx["feed"] = data.with_cash(feed, added)
+    ctx["split"] = split_charges(ctx.settings, ctx)
     ctx["timeline_read"] = ledger.keys(typed)
     ctx["typed_kept"] = ledger.keys([t for t in added if t.source == data.TIMELINE])
     ctx["pending_check"] = pending_check(feed, added)
+
+
+def split_charges(settings, ctx) -> list[str]:
+    """photo-ocr's receipts split by line, applied to the feed's charges; what was split, for the preview."""
+    url = (settings.get("photo_ocr_url") or "").strip()
+    if not url:
+        return []
+    found, problem = splits.fetch(url)
+    if problem:
+        ctx["split_problem"] = problem
+        return []
+    parts, lines = splits.apply(ctx["feed"].txns, found)
+    ctx["feed"] = dataclasses.replace(ctx["feed"], split=parts)
+    return lines
 
 
 def pending_check(feed: data.Feed, added) -> list[str]:
@@ -92,7 +108,7 @@ def update(ctx):
     while m <= feed.through.replace(day=1):
         months.append(m)
         m = data.add_months(m, 1)
-    ctx["reports"] = [reconcile.reconcile(items, feed, m, rows) for m in months]
+    ctx["reports"] = [reconcile.reconcile(items, feed.counted_by_line(), m, rows) for m in months]
 
 
 @step(Stage.PRESENT)
@@ -105,6 +121,8 @@ def show(ctx):
     if cash.problem:
         warnings.append(cash.problem)
     warnings += ctx.get("pending_check") or []
+    if ctx.get("split_problem"):
+        warnings.append(ctx["split_problem"])
     if latest.missing:
         warnings.append(f"Missing in {latest.month:%B}: {', '.join(l.name for l in latest.missing)}.")
     for u in tw.upcoming:
@@ -123,6 +141,7 @@ def show(ctx):
         title=f"Budget updated from bank data through {data.md(tl.through)}",
         text="\n\n".join(([f"CASH RECEIPTS TO ADD TO THE {sheets.cash_tab(ctx.settings).upper()} TAB\n"
                             + "\n".join(cash.lines)] if cash.changes else [])
+                          + (["CHARGES SPLIT BY THEIR RECEIPTS\n" + "\n".join(ctx["split"])] if ctx.get("split") else [])
                           + [thisweek.as_text(tw), "SAVINGS\n" + savings.as_text(saved),
                            "BALANCES\n" + timeline.as_text(tl),
                            f"{latest.month:%B %Y} AGAINST SNAPSHOT\n" + reconcile.as_text(latest)]),

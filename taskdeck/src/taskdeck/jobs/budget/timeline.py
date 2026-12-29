@@ -228,7 +228,7 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
             week = week_start(through)
 
             def spent(first: date) -> int:
-                return -sum(t.amount for t in feed.txns
+                return -sum(t.amount for t in feed.by_line  # a charge split by its receipt counts by line
                             if t.category == item.name and first <= t.date <= first + timedelta(days=6))
 
             left = weekly - spent(week)
