@@ -1520,3 +1520,72 @@ def test_a_hand_match_suggests_a_line_for_budgets_store_list(api, tmp_path):
     assert r == {"ok": True, "suggested_store_line": "WALMART SUPERCTR\tWalmart"}  # the store number left off
     r = api("POST", "/api/reconcile/match", {"receipt_id": 2, "bank_id": meijer})[1]
     assert r == {"ok": True}  # Meijer maps to Meijer already: nothing to suggest
+
+
+def test_a_product_has_a_budget_line(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_categories(api.svc.budget_db, [], {"Groceries": "expected", "Household": "expected",
+                                                           "Spotify": "never"})
+    assert api("GET", "/api/budget/lines")[1] == {"lines": ["Groceries", "Household"]}  # only those with receipts
+    api.svc.create_receipt([("r.png", png(1))])
+    api.svc.parse_pending()
+    items = {i["raw_text"]: i["id"] for i in api.svc.receipt(1)["items"]}
+
+    # set while confirming a match on /items, also for a new product
+    res = api("POST", f"/api/items/{items['MILK 2% GAL']}/match", {"new_product": {"name": "Milk"}, "budget_line": "Groceries"})[1]
+    milk = res["product_id"]
+    assert api("GET", f"/api/products/{milk}")[1]["budget_line"] == "Groceries"
+    # a Line budget doesn't have is refused, and nothing is matched
+    assert api("POST", f"/api/items/{items['BREAD WHT']}/match", {"new_product": {"name": "Bread"}, "budget_line": "Rent"})[0] == 400
+    assert api.svc.store.one("SELECT product_id FROM receipt_items WHERE id = ?", items["BREAD WHT"])["product_id"] is None
+    # no Line sent keeps the product's
+    api("POST", f"/api/items/{items['BONUS SAVINGS']}/match", {"product_id": milk})
+    assert api("GET", f"/api/products/{milk}")[1]["budget_line"] == "Groceries"
+
+    # and on the product page: changed, cleared, kept as a correction
+    assert api("POST", f"/api/products/{milk}", {"budget_line": "Household"})[1]["budget_line"] == "Household"
+    assert api("POST", f"/api/products/{milk}", {"budget_line": ""})[1]["budget_line"] is None
+    assert api("POST", f"/api/products/{milk}", {"budget_line": "Rent"})[0] == 400
+    assert [(c["before"], c["after"]) for c in api.svc.store.q(
+        "SELECT before, after FROM corrections WHERE field = 'budget_line' ORDER BY id")] == [
+        (None, "Groceries"), ("Groceries", "Household"), ("Household", None)]
+    page = api("GET", f"/products/{milk}")[1].decode()
+    assert "f_line" in page and "/api/budget/lines" in api("GET", "/items")[1].decode()
+
+
+def test_splits_for_budget(api, tmp_path):
+    api.svc.budget_db = str(tmp_path / "budget.db")
+    make_budget_db_with_categories(api.svc.budget_db, [
+        ("checking", "2026-10-13", "GIANT EAGLE #4 10/12 PURCHASE MENTOR OH", -719, 9281, "Groceries")],
+        {"Groceries": "expected", "Household": "expected"})
+    api.svc.create_receipt([("r.png", png(1))])  # Giant Eagle $7.19: bananas 1.29, milk 3.99, bread 2.49, savings -1.00
+    api.svc.parse_pending()
+    items = {i["raw_text"]: i["id"] for i in api.svc.receipt(1)["items"]}
+    api.svc.edit(1, {"approve": True})
+    api("POST", "/api/reconcile/run", {})
+    assert api("GET", "/api/reconcile/splits")[1] == {"receipts": []}  # nothing on a Line yet: left out
+
+    milk = api("POST", f"/api/items/{items['MILK 2% GAL']}/match", {"new_product": {"name": "Milk"},
+                                                                     "budget_line": "Groceries"})[1]["product_id"]
+    api("POST", f"/api/items/{items['BONUS SAVINGS']}/match", {"product_id": milk})  # a discount counts against it
+    api("POST", f"/api/items/{items['BREAD WHT']}/match", {"new_product": {"name": "Bread"}, "budget_line": "Household"})
+    api("POST", f"/api/items/{items['BANANAS']}/match", {"new_product": {"name": "Bananas"}})  # no Line: left out
+    assert api("GET", "/api/reconcile/splits")[1] == {"receipts": [
+        {"receipt_id": 1, "paid_cash": False,
+         "bank": {"account": "checking", "date": "2026-10-13", "description": "GIANT EAGLE #4 10/12 PURCHASE MENTOR OH",
+                  "amount": -719},
+         "lines": {"Groceries": 299, "Household": 249}}]}
+
+    # a Line totaling 0 or less is left out
+    api.svc.store.x("UPDATE receipt_items SET line_total = -399 WHERE id = ?", items["BONUS SAVINGS"])
+    assert api("GET", "/api/reconcile/splits")[1]["receipts"][0]["lines"] == {"Household": 249}
+
+    # paid cash: no bank, and unmatched approved receipts (or ones in review) aren't listed
+    api("POST", "/api/reconcile/paid-cash", {"receipt_id": 1})
+    assert api("GET", "/api/reconcile/splits")[1] == {"receipts": [
+        {"receipt_id": 1, "paid_cash": True, "lines": {"Household": 249}}]}
+    api("POST", "/api/reconcile/paid-cash", {"receipt_id": 1, "undo": True})  # back to unmatched until the next run
+    assert api("GET", "/api/reconcile/splits")[1] == {"receipts": []}
+    api.svc.store.x("UPDATE receipts SET status = 'parsed' WHERE id = 1")
+    api("POST", "/api/reconcile/run", {})
+    assert api("GET", "/api/reconcile/splits")[1] == {"receipts": []}

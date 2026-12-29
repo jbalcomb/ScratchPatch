@@ -195,7 +195,8 @@ class Store:
              ("bank_txns", "receipt", "TEXT"),           # budget's categories.receipt: expected / never (NULL: expected)
              ("bank_txns", "no_receipt_at", "TEXT"),     # marked by hand as having no receipt (this charge only)
              ("receipts", "paid_cash_at", "TEXT"),       # marked Paid cash: no bank charge will come; budget's Cash tab
-             ("bank_txns", "store", "TEXT")]             # budget's transactions.store (stores.tsv), NULL when none  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
+             ("bank_txns", "store", "TEXT"),             # budget's transactions.store (stores.tsv), NULL when none
+             ("products", "budget_line", "TEXT")]        # the budget Line its items count toward (budget's categories)  # JSON [{name, price}]: lines taken out as the store's non-items               # the barcode number (UPC-A, EAN-13, EAN-8), check digit valid
 
     def _add_columns(self):
         for table, column, kind in self.ADDED:

@@ -893,6 +893,42 @@ class Service:
                      primary["engine"], json.dumps(a["checks"]), json.dumps(a["confidence"]),
                      json.dumps(a["disagreements"]), now() if auto else None, pid)
 
+    def budget_lines(self):
+        """The budget Lines a product can count toward: budget's categories that come with receipts
+        (budget.db, read-only). [] when budget.db or its categories table isn't there."""
+        import sqlite3
+        if not self.budget_db or not Path(self.budget_db).exists():
+            return []
+        try:
+            src = sqlite3.connect(f"file:{self.budget_db}?mode=ro", uri=True, timeout=30)
+            try:
+                return [r[0] for r in src.execute(
+                    "SELECT name FROM categories WHERE receipt = 'expected' ORDER BY name COLLATE NOCASE")]
+            finally:
+                src.close()
+        except sqlite3.Error:
+            return []
+
+    def check_budget_line(self, line):
+        """-> the Line cleaned up (None for none); ValueError if budget has Lines and this isn't one of them."""
+        line = (str(line).strip() or None) if line is not None else None
+        if line is not None:
+            lines = self.budget_lines()
+            if lines and line not in lines:
+                raise ValueError(f"{line!r} isn't one of budget's Lines ({', '.join(lines)})")
+        return line
+
+    def set_budget_line(self, pid, line):
+        """A product's budget Line, or none (its items then stay in the charge's own category)."""
+        line = self.check_budget_line(line)
+        p = self.store.one("SELECT budget_line FROM products WHERE id = ?", pid)
+        if not p:
+            raise NotFound(f"no product {pid}")
+        if line != p["budget_line"]:
+            self.store.x("INSERT INTO corrections (product_id, field, before, after, at) VALUES (?, 'budget_line', ?, ?, ?)",
+                         pid, p["budget_line"], line, now())
+            self.store.x("UPDATE products SET budget_line = ? WHERE id = ?", line, pid)
+
     def set_main_photo(self, pid, image_id):
         """The photo that shows the product in the gallery and on the phone: it goes first, the others keep their
         order (and stay: Read again reads them all)."""
@@ -924,7 +960,7 @@ class Service:
         if not p:
             raise NotFound(f"no product {pid}")
         out = catalog.product_summary(self.store, p)
-        out["kind"], out["upc"] = p["kind"], p["upc"]
+        out["kind"], out["upc"], out["budget_line"] = p["kind"], p["upc"], p["budget_line"]
         out["aliases"] = [a["raw_text"] for a in self.store.q("SELECT raw_text FROM product_aliases WHERE product_id = ?", pid)]
         out["images"] = [{"id": i["id"], "turn": i["turn"], "url": f"/api/images/{i['id']}"} for i in
                          self.store.q("SELECT id, turn FROM images WHERE product_id = ? ORDER BY position, id", pid)]
@@ -951,6 +987,8 @@ class Service:
         p = self.store.one("SELECT * FROM products WHERE id = ?", pid)
         if not p:
             raise NotFound(f"no product {pid}")
+        if "budget_line" in data:
+            self.check_budget_line(data["budget_line"])  # refuse a bad Line before anything else is saved
         with self.store.tx():
             for f in ("name", "brand", "size", "kind", "upc"):
                 if f not in data:
@@ -966,6 +1004,8 @@ class Service:
                     self.store.x("INSERT INTO corrections (product_id, field, before, after, at) VALUES (?, ?, ?, ?, ?)",
                                  pid, f, p[f], v, now())
                     self.store.x(f"UPDATE products SET {f} = ? WHERE id = ?", v, pid)
+            if "budget_line" in data:
+                self.set_budget_line(pid, data["budget_line"])
             if data.get("approve"):
                 if not self.store.one("SELECT name FROM products WHERE id = ?", pid)["name"]:
                     raise ValueError("a product needs a name before it can be approved")

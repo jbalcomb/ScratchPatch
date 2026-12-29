@@ -78,6 +78,18 @@ back) → `{"id", "paid_cash"}`. A Paid cash receipt leaves reconciliation (a ma
 "purchase_date", "merchant", "total"}]}`, every receipt marked Paid cash, total in cents, oldest first: what
 budget's Update budget puts on the Cash tab.
 
+`GET /api/budget/lines` → `{"lines": [...]}`: the budget Lines a product can count toward, budget's categories
+with receipt 'expected' (budget.db, read-only; `[]` without it). A product's Line is `budget_line` on `GET
+/api/products/{id}`, set with `POST /api/products/{id}` `{"budget_line"}` (`""` for none) or with `budget_line`
+on `POST /api/items/{id}/match`; one budget doesn't have is refused with 400.
+
+`GET /api/reconcile/splits` → `{"receipts": [{"receipt_id", "paid_cash", "bank": {"account", "date",
+"description", "amount"}, "lines": {"Groceries": 2210}}]}`: for budget's Update budget, which splits a charge by
+its receipt's items. Approved receipts matched to a bank charge (`bank` is that charge as budget.db has it) or
+marked Paid cash (no `bank`). `lines`: the sum of `line_total` per Line, in cents, over the items whose product
+has a Line (a discount line linked to a product counts against its Line); Lines totaling 0 or less, tax, items
+with no Line and items marked not a product are left out, as are receipts with no Line left.
+
 `POST /api/reconcile/no-receipt` `{"bank_id", "undo"}`: marks one charge as having no receipt (or takes the mark
 back) → `{"id", "marked", "marked_before"}` (charges with the same description marked before). `GET
 /api/reconcile` lists marked ones as `bank_marked_no_receipt`. Charges whose budget category never has a receipt

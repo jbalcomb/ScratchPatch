@@ -244,3 +244,30 @@ def suggested_store_line(store, receipt_id, bank_id):
     name = (r["merchant_raw"] or r["merchant"] or "").strip().upper()
     name = re.sub(r"\s*#?\s*\d+\s*$", "", name).strip()  # a store number at the end varies between stores
     return f"{name}\t{b['store']}" if len(store_key(name)) >= 3 else None
+
+
+def splits(store):
+    """For budget's Update budget, which splits a charge by its receipt's items: every approved receipt matched
+    to a bank charge, or marked Paid cash, with the total of its items on each budget Line (the Line of the
+    product each item is linked to), in cents. Items not linked to a product with a Line, items marked not a
+    product, and tax are left out (budget keeps them in the charge's own category), as is a Line totaling 0 or
+    less. A discount line linked to a product counts against that product's Line. A receipt with no Line left is
+    left out. "bank" is the matched charge as budget.db has it (absent for Paid cash)."""
+    out = []
+    rows = store.q("SELECT r.id, r.paid_cash_at, b.account, b.date, b.description, b.amount FROM receipts r "
+                   "LEFT JOIN reconcile_matches m ON m.receipt_id = r.id LEFT JOIN bank_txns b ON b.id = m.bank_id "
+                   "WHERE r.status = 'approved' AND (r.paid_cash_at IS NOT NULL OR b.id IS NOT NULL) ORDER BY r.id")
+    for r in rows:
+        lines = {x["line"]: x["cents"] for x in store.q(
+            "SELECT p.budget_line AS line, SUM(i.line_total) AS cents FROM receipt_items i JOIN products p ON "
+            "p.id = i.product_id WHERE i.receipt_id = ? AND i.match IS NOT 'skip' AND p.budget_line IS NOT NULL AND "
+            "i.line_total IS NOT NULL GROUP BY p.budget_line ORDER BY p.budget_line", r["id"]) if x["cents"] > 0}
+        if not lines:
+            continue
+        one = {"receipt_id": r["id"], "paid_cash": r["paid_cash_at"] is not None}
+        if r["paid_cash_at"] is None:
+            one["bank"] = {"account": r["account"], "date": r["date"], "description": r["description"],
+                           "amount": r["amount"]}
+        one["lines"] = lines
+        out.append(one)
+    return out
