@@ -1,8 +1,10 @@
-"""The TimeLine tab: every real transaction, from the bank exports, the Cash tab and rows typed on TimeLine itself
-(pending at the bank, or not entered anywhere else). See the design doc.
+"""The TimeLine tab: every real transaction, from the bank exports, the bank's pending rows, the Cash tab and rows
+typed on TimeLine itself (pending at the bank, or not entered anywhere else). See the design doc.
 
 The same transaction can come from more than one place. The more official one replaces the other: bank export
-(with the cash side of each ATM withdrawal, dated the day it was made), then the Cash tab, then a TimeLine row.
+(with the cash side of each ATM withdrawal, dated the day it was made), then the bank's pending rows (read off its
+activity page), then the Cash tab, then a TimeLine row. Pending rows written on TimeLine (their description ends
+"(pending)") are replaced whole by each new capture of their account, so one the bank no longer lists goes too.
 They match when they're in
 the same account for the same amount, and the replacing one is dated the same day or later (a purchase posts a
 day or two after it's made).
@@ -15,7 +17,7 @@ from typing import Any
 
 from taskdeck.core import StepError
 
-from .data import CASH, NICKNAMES, TIMELINE, Txn, add_months, cash_side, is_atm, sheet_date
+from .data import CASH, NICKNAMES, PENDING_MARK, TIMELINE, Txn, add_months, cash_side, is_atm, sheet_date
 from .snapshot import cents
 
 WINDOW_MONTHS = 3  # TimeLine starts on the 1st of the month three months back
@@ -101,13 +103,17 @@ def _restated(typed: list[Txn], cash_tab: list[Txn]) -> tuple[list[Txn], list[Tx
     return left, free
 
 
-def merge(bank: list[Txn], cash_tab: list[Txn], typed: list[Txn], start: date) -> list[Txn]:
-    """What to add to the bank transactions: the Cash tab entries the bank doesn't cover, and the TimeLine rows
-    (from ``start`` on; older ones have scrolled off) that neither the bank nor the Cash tab covers."""
+def merge(bank: list[Txn], cash_tab: list[Txn], typed: list[Txn], start: date, pending: list[Txn] = (),
+          captured=()) -> list[Txn]:
+    """What to add to the bank transactions: the bank's pending rows it hasn't posted yet, the Cash tab entries
+    the bank doesn't cover, and the TimeLine rows (from ``start`` on; older ones have scrolled off) that none of
+    those covers. TimeLine's pending rows of an account in ``captured`` are left out: its capture replaces them."""
     official = bank + atm_cash_sides(bank)
+    held = _unmatched(list(pending), bank)
     cash = _unmatched(cash_tab, official)
+    typed = [t for t in typed if not (t.account in captured and t.description.endswith(PENDING_MARK))]
     typed, free = _restated([t for t in typed if t.date >= start], cash_tab)
-    return cash + _unmatched(typed, official + free)
+    return held + cash + _unmatched(typed, official + held + free)
 
 
 def keys(txns: list[Txn]) -> list[str]:

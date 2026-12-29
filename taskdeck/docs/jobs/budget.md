@@ -132,12 +132,21 @@ Each month in the window, newest first; the Month column (`2026-11`) is for a fi
 **TimeLine**: every real transaction, from the 1st of the month three months back up to now, newest first, with
 each account's balance: Date, Account, Description, Category, Amount, Daily, Bills, Save, Cash, Total. Total
 (on Projected too) is a formula, `=SUM(F:I)` of its own row, so a row you copy to type a new one brings it along. It comes
-from three places, and the more official one replaces the other:
+from four places, and the more official one replaces the other:
 
 1. the **bank exports** (and the cash side of each ATM withdrawal or deposit);
-2. the **Cash tab**;
-3. **rows typed on TimeLine** itself: a transaction still pending at the bank (the export only has posted ones),
+2. the **bank's pending rows**: the "Processing" rows on each account's activity page, read by Flow Maker
+   (through Chromer's Odyssey) and stored by the budget service (`POST /api/pending`). Each capture of an
+   account replaces its last one. They're written on TimeLine with "(pending)" after the description, and
+   counted like rows typed there (below). On the next run, an account's "(pending)" rows give way to its new
+   capture, so a charge the bank posted has its posted row, and one it dropped is gone;
+3. the **Cash tab**;
+4. **rows typed on TimeLine** itself: a transaction still pending at the bank that wasn't captured,
    or cash spent that isn't on the Cash tab.
+
+**The bank's balance check.** A capture also keeps each account's balance on the page. When it's from the same
+day as the latest export or later, the export's balance plus the pending rows still held should equal it; if not,
+the preview's warning says by how much (a posted or pending transaction is missing).
 
 A row is replaced when a more official one is in the same account for the same amount, dated the same day or
 later (a purchase posts a day or two after it's made). The rows the job wrote last time match their own bank

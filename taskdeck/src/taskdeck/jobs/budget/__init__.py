@@ -39,10 +39,29 @@ def load(ctx):
     feed = data.fetch(ctx.settings.get("budget_url"), since)
     if feed.through is None:
         raise StepError("The budget service has no transactions yet. Upload a bank export first.")
-    added = ledger.merge(feed.txns, cash, typed, ledger.window_start(date.today()))
+    added = ledger.merge(feed.txns, cash, typed, ledger.window_start(date.today()), feed.pending, feed.captured)
     ctx["feed"] = data.with_cash(feed, added)
     ctx["timeline_read"] = ledger.keys(typed)
     ctx["typed_kept"] = ledger.keys([t for t in added if t.source == data.TIMELINE])
+    ctx["pending_check"] = pending_check(feed, added)
+
+
+def pending_check(feed: data.Feed, added) -> list[str]:
+    """Each account whose balance on the bank's page, when its pending rows were captured, isn't its last
+    exported balance plus the pending rows still held: some posted transaction is missing, or a pending one."""
+    out = []
+    for account, c in sorted(feed.captured.items()):
+        last = feed.balances.get(account)
+        if c.balance is None or last is None or c.at.date() < last[1]:
+            continue  # the export is newer than the capture: the page's balance is out of date
+        held = sum(t.amount for t in added if t.source == data.PENDING and t.account == account)
+        books = last[0] + held
+        if books != c.balance:
+            out.append(f"{data.ACCOUNT_LABELS[account]}: the bank showed {data.money(c.balance)} on "
+                       f"{data.md(c.at.date())} {c.at:%H:%M}; the export through {data.md(last[1])} plus pending "
+                       f"gives {data.money(books)} ({data.money(abs(books - c.balance))} "
+                       f"{'more' if books > c.balance else 'less'}).")
+    return out
 
 
 def cash_plan(settings, values) -> cashreceipts.Plan:
@@ -85,6 +104,7 @@ def show(ctx):
     warnings, cash = [], ctx["cash"]
     if cash.problem:
         warnings.append(cash.problem)
+    warnings += ctx.get("pending_check") or []
     if latest.missing:
         warnings.append(f"Missing in {latest.month:%B}: {', '.join(l.name for l in latest.missing)}.")
     for u in tw.upcoming:

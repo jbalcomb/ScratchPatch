@@ -1038,3 +1038,57 @@ def test_pending_rows_typed_on_timeline_are_written_back():
 def test_text_that_looks_like_a_formula_is_written_as_text():
     assert budget.sheets._cells([["+$47.00: cash", "=SUM(F5:I5)", "+5", "-16.06", 3, ""]]) == [
         ["'+$47.00: cash", "=SUM(F5:I5)", "+5", "-16.06", 3, ""]]
+
+
+def test_the_banks_pending_rows_are_pending_until_posted_and_each_capture_replaces_the_last(monkeypatch, items):
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 10, 20)
+
+    raw = {"accounts": {"checking": {"balance": 29000, "as_of": "2026-10-16"}},
+           "transactions": [txn("2026-10-16", "checking", "GIANT EAGLE", -1000, 29000, "Groceries")],
+           "pending": [{"account": "checking", "date": "2026-10-18", "description": "PURCHASE 10/18 MEIJER #309",
+                        "amount": -1544, "balance": 27456, "category": "Groceries", "store": "Meijer"},
+                       {"account": "checking", "date": "2026-10-19", "description": "PURCHASE 10/19 GET GO #3357",
+                        "amount": -4296, "balance": 23160, "category": "Motor Fuel", "store": "GetGo"}],
+           "pending_captured": {"checking": {"captured_at": "2026-10-19T20:40:00-04:00", "rows": 2,
+                                             "balance": 23160}}}
+    timeline_now = [
+        typed("2026-10-18", "checking", "MEIJER STORE #309", -1544),       # typed by hand, now captured
+        typed("2026-10-17", "checking", "PURCHASE 10/17 SHEETZ (pending)", -2500),  # last capture's; dropped
+        typed("2026-10-19", "checking", "Pizza", -1200, "Dining Out")]     # typed, not at the bank yet
+    monkeypatch.setattr(budget, "date", Today)
+    monkeypatch.setattr(budget.sheets, "read_items", lambda settings: [])
+    monkeypatch.setattr(budget.sheets, "read_exceptions", lambda settings: [])
+    monkeypatch.setattr(budget.sheets, "read_cash_values", lambda settings: [])
+    monkeypatch.setattr(budget.sheets, "read_timeline", lambda settings, names: timeline_now)
+    monkeypatch.setattr(budget.sheets, "read_savings", lambda settings: savings.Plan())
+    monkeypatch.setattr(budget.data, "fetch", lambda url, since: data.parse_feed(raw))
+    monkeypatch.setattr(cashreceipts, "fetch", lambda url: ([], None))
+    report = budget.PLUGIN.run({}, settings={"budget_url": "https://x.ts.net"})
+    assert report.ok, report.error
+    rows = report.result.payload["tabs"]["timeline_tab"]
+    daily = [(r[0], r[2], r[4], r[5]) for r in rows[1:] if r[1] == "Daily"]
+    assert daily == [("10/19/2026", "PURCHASE 10/19 GET GO #3357 (pending)", -42.96, 219.6),
+                     ("10/19/2026", "Pizza", -12.0, 262.56),
+                     ("10/18/2026", "PURCHASE 10/18 MEIJER #309 (pending)", -15.44, 274.56),
+                     ("10/16/2026", "GIANT EAGLE", -10.0, 290.0)]
+    # The page's $231.60 is the export's $290.00 less the two pending: nothing missing, so no warning. (The
+    # pizza typed by hand isn't at the bank yet.)
+    assert not report.result.warning or "bank showed" not in report.result.warning
+
+    # Next capture: Meijer has posted, Get Go hasn't, and the page's balance doesn't add up.
+    raw["transactions"].append(txn("2026-10-20", "checking", "MEIJER STORE #309 MENTOR OH", -1544, 27456, "Groceries"))
+    raw["accounts"]["checking"] = {"balance": 27456, "as_of": "2026-10-20"}
+    raw["pending"] = raw["pending"][1:]
+    raw["pending_captured"]["checking"] = {"captured_at": "2026-10-20T05:10:00-04:00", "rows": 1, "balance": 22160}
+    timeline_now[:] = ledger.parse(rows)  # what the first run wrote, read back
+    report = budget.PLUGIN.run({}, settings={"budget_url": "https://x.ts.net"})
+    assert report.ok, report.error
+    daily = [(r[2], r[5]) for r in report.result.payload["tabs"]["timeline_tab"][1:] if r[1] == "Daily"]
+    # Meijer has its posting date now (10/20); the Sheetz row from an earlier capture is gone.
+    assert daily == [("MEIJER STORE #309 MENTOR OH", 219.6), ("PURCHASE 10/19 GET GO #3357 (pending)", 235.04),
+                     ("Pizza", 278.0), ("GIANT EAGLE", 290.0)]
+    assert ("Daily: the bank showed $221.60 on 10/20 05:10; the export through 10/20 plus pending gives "
+            "$231.60 ($10.00 more).") in report.result.warning

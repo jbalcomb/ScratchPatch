@@ -5,8 +5,8 @@ from __future__ import annotations
 import calendar
 import re
 import urllib.parse
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Any
 
 from taskdeck.core import StepError
@@ -23,7 +23,8 @@ TRANSFER = "Transfer"  # money moved between the bank accounts: never spending
 ATM = "Cash"           # rules.txt category of ATM withdrawals and deposits: a move to or from Cash
 CASH_FROM = "checking"  # cash bills (rent) are withdrawn at the ATM from Daily (its card)...
 CASH_KEPT_IN = "bills"  # ...but their money is kept in Bills: moved to Daily first
-BANK, CASH_TAB, TIMELINE = "bank", "cash tab", "timeline"  # where a transaction came from
+BANK, CASH_TAB, TIMELINE, PENDING = "bank", "cash tab", "timeline", "pending"  # where a transaction came from
+PENDING_MARK = " (pending)"  # ends the description of a pending row the bank listed (written so on TimeLine)
 
 
 @dataclass(frozen=True)
@@ -34,7 +35,8 @@ class Txn:
     amount: int            # cents; negative = money out
     balance: int | None    # the bank's running balance after it
     category: str | None
-    source: str = BANK     # BANK (an export), CASH_TAB, or TIMELINE (a row typed on the TimeLine tab)
+    source: str = BANK     # BANK (an export), CASH_TAB, TIMELINE (a row typed on the TimeLine tab), or PENDING
+                           # (the bank's pending "Processing" rows, read off its activity page)
     note: str = ""         # the Cash tab's Note column
     store: str | None = None  # the store, from budget's stores.tsv (bank transactions only)
     opening: bool = False     # the Cash tab's first row: the cash on hand when the tab was started
@@ -52,9 +54,19 @@ class Txn:
 
 
 @dataclass(frozen=True)
+class Capture:
+    """When an account's pending rows were last read off the bank's page, and its balance there then."""
+    at: datetime
+    rows: int
+    balance: int | None
+
+
+@dataclass(frozen=True)
 class Feed:
     balances: dict[str, tuple[int, date]]   # account -> (latest balance, as of)
     txns: list[Txn]                          # oldest first
+    pending: list[Txn] = field(default_factory=list)  # the last capture's pending rows (not in txns)
+    captured: dict[str, Capture] = field(default_factory=dict)
 
     @property
     def through(self) -> date | None:
@@ -67,6 +79,11 @@ def parse_feed(data: dict[str, Any]) -> Feed:
         {a: (v["balance"], date.fromisoformat(v["as_of"])) for a, v in data.get("accounts", {}).items()},
         [Txn(t["account"], date.fromisoformat(t["date"]), t["description"], t["amount"], t.get("balance"),
              t.get("category"), store=t.get("store")) for t in data.get("transactions", [])],
+        [Txn(t["account"], date.fromisoformat(t["date"]), t["description"] + PENDING_MARK, t["amount"], None,
+             t.get("category"), PENDING, store=t.get("store")) for t in data.get("pending", [])],
+        {a: Capture(datetime.fromisoformat(c["captured_at"].replace("Z", "+00:00")), c.get("rows") or 0,
+                    c.get("balance"))
+         for a, c in data.get("pending_captured", {}).items()},
     )
 
 
@@ -219,7 +236,7 @@ def before_opening(t: Txn, opening: Txn | None) -> bool:
 
 def with_cash(feed: Feed, cash: list[Txn]) -> Feed:
     """The bank transactions plus the Cash tab's, in date order (the bank's own order kept within a day)."""
-    return Feed(feed.balances, sorted(feed.txns + cash, key=lambda t: t.date))
+    return Feed(feed.balances, sorted(feed.txns + cash, key=lambda t: t.date), feed.pending, feed.captured)
 
 
 MADE_ON = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])")  # "ATM 11/04": the day it was made

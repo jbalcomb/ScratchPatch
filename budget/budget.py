@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -74,6 +74,28 @@ CREATE TABLE IF NOT EXISTS categories (
 -- in the text's key wins. A key is the text uppercased, letters and digits only ("Giant-Eagle #4" -> GIANTEAGLE4).
 -- Read by photo-ocr for receipts; transactions.store is the same list applied to the bank descriptions.
 -- Replaced whole by every categorize.
+-- The bank's pending ("Processing") transactions as last read off its activity page, per account: replaced
+-- whole for an account on every capture (POST /api/pending). Never merged into transactions: once a charge posts,
+-- the export brings it, and Update budget leaves out the pending row it covers.
+CREATE TABLE IF NOT EXISTS pending (
+    account     TEXT NOT NULL,
+    position    INTEGER NOT NULL,       -- 1 = the first row the bank lists (the newest)
+    date        TEXT NOT NULL,          -- YYYY-MM-DD: the day it was made (from the description), else captured
+    description TEXT NOT NULL,
+    amount      INTEGER NOT NULL,       -- cents; negative = money out
+    balance     INTEGER,                -- the balance the bank shows on that row, in cents
+    category    TEXT,
+    store       TEXT,
+    captured_at TEXT NOT NULL,          -- when it was read off the page (ISO 8601)
+    PRIMARY KEY (account, position)
+);
+-- When each account's pending rows were last captured (an account with none pending has a row here too).
+CREATE TABLE IF NOT EXISTS pending_captures (
+    account     TEXT PRIMARY KEY,
+    captured_at TEXT NOT NULL,
+    rows        INTEGER NOT NULL,
+    balance     INTEGER                 -- the account's balance on the page then, in cents (after its pending)
+);
 CREATE TABLE IF NOT EXISTS stores (
     position INTEGER PRIMARY KEY,       -- 1 = first tried
     pattern  TEXT NOT NULL,             -- as written in stores.tsv
@@ -555,12 +577,75 @@ def write_stores(db, stores):
                        [(i, p, k, s) for i, (p, k, s) in enumerate(stores, 1)])
 
 
+MADE_ON = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])")  # "PURCHASE 12/26 ...": the day it was made
+
+
+def made_on(description, captured):
+    """The day a pending charge was made: the MM/DD in its description, in the 10 days up to ``captured``
+    (a date); else ``captured``."""
+    m = MADE_ON.search(description or "")
+    if m:
+        for year in (captured.year, captured.year - 1):
+            try:
+                made = date(year, int(m[1]), int(m[2]))
+            except ValueError:
+                return captured
+            if made <= captured:
+                return made if (captured - made).days <= 10 else captured
+    return captured
+
+
+def store_pending(db, accounts, rules=(), stores=()):
+    """Replace each given account's pending rows with what was read off the bank's page, in one transaction.
+    ``accounts``: [{"account", "captured_at" (ISO 8601), "balance" (the page's current balance, cents, or
+    null: then the first row's), "rows": [{"description", "amount" (cents),
+    "balance" (cents or null), "date" (YYYY-MM-DD or null)}]}], rows in the order the bank lists them.
+    Raises ValueError, changing nothing, on a bad one. -> {account: rows stored}."""
+    clean = []
+    for a in accounts:
+        account = a.get("account")
+        if account not in ACCOUNTS:
+            raise ValueError(f"unknown account {account!r} (one of {', '.join(ACCOUNTS)})")
+        try:
+            captured_at = datetime.fromisoformat(str(a["captured_at"]).replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            raise ValueError(f"{account}: captured_at must be an ISO 8601 time") from None
+        rows = []
+        for n, r in enumerate(a.get("rows") or [], 1):
+            desc, amount, balance = str(r.get("description") or "").strip(), r.get("amount"), r.get("balance")
+            if not desc or not isinstance(amount, int) or not amount or not (balance is None or isinstance(balance, int)):
+                raise ValueError(f"{account} row {n}: needs a description and amount (cents, not 0); balance in cents or null")
+            day = r.get("date")
+            try:
+                day = date.fromisoformat(day) if day else made_on(desc, captured_at.date())
+            except ValueError:
+                raise ValueError(f"{account} row {n}: date must be YYYY-MM-DD") from None
+            rows.append((account, n, day.isoformat(), desc, amount, balance, match(rules, desc, account, amount),
+                         store_of(stores, desc), captured_at.isoformat(timespec="seconds")))
+        balance = a.get("balance")
+        if balance is None and rows:
+            balance = rows[0][5]
+        if not (balance is None or isinstance(balance, int)):
+            raise ValueError(f"{account}: balance must be in cents, or null")
+        clean.append((account, captured_at.isoformat(timespec="seconds"), rows, balance))
+    with db:
+        for account, captured_at, rows, balance in clean:
+            db.execute("DELETE FROM pending WHERE account = ?", (account,))
+            db.executemany("INSERT INTO pending VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+            db.execute("INSERT OR REPLACE INTO pending_captures VALUES (?, ?, ?, ?)",
+                       (account, captured_at, len(rows), balance))
+    return {account: len(rows) for account, _, rows, _ in clean}
+
+
 def categorize(db, rules, stores=()):
     """Re-apply the rules (and the store list) to every row, so edits take effect. Returns the uncategorized
     count."""
     rows = db.execute("SELECT id, description, account, amount FROM transactions").fetchall()
     db.executemany("UPDATE transactions SET category = ?, store = ? WHERE id = ?",
                    [(match(rules, d, a, n), store_of(stores, d), i) for i, d, a, n in rows])
+    pend = db.execute("SELECT account, position, description, amount FROM pending").fetchall()
+    db.executemany("UPDATE pending SET category = ?, store = ? WHERE account = ? AND position = ?",
+                   [(match(rules, d, a, n), store_of(stores, d), a, p) for a, p, d, n in pend])
     db.commit()
     return db.execute("SELECT COUNT(*) FROM transactions WHERE category IS NULL").fetchone()[0]
 
@@ -576,7 +661,13 @@ def feed(db, since=None):
     cols = ("account", "date", "description", "amount", "balance", "category", "store")
     rows = db.execute(f"SELECT {', '.join(cols)} FROM transactions WHERE date >= ? ORDER BY date, id",
                       (since or "0000-00-00",)).fetchall()
-    return {"accounts": accounts, "transactions": [dict(zip(cols, r)) for r in rows]}
+    pcols = ("account", "date", "description", "amount", "balance", "category", "store")
+    pending = [dict(zip(pcols, r)) for r in db.execute(
+        f"SELECT {', '.join(pcols)} FROM pending ORDER BY account, position")]
+    captures = {a: {"captured_at": c, "rows": n, "balance": b} for a, c, n, b in db.execute(
+        "SELECT account, captured_at, rows, balance FROM pending_captures")}
+    return {"accounts": accounts, "transactions": [dict(zip(cols, r)) for r in rows], "pending": pending,
+            "pending_captured": captures}
 
 
 # ---------- suggestions for unmatched transactions ----------

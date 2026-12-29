@@ -5,7 +5,7 @@
 
 GET /api/transactions?since=YYYY-MM-DD is a read-only JSON feed of balances and transactions, for the
 TaskDeck budget jobs. GET /api/categorize?d=...&d=... gives rules.txt's category and stores.tsv's store for each
-description (Update budget's cash receipts). POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
+description (Update budget's cash receipts). POST /api/pending replaces each account's pending rows (Flow Maker). POST /api/upload takes a batch of exports (TaskDeck's Upload bank exports): every file is
 checked, its account worked out when not given, and they're all stored or none.
 
 An upload is checked (a Bank of America export whose running balance fits the account), archived and
@@ -185,6 +185,8 @@ def make_handler(opts):
 
         def do_POST(self):
             url = urlparse(self.path)
+            if url.path == "/api/pending":
+                return self.api_pending()
             if url.path == "/api/upload":
                 return self.api_upload()
             if url.path != "/upload":
@@ -255,6 +257,31 @@ def make_handler(opts):
             if stored:
                 threading.Thread(target=refresh, daemon=True).start()
             self.reply(200 if ok else 409, json.dumps({"ok": ok, "dry_run": dry_run, "results": results}))
+
+        def api_pending(self):
+            """The bank's pending ("Processing") rows, read off its activity page (Flow Maker, through Chromer's
+            Odyssey). Each account given is replaced whole; one not given is left as it was. JSON body:
+            {"accounts": [{"account", "captured_at", "rows": [{"description", "amount", "balance", "date"}]}]}."""
+            size = int(self.headers.get("Content-Length") or 0)
+            if not 0 < size <= 1_000_000:
+                return self.message(400, "empty request, or larger than 1 MB")
+            try:
+                accounts = json.loads(self.rfile.read(size))["accounts"]
+                assert isinstance(accounts, list) and accounts
+            except (ValueError, KeyError, TypeError, AssertionError):
+                return self.message(400, 'send {"accounts": [{"account", "captured_at", "rows": [...]}]}')
+            db = budget.connect(opts.db)
+            try:
+                rules = budget.load_rules(opts.rules)
+                stores = budget.load_stores(getattr(opts, "stores", None) or budget.stores_path(opts.rules))
+                with budget.LOCK:
+                    stored = budget.store_pending(db, accounts, rules, stores)
+            except ValueError as e:
+                return self.message(400, f"nothing stored: {e}")
+            finally:
+                db.close()
+            print("pending: " + ", ".join(f"{a} {n}" for a, n in stored.items()), flush=True)
+            self.reply(200, json.dumps({"ok": True, "stored": stored}))
 
         def log_message(self, *a):
             pass

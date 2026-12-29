@@ -8,7 +8,7 @@ from datetime import date, timedelta
 
 from . import exceptions
 from .data import (
-    ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, TIMELINE, TRANSFER, Feed, Txn, add_months,
+    ACCOUNT_LABELS, ATM, BANK, CASH, CASH_FROM, CASH_KEPT_IN, PENDING, TIMELINE, TRANSFER, Feed, Txn, add_months,
     before_opening, cash_opening, cash_payments, cash_side, cash_withdrawal, due_date, is_atm, md, mdy, money, month_end, week_start,
 )
 from .reconcile import yearly_payment
@@ -29,7 +29,8 @@ class Row:
     balances: dict[str, int]     # every account's balance after this row
     kind: str = PROJECTED        # ACTUAL (from the bank or the Cash tab) or PROJECTED
     bank_balance: int | None = None  # for an actual bank row: the bank's running balance after it
-    pending: bool = False        # typed on TimeLine for a bank account: not in the bank's running balance yet
+    pending: bool = False        # pending at the bank, or typed on TimeLine for a bank account: not in the bank's
+                                 # running balance yet
 
     @property
     def projected(self) -> bool:
@@ -192,7 +193,8 @@ def build(items: list[Item], feed: Feed, end: date | None = None, rows: list[exc
     for t in actual:
         status = applied.status_of(t)
         events.append(Row(t.date, t.account, t.description + (f" ({status})" if status else ""), t.category or "",
-                          t.amount, {}, ACTUAL, t.balance, t.source == TIMELINE and t.account in BANK_ACCOUNTS))
+                          t.amount, {}, ACTUAL, t.balance,
+                          t.source in (TIMELINE, PENDING) and t.account in BANK_ACCOUNTS))
         side = side_of.get(id(t))
         if side is not None and side.date >= max(origin, start):  # a withdrawal moves money into Cash
             events.append(Row(side.date, CASH, side.description, ATM, side.amount, {}, ACTUAL))

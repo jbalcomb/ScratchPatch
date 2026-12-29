@@ -111,6 +111,7 @@ def test_transactions_feed(tmp_path):
     assert len(everything["transactions"]) == 4
     assert [t["date"] for t in recent["transactions"]] == ["2026-01-03", "2026-01-05"]
     assert set(recent["transactions"][0]) == {"account", "date", "description", "amount", "balance", "category", "store"}
+    assert everything["pending"] == [] and everything["pending_captured"] == {}
     assert bad == 400
 
 
@@ -162,3 +163,51 @@ def test_categorize_gives_each_description_its_rules_category(tmp_path):
         server.shutdown()
     assert got == {"categories": ["Gas", None], "stores": ["Sunoco", None]}
     assert bad == 400
+
+
+
+def post_json(url, body):
+    req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e)
+
+
+def test_pending_rows_replace_the_last_capture_and_come_in_the_feed(tmp_path):
+    (tmp_path / "rules.txt").write_text("NETFLIX = Netflix\nGET GO = Motor Fuel\n")
+    (tmp_path / "stores.tsv").write_text("pattern\tstore\nGET GO\tGetGo\n")
+    server, base = serve(tmp_path)
+    try:
+        first = post_json(base + "/api/pending", {"accounts": [
+            {"account": "checking", "captured_at": "2026-12-28T20:40:00-05:00", "rows": [
+                {"description": "PURCHASE 12/28 WM SUPERCENTER #2359 ASHTABULA OH", "amount": -969, "balance": 8000},
+                {"description": "PURCHASE 12/26 GET GO #3357 PAINESVILLE OH", "amount": -4296, "balance": 14640}]},
+            {"account": "bills", "captured_at": "2026-12-28T20:40:00-05:00", "rows": [
+                {"description": "PURCHASE 12/25 NETFLIX.COM LOS GATOS CA", "amount": -2134, "balance": 40097}]}]})
+        feed = json.load(urllib.request.urlopen(base + "/api/transactions"))
+        # The next capture of Daily replaces Daily's rows only; Bills stays as it was.
+        again = post_json(base + "/api/pending", {"accounts": [
+            {"account": "checking", "captured_at": "2026-12-30T05:10:00-05:00", "balance": 51234, "rows": []}]})
+        later = json.load(urllib.request.urlopen(base + "/api/transactions"))
+        bad = post_json(base + "/api/pending", {"accounts": [
+            {"account": "bills", "captured_at": "2026-12-30T10:10:00Z", "rows": [{"description": "X", "amount": 1.5}]}]})
+        after_bad = json.load(urllib.request.urlopen(base + "/api/transactions"))
+    finally:
+        server.shutdown()
+    assert first == (200, {"ok": True, "stored": {"checking": 2, "bills": 1}})
+    assert feed["pending"] == [
+        {"account": "bills", "date": "2026-12-25", "description": "PURCHASE 12/25 NETFLIX.COM LOS GATOS CA",
+         "amount": -2134, "balance": 40097, "category": "Netflix", "store": None},
+        {"account": "checking", "date": "2026-12-28", "description": "PURCHASE 12/28 WM SUPERCENTER #2359 ASHTABULA OH",
+         "amount": -969, "balance": 8000, "category": None, "store": None},
+        {"account": "checking", "date": "2026-12-26", "description": "PURCHASE 12/26 GET GO #3357 PAINESVILLE OH",
+         "amount": -4296, "balance": 14640, "category": "Motor Fuel", "store": "GetGo"}]
+    assert feed["pending_captured"]["checking"] == {"captured_at": "2026-12-28T20:40:00-05:00", "rows": 2,
+                                                  "balance": 8000}
+    assert again[0] == 200 and [p["account"] for p in later["pending"]] == ["bills"]
+    assert later["pending_captured"]["checking"] == {"captured_at": "2026-12-30T05:10:00-05:00", "rows": 0,
+                                                    "balance": 51234}
+    assert bad[0] == 400 and "bills row 1" in bad[1]["message"]
+    assert after_bad["pending"] == later["pending"]  # nothing changed

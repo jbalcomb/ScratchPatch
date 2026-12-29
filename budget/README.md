@@ -215,6 +215,17 @@ balance and the transactions from that day on, as JSON. Read-only; the phone rea
 what rules.txt and stores.tsv give each description (`account`, default `cash`, for `[bills]`-style rules; null when no rule matches). Update budget uses
 it for the Line of the cash receipts it adds to the Cash tab. Read-only.
 
+`POST /api/pending` stores the bank's pending ("Processing") rows, as Flow Maker reads them off each account's
+activity page. JSON body:
+`{"accounts": [{"account": "checking", "captured_at": "2026-12-29T05:10:00-05:00", "balance": 8000,
+"rows": [{"description": "PURCHASE 12/28 WM SUPERCENTER #2359 ASHTABULA OH", "amount": -969, "balance": 8000}]}]}`.
+Amounts and balances are in cents. `balance` is the page's current balance; leave it out (null) to use the first
+row's. A row's `date` (YYYY-MM-DD) is optional: without it, the MM/DD in its description is used, else the
+capture's day. Each account given is replaced whole, `rows: []` included (nothing pending); an account left out
+stays as it was. A bad account or row is a 400 and stores nothing. The rows get their category and store like
+transactions, and come in the feed as `pending` (with `pending_captured`: when, how many, the balance). They're
+never added to the transactions: the export brings each one once it posts.
+
 ### Commands by hand
 
 ```bash
