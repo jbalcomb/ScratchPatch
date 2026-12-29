@@ -446,6 +446,72 @@ class FlowMakerTest(unittest.TestCase):
             self.assertEqual((code, record["ok"]), (1, False) if problem else (0, True))
         self.assertTrue(err.getvalue().rstrip().endswith("Stopped: TimeLine has changed"))
 
+    def test_a_missing_export_stores_the_others_and_stops_before_the_sheet(self):
+        del self.fake.files["2026-12-17-BofA-SV2.csv"]
+        self.cfg["pipelines"]["bofa-to-budget"]["sheet"] = "write"
+        with mock.patch.object(pipelines.sheet, "update_budget") as job:
+            r = self.run_it()
+        job.assert_not_called()
+        self.assertEqual((r["ok"], r["status"]), (False, "failed"))
+        self.assertIn("no export for savings", r["error"])
+        self.assertEqual(sorted(f["account"] for u in self.fake.uploads for f in u["files"]), ["bills", "checking"])
+        self.assertEqual(set(r["result"]["accounts"]), {"bills", "checking"})
+        self.assertEqual(cli.summary(r)[-1].split(":")[0], "no export for savings")
+
+    def test_only_one_account_wants_only_its_export(self):
+        self.fake.files = {"2026-12-17-BofA-SV2.csv": b"save"}
+        r = self.run_it(only=["sv2"])
+        self.assertTrue(r["ok"], r)
+
+    def test_taskdeck_comes_from_the_main_checkout_unless_set(self):
+        sheet = pipelines.sheet
+        main, other = Path(self.tmp.name) / "main", Path(self.tmp.name) / "other"
+        for root in (main, other):
+            (root / "taskdeck" / "jobs" / "budget").mkdir(parents=True)
+        with mock.patch.object(sheet, "DEFAULT_TASKDECK_SRC", str(main)), mock.patch.dict(os.environ):
+            os.environ.pop(sheet.TASKDECK_ENV, None)
+            self.assertEqual(sheet.taskdeck_src({}), main.resolve())
+            self.assertEqual(sheet.taskdeck_src({"sheet": {"taskdeck_src": str(other)}}), other.resolve())
+            os.environ[sheet.TASKDECK_ENV] = str(other)
+            self.assertEqual(sheet.taskdeck_src({}), other.resolve())
+            os.environ[sheet.TASKDECK_ENV] = self.tmp.name  # no TaskDeck there: never quietly another copy
+            with self.assertRaisesRegex(sheet.SheetError, "no TaskDeck budget job"):
+                sheet.taskdeck_src({})
+        self.assertNotIn("taskdeck_src", sheet.settings({"sheet": {"taskdeck_src": "x", "key_file": str(
+            Path(self.tmp.name) / "home" / ".." / "token")}, "hosts": {"budget": {"url": "u"}}}))
+
+    def test_code_version_names_the_commit(self):
+        import subprocess
+        repo = Path(self.tmp.name) / "repo"
+        (repo / "src").mkdir(parents=True)
+        (repo / "src" / "a.py").write_text("x = 1\n")
+        git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)
+        git("init", "-q", "-b", "main")
+        git("add", ".")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "Cash fix")
+        version = pipelines.sheet.code_version(repo / "src")
+        self.assertRegex(version, r" at [0-9a-f]{7,} on main \(\d{4}-\d\d-\d\d: Cash fix\)$")
+        (repo / "src" / "a.py").write_text("x = 2\n")
+        self.assertTrue(pipelines.sheet.code_version(repo / "src").endswith("with uncommitted changes"))
+        self.assertIn("commit unknown", pipelines.sheet.code_version(Path(self.tmp.name)))
+
+    def test_the_preview_and_the_log_say_which_taskdeck_code_ran(self):
+        sheet = pipelines.sheet
+        res = mock.Mock(title="Budget through 12/29", warning=None, text="TimeLine ...", payload={})
+        job = mock.Mock(**{"run.return_value": mock.Mock(ok=True, result=res)})
+        run = runs.Run("budget-sheet", echo=lambda line: None)
+        with mock.patch.object(sheet, "_job", return_value=job), \
+                mock.patch.object(sheet, "taskdeck_src", return_value=Path("/td")), \
+                mock.patch.object(sheet, "code_version", return_value="/td at abc1234 on main (2026-12-28: Cash)"), \
+                mock.patch.object(sheet, "settings", return_value={}), \
+                mock.patch.object(sheet, "sheet_url", return_value="http://sheet"):
+            out = sheet.update_budget({}, run, "preview")
+        self.assertIn("abc1234", out["taskdeck"])
+        self.assertTrue((run.dir / "budget-preview.txt").read_text().endswith(
+            "TaskDeck code: /td at abc1234 on main (2026-12-28: Cash)"))
+        self.assertIn({"step": "TaskDeck code", "detail": "/td at abc1234 on main (2026-12-28: Cash)"},
+                      [{k: s[k] for k in ("step", "detail")} for s in run.data["steps"]])
+
     def test_runs_json(self):
         self.run_it()
         self.run_it(dry_run=True)

@@ -128,6 +128,17 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
     # 3. The budget service, one account at a time
     accounts_out = store(budget, run, [(name, account, data) for name, account, data in files], dry_run)
     result = {"flow_run": flow_run["id"], "dry_run": dry_run, "accounts": accounts_out}
+    # An account the flow brought back no file for would otherwise just be left out: store the others, then stop
+    # before the sheet, which would be worked out without it.
+    wanted = [a for a in accounts if not only or any(w.lower() in a.lower() for w in only)]
+    missing = [accounts[a] for a in wanted if accounts[a] not in accounts_out]
+    if missing:
+        result["missing"] = missing
+        run.data["result"].update(result)
+        run.step("update the budget sheet", ok=False, detail="skipped: an account's export is missing")
+        raise PipelineError(f"no export for {', '.join(missing)}: the flow finished without its file. "
+                            "The other accounts were checked" + ("" if dry_run else " and stored")
+                            + "; the sheet wasn't updated.")
     return finish_budget(cfg, run, "bofa-to-budget", result, dry_run, sheet_mode)
 
 

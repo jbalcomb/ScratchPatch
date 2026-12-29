@@ -44,7 +44,8 @@ Each run is recorded in `~/flow-maker/runs/<pipeline>-<YYYYMMDD-HHMMSS>/` (`FLOW
 handled. Bank exports: the folder is private to you.
 
 It stops, saying why, when: the flow fails (with the address of its failure screenshot), a file's name
-matches none of the accounts in `flow-maker.toml`.
+matches none of the accounts in `flow-maker.toml`, or an account has no file at all (the others are
+still stored; the sheet step is skipped, since it would be worked out without that account).
 
 **A refused account** (the budget service's balance check: usually days missing between two downloads)
 doesn't hold back the others: they're stored. But the run ends **needs attention**, the sheet step is
@@ -54,9 +55,21 @@ later run that stores the account resolves it too (the balance check accepting i
 missing). Until then every run of the pipeline ends needs attention, and `list` shows the open ones.
 Flow Maker never forces a file in.
 
-**The sheet step** is TaskDeck's own Update budget (and Write to sheet) from `taskdeck/src`, so the
-sheet comes out exactly as the phone's button makes it. `sheet = "preview"` in `flow-maker.toml` works
-it out and writes nothing (`budget-preview.txt` in the run's folder); `"write"` also writes the tabs.
+**The sheet step** is TaskDeck's own Update budget (and Write to sheet), so the sheet comes out exactly
+as the phone's button makes it. `sheet = "preview"` in `flow-maker.toml` works it out and writes nothing
+(`budget-preview.txt` in the run's folder); `"write"` also writes the tabs.
+
+TaskDeck's code is loaded from the **main checkout**, `~/develai/ScratchPatch/taskdeck/src`, not from
+the worktree Flow Maker runs in (Home Runner's `~/develai/ScratchPatch-HomeRunner`): that copy only
+changes when its branch merges main, so a budget fix on main would miss the next run. Another folder:
+`FLOW_MAKER_TASKDECK_SRC=/path/to/taskdeck/src`, or `taskdeck_src` under `[sheet]`. A folder without
+TaskDeck stops the step rather than falling back to another copy. The run's log (step "TaskDeck code")
+and the end of `budget-preview.txt` say which folder and commit it used. The main checkout must be kept
+on the latest main for this to help: `git -C ~/develai/ScratchPatch pull --ff-only`.
+
+**On the phone:** the Wednesday run (Home Runner's `bank-to-budget-weekly` timer) reports how it ended
+on CrossMess's flows channel: on failure, the stage it stopped at (signing in, downloading an account,
+storing, writing the budget sheet) and the error, from the `Summary:` lines `run` prints.
 
 ## Setup on a machine
 
