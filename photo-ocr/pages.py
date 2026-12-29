@@ -444,9 +444,10 @@ BODIES["items"] = ("Items", """
 <div id="msg" class="msg"></div>
 <div id="list"></div>
 <script>
-let products = [];
+let products = [], lines = [];
 async function load() {
   products = (await api('/api/products')).products;
+  lines = (await api('/api/budget/lines')).lines;
   const r = await api('/api/items/unmatched?limit=100');
   const opts = '<option value="">Pick a product…</option>' + products.map(p => `<option value="${p.id}">${esc([p.brand, p.name, p.size].filter(Boolean).join(' '))}</option>`).join('');
   $('#list').innerHTML = r.items.map(i => `<div class="card" data-id="${i.id}"><div class="row"><b class="grow">${esc(i.raw_text)}</b><span>${money(i.line_total)}</span></div>
@@ -454,10 +455,14 @@ async function load() {
     <div class="row" style="margin-top:8px">
       ${i.suggestion ? `<button class="primary yes" data-p="${i.suggestion.product_id}">${esc(i.suggestion.name)} (${i.suggestion.by})</button>` : ''}
       <select class="pick grow" style="width:auto">${opts}</select>
-      <button class="new">New product</button><button class="skip">Not a product</button></div></div>`).join('')
+      <button class="new">New product</button><button class="skip">Not a product</button></div>
+    ${lines.length ? `<div class="row" style="margin-top:6px"><label class="muted">Budget line</label><select class="line grow" style="width:auto">
+      <option value="">as the product has it</option>${lines.map(l => `<option>${esc(l)}</option>`).join('')}</select></div>` : ''}</div>`).join('')
     || '<p class="muted">Every item is matched.</p>';
   document.querySelectorAll('.card[data-id]').forEach(c => {
-    const id = c.dataset.id, go = async body => { try { const res = await api(`/api/items/${id}/match`, {json: body});
+    const id = c.dataset.id, go = async body => { const line = c.querySelector('.line')?.value;
+      if (line && !body.skip) body.budget_line = line;
+      try { const res = await api(`/api/items/${id}/match`, {json: body});
       say(`Matched ${res.matched} item(s).`); load(); } catch (e) { say(e.message, true); } };
     c.querySelector('.yes')?.addEventListener('click', e => go({product_id: Number(e.target.dataset.p)}));
     c.querySelector('.pick').onchange = e => e.target.value && go({product_id: Number(e.target.value)});
@@ -504,9 +509,11 @@ BODIES["products/"] = ("Product", """
 <script>
 const id = Number(location.pathname.split('/').pop());
 const FIELDS = [['name', 'Name'], ['brand', 'Brand'], ['size', 'Size'], ['upc', 'UPC / EAN (barcode number)']];
+let lines = [];
 const KINDS = [['packaged', 'Packaged (food, drink, household)'], ['clothing', 'Clothing or shoes'], ['other', 'Other']];
 async function load() {
   const p = await api('/api/products/' + id);
+  lines = (await api('/api/budget/lines')).lines;
   $('#title').textContent = p.name || 'Product ' + id;
   $('#bucket').innerHTML = p.status === 'ready' ? '<span class="tag approved">ready</span>'
     : `<span class="tag ${p.bucket || p.status}">${p.bucket === 'retake' ? 'retake photo' : (p.bucket || p.status)}</span>`;
@@ -516,7 +523,10 @@ async function load() {
     ? ' · engines read: ' + esc(Object.entries(dis[f]).map(([e, v]) => e + ' ' + (v ?? '?')).join(', ')) : ''}</label>
     <input id="f_${f}" value="${esc(p[f] || '')}" ${f === 'upc' ? 'inputmode="numeric"' : ''}></div>`).join('')
     + `<div><label for="f_kind">Kind</label><select id="f_kind">${KINDS.map(([k, l]) =>
-      `<option value="${k}" ${(p.kind || 'packaged') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`;
+      `<option value="${k}" ${(p.kind || 'packaged') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>`
+    + (lines.length || p.budget_line ? `<div><label for="f_line">Budget line (its items count toward it when budget splits a charge)</label>
+      <select id="f_line"><option value="">none (stays in the charge's category)</option>${[...new Set([...lines, ...(p.budget_line ? [p.budget_line] : [])])].map(l =>
+      `<option ${l === p.budget_line ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></div>` : '');
   $('#checks').innerHTML = (p.checks || []).map(c => `<li class="${c.ok ? '' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.name)}: ${esc(c.detail)}</li>`).join('')
     || '<li class="muted">Named by hand, not read from a photo.</li>';
   $('#photos').innerHTML = p.images.map((i, n) => turnablePhoto(i) + (n
@@ -533,6 +543,7 @@ async function load() {
 }
 async function send(approve) {
   const body = {approve, kind: $('#f_kind').value}; FIELDS.forEach(([f]) => body[f] = $('#f_' + f).value);
+  if ($('#f_line')) body.budget_line = $('#f_line').value;
   const done = busy(approve ? '#approve' : '#save', approve ? 'Approving…' : 'Saving…');
   try {
     await api('/api/products/' + id, {json: body});

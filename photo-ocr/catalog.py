@@ -169,7 +169,7 @@ def product_summary(store, p):
     img = store.one("SELECT id, turn FROM images WHERE product_id = ? ORDER BY position, id LIMIT 1", p["id"])  # main photo
     conf = json.loads(p["confidence"]) if p.get("confidence") else {}
     return {"id": p["id"], "name": p["name"], "brand": p["brand"], "size": p["size"], "status": p["status"],
-            "bucket": p.get("bucket"), "suspect": [f for f in ("name", "brand", "size") if conf.get(f, 1) < 0.9]
+            "budget_line": p.get("budget_line"), "bucket": p.get("bucket"), "suspect": [f for f in ("name", "brand", "size") if conf.get(f, 1) < 0.9]
             if p["status"] == "review" else [],
             "image_url": f"/api/images/{img['id']}" if img else None, "image_id": img["id"] if img else None,
             "image_turn": img["turn"] if img else 0, "purchases": len(h),

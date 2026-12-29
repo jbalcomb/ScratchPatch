@@ -269,6 +269,10 @@ set). `PHOTO_OCR_NOTE_ENGINE` picks the vision engine (default: the receipt engi
   reconciliation, and budget's *Update budget* adds it to the budget sheet's Cash tab (from
   `GET /api/reconcile/cash`, each receipt once, "receipt #17" in the Note). *Undo* under "Paid cash" puts it back;
   a Cash tab row already written stays.
+- **Budget Lines.** A product can have a budget Line (one of budget's categories that come with receipts), set
+  while confirming a match on *Items* or on the product page. Budget's *Update budget* splits a charge by its
+  receipt's items, from `GET /api/reconcile/splits`; items with no Line, and tax, stay in the charge's own
+  category.
 
 ### Load times
 

@@ -132,6 +132,8 @@ class App:
             ("POST", r"/api/reconcile/match", self.reconcile_match),
             ("POST", r"/api/reconcile/no-receipt", self.reconcile_no_receipt),
             ("POST", r"/api/reconcile/paid-cash", self.reconcile_paid_cash),
+            ("GET", r"/api/reconcile/splits", lambda m, q, b, h: (200, {"receipts": reconcile.splits(self.s.store)})),
+            ("GET", r"/api/budget/lines", lambda m, q, b, h: (200, {"lines": self.s.budget_lines()})),
             ("GET", r"/api/reconcile/cash", lambda m, q, b, h: (200, {"receipts": reconcile.cash_receipts(self.s.store)})),
             ("GET", r"/picker/auth", self.picker_auth),
             ("GET", r"/picker/callback", self.picker_callback),
@@ -259,11 +261,15 @@ class App:
         data = self.json(b)
         if not any(k in data for k in ("product_id", "new_product", "skip")):
             raise HttpError(400, "send product_id, new_product or skip")
+        self.s.check_budget_line(data.get("budget_line"))  # a bad Line is refused before the match is saved
         try:
-            return 200, catalog.confirm_match(self.s.store, int(m[1]), data.get("product_id"), data.get("new_product"),
-                                              bool(data.get("skip")))
+            res = catalog.confirm_match(self.s.store, int(m[1]), data.get("product_id"), data.get("new_product"),
+                                        bool(data.get("skip")))
         except KeyError as e:
             raise NotFound(str(e).strip("'")) from None
+        if data.get("budget_line") and res.get("product_id"):  # the Line for the product, set while matching
+            self.s.set_budget_line(res["product_id"], data["budget_line"])
+        return 200, res
 
     def post_product(self, m, q, b, h):
         fields, files = self.form(h, b)
