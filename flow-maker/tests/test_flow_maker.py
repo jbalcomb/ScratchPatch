@@ -530,12 +530,16 @@ class FlowMakerTest(unittest.TestCase):
         self.assertIn({"step": "TaskDeck code", "detail": "/td at abc1234 on main (2026-12-28: Cash)"},
                       [{k: s[k] for k in ("step", "detail")} for s in run.data["steps"]])
 
-    PENDING_CSV = {
-        "2026-12-30-BofA CH Daily-processing.csv": b'Date,Description,Amount,Running Bal.,Type,As of\r\n'
-            b'Processing,PURCHASE 12/28 WM SUPERCENTER #2359  ASHTABULA OH,-9.69,80.00,Debit,2026-12-30 05:10\r\n'
-            b'Processing,Refund,"1,003.10","1,234.56",Credit,2026-12-30 05:10\r\n',
-        "2026-12-30-BofA CH Bills-processing.csv": b"Date,Description,Amount,Running Bal.,Type,As of\r\n",
-        "2026-12-30-BofA SV2-processing.csv": b"Date,Description,Amount,Running Bal.,Type,As of\r\n",
+    HEAD = b"Date,Description,Amount,Running Bal.,Type,As of\r\n"
+    PENDING_CSV = {  # in the run's list: each account's rows file, then its balance file
+        "2026-12-30-BofA-CH-Bills-processing.csv": HEAD,
+        "2026-12-30-BofA-CH-Bills-balance.csv": b"Balance,As of\r\n123.45,2026-12-30 05:03\r\n",
+        "2026-12-30-BofA-CH-Daily-processing.csv": HEAD +
+            b"Processing,PURCHASE 12/28 WM SUPERCENTER #2359  ASHTABULA OH,-9.69,80.00,Debit,2026-12-30 05:04\r\n"
+            b'Processing,Refund,"1,003.10","1,234.56",Credit,2026-12-30 05:04\r\n',
+        "2026-12-30-BofA-CH-Daily-balance.csv": b"Balance,As of\r\n80.00,2026-12-30 05:04\r\n",
+        "2026-12-30-BofA-SV2-processing.csv": HEAD,
+        "2026-12-30-BofA-SV2-balance.csv": b'Balance,As of\r\n"-1,234.50",2026-12-30 05:05\r\n',
     }
 
     def with_pending(self, files=None):
@@ -554,10 +558,11 @@ class FlowMakerTest(unittest.TestCase):
         self.assertEqual(by["checking"]["rows"], [
             {"description": "PURCHASE 12/28 WM SUPERCENTER #2359 ASHTABULA OH", "amount": -969, "balance": 8000},
             {"description": "Refund", "amount": 100310, "balance": 123456}])
-        self.assertIsNone(by["checking"]["balance"])  # the flow doesn't read the page's balance (yet)
+        # a balance with rows; with nothing pending; negative and over 1,000
+        self.assertEqual({a: x["balance"] for a, x in by.items()}, {"checking": 8000, "bills": 12345, "savings": -123450})
         self.assertRegex(by["checking"]["captured_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
         self.assertEqual(r["result"]["pending"], {"ok": True, "stored": {"checking": 2, "bills": 0, "savings": 0},
-                                                  "problems": []})
+                                                  "problems": [], "no_balance": []})
         self.assertIn("[6/6] Reading the pending rows", stages)
         self.assertEqual(cli.summary(r), ["Checking: 2 new, Bills: 2 new, Savings: 2 new"])
 
@@ -576,7 +581,8 @@ class FlowMakerTest(unittest.TestCase):
         self.assertTrue(cli.summary(r)[-1].startswith("Pending rows not updated: budget: pending rows refused (HTTP 400)"))
 
     def test_a_failed_capture_doesnt_stop_the_exports_or_the_sheet(self):
-        self.with_pending({k: v for k, v in self.PENDING_CSV.items() if "Daily" in k})
+        names = list(self.PENDING_CSV)[:3]  # Bills' pair, then Daily's rows: Daily's balance step failed
+        self.with_pending({k: self.PENDING_CSV[k] for k in names})
         self.fake.pending_status = "failed"
         self.cfg["pipelines"]["bofa-to-budget"]["sheet"] = "write"
         made = {"title": "Budget through 12/29", "warning": None, "written": True, "sheet": "http://sheet"}
@@ -585,19 +591,57 @@ class FlowMakerTest(unittest.TestCase):
         job.assert_called_once()
         self.assertTrue(r["ok"], r)
         self.assertEqual(len(self.fake.uploads), 3)
-        [post] = self.fake.pending_posts  # what was read is still sent; the others are left as they were
-        self.assertEqual([a["account"] for a in post["accounts"]], ["checking"])
+        [post] = self.fake.pending_posts  # what was read is still sent; savings is left as the service had it
+        self.assertEqual({a["account"]: (len(a["rows"]), a["balance"]) for a in post["accounts"]},
+                         {"bills": (0, 12345), "checking": (2, None)})
         self.assertEqual(r["result"]["pending"]["problems"],
-                         ["flow bofa-processing failed: couldn't find the account", "bills: not read", "savings: not read"])
-        self.assertIn("Pending rows not updated: flow bofa-processing failed", "\n".join(cli.summary(r)))
+                         ["flow bofa-processing failed: couldn't find the account", "savings: not read"])
+        self.assertEqual(r["result"]["pending"]["no_balance"], ["checking: no balance file"])
+        said = "\n".join(cli.summary(r))
+        self.assertIn("Pending rows not updated: flow bofa-processing failed", said)
+        self.assertIn("No bank balance with the pending rows: checking: no balance file", said)
 
     def test_a_bad_pending_file_leaves_that_account_alone(self):
         files = dict(self.PENDING_CSV)
-        files["2026-12-30-BofA SV2-processing.csv"] = b"Date,Description,Amount\r\nProcessing,X,n/a\r\n"
+        files["2026-12-30-BofA-SV2-processing.csv"] = b"Date,Description,Amount\r\nProcessing,X,n/a\r\n"
         self.with_pending(files)
         r = self.run_it()
         self.assertEqual(sorted(a["account"] for a in self.fake.pending_posts[0]["accounts"]), ["bills", "checking"])
         self.assertEqual(r["result"]["pending"]["problems"], ["savings: row 1: the amount 'n/a' isn't a plain number"])
+
+    def test_balance_files_with_a_number_and_only_their_own_runs(self):
+        files = {k.replace("Bills-balance.csv", "Bills-balance-2.csv").replace("SV2-processing.csv", "SV2-processing-3.csv"): v
+                 for k, v in self.PENDING_CSV.items()}
+        del files["2026-12-30-BofA-CH-Daily-balance.csv"]  # missing: null, never an older one
+        self.with_pending(files)
+        r = self.run_it()
+        by = {a["account"]: a["balance"] for a in self.fake.pending_posts[0]["accounts"]}
+        self.assertEqual(by, {"bills": 12345, "checking": None, "savings": -123450})
+        self.assertEqual(r["result"]["pending"]["no_balance"], ["checking: no balance file"])
+        self.assertTrue(r["result"]["pending"]["ok"])  # the rows were all updated
+
+    def test_a_balance_file_is_never_read_as_rows(self):
+        self.with_pending({k: v for k, v in self.PENDING_CSV.items() if "balance" in k})  # only balance files
+        r = self.run_it()
+        self.assertEqual(self.fake.pending_posts, [])  # no account sent with rows: [] on the strength of a balance
+        self.assertEqual(sorted(r["result"]["pending"]["problems"]), ["bills: not read", "checking: not read", "savings: not read"])
+
+    def test_page_balance(self):
+        self.assertEqual(pipelines.page_balance(b'Balance,As of\r\n"-1,234.50",2026-12-30 05:03\r\n'), -123450)
+        self.assertEqual(pipelines.page_balance(b"Balance,As of\r\n0.07,2026-12-30 05:03\r\n"), 7)
+        for bad in (b"Balance,As of\r\n", b"Balance,As of\r\n1.00,x\r\n2.00,y\r\n", b"Balance,As of\r\nn/a,x\r\n",
+                    b"Amount\r\n1.00\r\n", b""):
+            with self.assertRaises(ValueError):
+                pipelines.page_balance(bad)
+
+    def test_an_unreadable_balance_is_null_and_said(self):
+        files = dict(self.PENDING_CSV)
+        files["2026-12-30-BofA-SV2-balance.csv"] = b"Balance,As of\r\n,2026-12-30 05:05\r\n"
+        self.with_pending(files)
+        r = self.run_it()
+        by = {a["account"]: a["balance"] for a in self.fake.pending_posts[0]["accounts"]}
+        self.assertIsNone(by["savings"])
+        self.assertEqual(r["result"]["pending"]["no_balance"], ["savings: the balance '' isn't a plain amount"])
 
     def test_no_pending_visit_in_a_dry_run_or_from_earlier_files(self):
         self.with_pending()

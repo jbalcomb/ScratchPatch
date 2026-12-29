@@ -60,8 +60,12 @@ a second Chromers flow reads each account's "Processing" rows off its activity p
 downloads leave out. They go to the budget service's `POST /api/pending` (budget/README.md, "Feed for the
 TaskDeck budget jobs") before the sheet step: amounts and balances in cents, each account read replacing
 what the service had, `rows: []` when nothing is pending. A 5xx or a dropped connection is retried (the
-call replaces, so a repeat is safe); a 400 is final. `balance` is sent as null, so the service uses the
-first row's: the flow doesn't read the page's balance yet. If any of this fails, the run carries on with the
+call replaces, so a repeat is safe); a 400 is final. `balance` is the page's available balance ("Available
+balance (as of today)", which counts the pending charges: what Update budget's check compares with the last
+export plus the pending rows), from the account's balance file. The flow saves two files per account, told
+apart by name (`-processing.csv` and `-balance.csv`, maybe with `-2`), taken only from the run's own file list.
+Without a balance file, or one that can't be read for certain, it's sent as null (the service then uses the
+first row's) and the alert says so. An account without a rows file isn't sent at all. If any of this fails, the run carries on with the
 sheet; the log's "pending rows" step and the phone's alert say "Pending rows not updated" and why. An
 account that wasn't read is left as the service had it. Skipped in a dry run and with `--from-run`.
 

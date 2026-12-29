@@ -182,12 +182,31 @@ def pending_rows(data: bytes) -> list[dict]:
     return out
 
 
+ROWS_FILE = re.compile(r"-processing(-\d+)?\.csv$")
+BALANCE_FILE = re.compile(r"-balance(-\d+)?\.csv$")
+
+
+def page_balance(data: bytes) -> int:
+    """A balance file (the bofa-processing flow: "Balance,As of" and one row; "-1,234.50" is dollars) -> cents.
+    Anything else is a ValueError: no balance rather than a wrong one."""
+    lines = [r for r in csv.reader(io.StringIO(data.decode("utf-8-sig", errors="replace"))) if r]
+    if not lines or lines[0][:1] != ["Balance"]:
+        raise ValueError("not a balance file")
+    if len(lines) != 2:
+        raise ValueError(f"a balance file has {len(lines) - 1} rows, not 1")
+    c = cents(lines[1][0])
+    if c is None:
+        raise ValueError(f"the balance {lines[1][0]!r} isn't a plain amount")
+    return c
+
+
 def capture_pending(chromers: Chromers, budget: Budget, run: Run, flow: str, accounts: dict[str, str],
                     only: list[str] | None, poll: float) -> dict:
-    """Step 4: never raises (bar Ctrl+C). -> {"ok", "stored": {account: rows}, "problems": [...]}; ok is False if
-    any account wasn't updated, and the problems say why."""
+    """Step 4: never raises (bar Ctrl+C). -> {"ok", "stored": {account: rows}, "problems": [...], "no_balance":
+    [...]}. ok is False if any account wasn't updated, and the problems say why. no_balance: accounts whose rows
+    were sent with balance null, with why."""
     wanted = [accounts[a] for a in accounts if not only or any(w.lower() in a.lower() for w in only)]
-    got, problems = {}, []
+    got, problems, no_balance = {}, [], []
     try:
         flow_run_id = chromers.start(flow, only)
         run.step(f"start flow {flow}", detail=f"run {flow_run_id}", flow_run=flow_run_id)
@@ -202,16 +221,32 @@ def capture_pending(chromers: Chromers, budget: Budget, run: Run, flow: str, acc
         captured_at = datetime.now().astimezone().isoformat(timespec="seconds")
         if flow_run["status"] != "done":
             problems.append(f"flow {flow} {flow_run['status']}: {flow_run.get('error') or 'no reason given'}")
+        # Two files an account, in the run's own list: its rows, then its page balance. Only that list is used,
+        # so a balance from an earlier run is never picked up.
+        balances = {}
         for f in flow_run.get("files") or []:
             account = account_of(f["name"], accounts)
-            if not account or account in got:
+            kind = "rows" if ROWS_FILE.search(f["name"]) else "balance" if BALANCE_FILE.search(f["name"]) else None
+            if not account or not kind or account in (got if kind == "rows" else balances):
                 continue
             try:
-                rows = pending_rows(chromers.fetch(f["download"]))
+                data = chromers.fetch(f["download"])
+                if kind == "rows":
+                    got[account] = {"account": account, "captured_at": captured_at, "balance": None,
+                                    "rows": pending_rows(data)}
+                else:
+                    balances[account] = page_balance(data)
             except (HostError, ValueError) as e:
-                problems.append(f"{account}: {e}")
-                continue
-            got[account] = {"account": account, "captured_at": captured_at, "balance": None, "rows": rows}
+                if kind == "rows":
+                    problems.append(f"{account}: {e}")
+                else:
+                    balances[account] = f"{account}: {e}"
+        for account, x in got.items():
+            b = balances.get(account)
+            x["balance"] = b if isinstance(b, int) else None  # null: the service uses the first row's, if any
+            if x["balance"] is None:
+                no_balance.append(b or f"{account}: no balance file")
+        # An account without its rows file isn't sent at all: "rows": [] would say nothing is pending.
         problems += [f"{a}: not read" for a in wanted if a not in got and not any(p.startswith(a + ":") for p in problems)]
         stored = budget.pending(list(got.values())) if got else {}
     except HostError as e:
@@ -219,8 +254,10 @@ def capture_pending(chromers: Chromers, budget: Budget, run: Run, flow: str, acc
         stored = {}
     ok = not problems
     detail = ", ".join(f"{a} {n}" for a, n in stored.items()) or "nothing sent"
-    run.step("pending rows", ok=ok, detail=detail + ("" if ok else "; NOT UPDATED: " + "; ".join(problems)))
-    return {"ok": ok, "stored": stored, "problems": problems}
+    detail += "" if ok else "; NOT UPDATED: " + "; ".join(problems)
+    detail += "; no page balance: " + "; ".join(no_balance) if no_balance and stored else ""
+    run.step("pending rows", ok=ok, detail=detail)
+    return {"ok": ok, "stored": stored, "problems": problems, "no_balance": no_balance if stored else []}
 
 
 def bofa_rows(data: bytes) -> list[dict]:

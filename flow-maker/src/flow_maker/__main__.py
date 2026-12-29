@@ -45,6 +45,9 @@ def summary(r: dict) -> list[str]:
     pending = result.get("pending") or {}
     if pending and not pending.get("ok"):
         out.append("Pending rows not updated: " + re.sub(r"-?\$[\d,.]*\d", "$…", "; ".join(pending["problems"])))
+    if pending.get("no_balance"):
+        out.append("No bank balance with the pending rows: " + re.sub(r"-?\$?\d[\d,]*\.\d\d", "$…",
+                                                                       "; ".join(pending["no_balance"])))
     sh = result.get("sheet") or {}
     if sh.get("title"):
         out.append(sh["title"] + (" (sheet written)" if sh.get("written") else " (sheet not written)"))
