@@ -126,6 +126,33 @@ class Budget(Http):
         return bool(out["ok"]), out["results"]
 
 
+    PENDING_WAITS = (0, 5, 20, 60)  # seconds before each try
+
+    def pending(self, accounts: list[dict], waits=None) -> dict:
+        """POST /api/pending: each account's pending rows, replacing what was there -> {account: rows stored}.
+        Retried on a 5xx or a dropped connection (it replaces, so a repeat is safe); a 400 is final."""
+        body = json.dumps({"accounts": accounts}).encode()
+        last = ""
+        for wait in self.PENDING_WAITS if waits is None else waits:
+            time.sleep(wait)
+            try:
+                status, data = self.request("POST", "/api/pending", body, "application/json", timeout=60)
+            except HostError as e:
+                last = str(e)
+                continue
+            try:
+                out = json.loads(data or b"null")
+            except ValueError:
+                out = None
+            msg = out.get("message") if isinstance(out, dict) else data[:200].decode(errors="replace")
+            if status == 200 and isinstance(out, dict) and out.get("ok"):
+                return out.get("stored") or {}
+            last = f"{self.name}: pending rows refused (HTTP {status}): {msg}"
+            if status < 500:
+                raise HostError(last)
+        raise HostError(last + " (gave up after several tries)")
+
+
 class HomeRunner(Http):
     def jobs(self) -> list[dict]:
         status, out = self.json("GET", "/jobs")

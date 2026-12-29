@@ -55,6 +55,16 @@ later run that stores the account resolves it too (the balance check accepting i
 missing). Until then every run of the pipeline ends needs attention, and `list` shows the open ones.
 Flow Maker never forces a file in.
 
+**The pending rows** (`pending_flow = "bofa-processing"` in `flow-maker.toml`): after storing the exports,
+a second Chromers flow reads each account's "Processing" rows off its activity page, which the bank's
+downloads leave out. They go to the budget service's `POST /api/pending` (budget/README.md, "Feed for the
+TaskDeck budget jobs") before the sheet step: amounts and balances in cents, each account read replacing
+what the service had, `rows: []` when nothing is pending. A 5xx or a dropped connection is retried (the
+call replaces, so a repeat is safe); a 400 is final. `balance` is sent as null, so the service uses the
+first row's: the flow doesn't read the page's balance yet. If any of this fails, the run carries on with the
+sheet; the log's "pending rows" step and the phone's alert say "Pending rows not updated" and why. An
+account that wasn't read is left as the service had it. Skipped in a dry run and with `--from-run`.
+
 **The sheet step** is TaskDeck's own Update budget (and Write to sheet), so the sheet comes out exactly
 as the phone's button makes it. `sheet = "preview"` in `flow-maker.toml` works it out and writes nothing
 (`budget-preview.txt` in the run's folder); `"write"` also writes the tabs.

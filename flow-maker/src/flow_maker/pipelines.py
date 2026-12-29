@@ -10,7 +10,10 @@ bofa-to-budget
      usually days missing between downloads) doesn't hold back the others, but it diverts the run: status
      needs-attention, no sheet step, and the reason reported. Nothing is ever forced in. It stays open until
      that account is stored: `flow_maker retry RUN_ID` once the gap is filled, or any later run that stores it.
-  4. the budget sheet: TaskDeck's Update budget, then (sheet = "write") Write to sheet. Skipped while any
+  4. the pending rows (pending_flow, e.g. bofa-processing): the Chromers flow reads each account's "Processing"
+     rows off its activity page, and they go to the budget service's /api/pending, every account read replacing
+     what it had (rows: [] when nothing is pending). If this fails, the run carries on and says so.
+  5. the budget sheet: TaskDeck's Update budget, then (sheet = "write") Write to sheet. Skipped while any
      run needs attention.
 """
 
@@ -20,6 +23,7 @@ import csv
 import io
 import re
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from . import runs, sheet
@@ -81,7 +85,9 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
 
     count = len(only) if only else len(accounts)
     mode = sheet_mode or spec.get("sheet", "preview")
-    run.stages = 1 + count + 1 + (0 if dry_run or mode == "skip" else 1)  # sign in, accounts, store, sheet
+    read_pending = bool(spec.get("pending_flow")) and not (dry_run or from_run)
+    # sign in, accounts, store, pending rows, sheet
+    run.stages = 1 + count + 1 + read_pending + (0 if dry_run or mode == "skip" else 1)
 
     # 1-2. The flow, or (from_run) the files of a run that already happened
     if from_run:
@@ -128,6 +134,12 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
     # 3. The budget service, one account at a time
     accounts_out = store(budget, run, [(name, account, data) for name, account, data in files], dry_run)
     result = {"flow_run": flow_run["id"], "dry_run": dry_run, "accounts": accounts_out}
+    if read_pending:
+        run.stage(1 + count + 2, "Reading the pending rows")
+        result["pending"] = capture_pending(chromers, budget, run, spec["pending_flow"], accounts, only, poll)
+    else:
+        run.step("pending rows", detail="skipped (" + ("no pending_flow" if not spec.get("pending_flow") else
+                                                         "dry run" if dry_run else "earlier files, no bank visit") + ")")
     # An account the flow brought back no file for would otherwise just be left out: store the others, then stop
     # before the sheet, which would be worked out without it.
     wanted = [a for a in accounts if not only or any(w.lower() in a.lower() for w in only)]
@@ -140,6 +152,75 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
                             "The other accounts were checked" + ("" if dry_run else " and stored")
                             + "; the sheet wasn't updated.")
     return finish_budget(cfg, run, "bofa-to-budget", result, dry_run, sheet_mode)
+
+
+def cents(text: str | None) -> int | None:
+    """ "-1,234.50" -> -123450. None for an empty cell or anything that isn't a plain amount."""
+    t = (text or "").replace(",", "").replace("$", "").strip()
+    try:
+        c = Decimal(t) * 100
+    except InvalidOperation:
+        return None
+    return int(c) if t and c == c.to_integral_value() else None
+
+
+def pending_rows(data: bytes) -> list[dict]:
+    """The rows of a pending-rows file (the Chromers save-rows step: Date, Description, Amount, Running Bal., ...),
+    in the bank's order, for /api/pending. Headings only means nothing is pending. A row whose amount isn't a
+    plain number, or a file without those headings, is a ValueError: better no update than a wrong one."""
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig", errors="replace")))
+    if not {"Description", "Amount"} <= set(reader.fieldnames or ()):
+        raise ValueError(f"not a pending-rows file (headings: {', '.join(reader.fieldnames or ()) or 'none'})")
+    out = []
+    for n, r in enumerate(reader, 1):
+        amount = cents(r.get("Amount"))
+        if amount is None:
+            raise ValueError(f"row {n}: the amount {r.get('Amount')!r} isn't a plain number")
+        if amount:  # the budget service takes no $0 rows
+            out.append({"description": " ".join((r.get("Description") or "").split()), "amount": amount,
+                        "balance": cents(r.get("Running Bal."))})
+    return out
+
+
+def capture_pending(chromers: Chromers, budget: Budget, run: Run, flow: str, accounts: dict[str, str],
+                    only: list[str] | None, poll: float) -> dict:
+    """Step 4: never raises (bar Ctrl+C). -> {"ok", "stored": {account: rows}, "problems": [...]}; ok is False if
+    any account wasn't updated, and the problems say why."""
+    wanted = [accounts[a] for a in accounts if not only or any(w.lower() in a.lower() for w in only)]
+    got, problems = {}, []
+    try:
+        flow_run_id = chromers.start(flow, only)
+        run.step(f"start flow {flow}", detail=f"run {flow_run_id}", flow_run=flow_run_id)
+        try:
+            flow_run = chromers.wait(flow_run_id, timeout=10 * 60, every=poll)
+        except KeyboardInterrupt:
+            try:
+                chromers.call("flow.stop")
+            except HostError:
+                pass
+            raise
+        captured_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        if flow_run["status"] != "done":
+            problems.append(f"flow {flow} {flow_run['status']}: {flow_run.get('error') or 'no reason given'}")
+        for f in flow_run.get("files") or []:
+            account = account_of(f["name"], accounts)
+            if not account or account in got:
+                continue
+            try:
+                rows = pending_rows(chromers.fetch(f["download"]))
+            except (HostError, ValueError) as e:
+                problems.append(f"{account}: {e}")
+                continue
+            got[account] = {"account": account, "captured_at": captured_at, "balance": None, "rows": rows}
+        problems += [f"{a}: not read" for a in wanted if a not in got and not any(p.startswith(a + ":") for p in problems)]
+        stored = budget.pending(list(got.values())) if got else {}
+    except HostError as e:
+        problems.append(str(e))
+        stored = {}
+    ok = not problems
+    detail = ", ".join(f"{a} {n}" for a, n in stored.items()) or "nothing sent"
+    run.step("pending rows", ok=ok, detail=detail + ("" if ok else "; NOT UPDATED: " + "; ".join(problems)))
+    return {"ok": ok, "stored": stored, "problems": problems}
 
 
 def bofa_rows(data: bytes) -> list[dict]:
@@ -274,6 +355,7 @@ def finish_budget(cfg: dict, run: Run, pipeline: str, result: dict, dry_run: boo
     try:
         result["sheet"] = sheet.update_budget(cfg, run, mode)
     except sheet.SheetError as e:
+        run.data["result"].update(result)  # what was stored and read still goes in the record and the alert
         raise PipelineError(f"the transactions are stored, but the sheet step failed: {e}") from None
     return result
 

@@ -10,6 +10,7 @@ import signal
 import tempfile
 import threading
 import unittest
+import urllib.parse
 from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -65,6 +66,10 @@ class Fake:
         self.files = dict(FILES)  # what the flow run delivered
         self.ledger = None  # a Ledger: judge files by content instead of by `refuse`
         self.uploads = []
+        self.pending_files = None  # what bofa-processing delivers (None: that flow isn't started in the test)
+        self.pending_status = "done"
+        self.pending_answers = []  # HTTP statuses /api/pending gives, in turn; then 200
+        self.pending_posts = []
         self.polls = 0
         self.stopped = False
         fake = self
@@ -89,13 +94,20 @@ class Fake:
             def do_GET(self):
                 if not self.authed():
                     return
-                prefix = "/api/runs/run-1/files/"
-                if self.path.startswith(prefix):
-                    return self.send(200, None, fake.files[self.path[len(prefix):]])
+                for rid, files in (("run-1", fake.files), ("run-2", fake.pending_files or {})):
+                    prefix = f"/api/runs/{rid}/files/"
+                    if self.path.startswith(prefix):
+                        return self.send(200, None, files[urllib.parse.unquote(self.path[len(prefix):])])
                 self.send(404, {"ok": False})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path == "/api/pending":
+                    fake.pending_posts.append(body)
+                    code = fake.pending_answers.pop(0) if fake.pending_answers else 200
+                    if code == 200:
+                        return self.send(200, {"ok": True, "stored": {a["account"]: len(a["rows"]) for a in body["accounts"]}})
+                    return self.send(code, {"message": "nothing stored: bills row 1: needs a description"})
                 if self.path == "/api/upload":
                     fake.uploads.append(body)
                     results = [{"name": f["name"], "account": f["account"],
@@ -117,10 +129,16 @@ class Fake:
                     r = [{"name": "bofa-transactions", "description": "BofA", "delivers": "3 CSVs",
                           "choices": list(ACCOUNTS)}]
                 elif cmd == "flow.start":
-                    r = {"id": "run-1"}
+                    r = {"id": "run-2" if body["name"] == "bofa-processing" else "run-1"}
                 elif cmd == "flow.stop":
                     fake.stopped = True
                     r = {"stopping": True}
+                elif cmd == "run.get" and body["id"] == "run-2":
+                    st = fake.pending_status
+                    r = {"id": "run-2", "flow": "bofa-processing", "status": st, "seconds": 5,
+                         "error": "couldn't find the account" if st == "failed" else None,
+                         "files": [{"name": n, "download": f"/api/runs/run-2/files/{urllib.parse.quote(n)}"}
+                                   for n, d in (fake.pending_files or {}).items()]}
                 elif cmd == "run.get":
                     fake.polls += 1
                     status = "running" if fake.polls < 2 else fake.flow_status
@@ -511,6 +529,84 @@ class FlowMakerTest(unittest.TestCase):
             "TaskDeck code: /td at abc1234 on main (2026-12-28: Cash)"))
         self.assertIn({"step": "TaskDeck code", "detail": "/td at abc1234 on main (2026-12-28: Cash)"},
                       [{k: s[k] for k in ("step", "detail")} for s in run.data["steps"]])
+
+    PENDING_CSV = {
+        "2026-12-30-BofA CH Daily-processing.csv": b'Date,Description,Amount,Running Bal.,Type,As of\r\n'
+            b'Processing,PURCHASE 12/28 WM SUPERCENTER #2359  ASHTABULA OH,-9.69,80.00,Debit,2026-12-30 05:10\r\n'
+            b'Processing,Refund,"1,003.10","1,234.56",Credit,2026-12-30 05:10\r\n',
+        "2026-12-30-BofA CH Bills-processing.csv": b"Date,Description,Amount,Running Bal.,Type,As of\r\n",
+        "2026-12-30-BofA SV2-processing.csv": b"Date,Description,Amount,Running Bal.,Type,As of\r\n",
+    }
+
+    def with_pending(self, files=None):
+        self.cfg["pipelines"]["bofa-to-budget"]["pending_flow"] = "bofa-processing"
+        self.fake.pending_files = dict(self.PENDING_CSV if files is None else files)
+
+    def test_pending_rows_are_sent_for_every_account_read(self):
+        self.with_pending()
+        stages = []
+        r = pipelines.run_pipeline(self.cfg, "bofa-to-budget", echo=stages.append, poll=0.01)
+        self.assertTrue(r["ok"], r)
+        [post] = self.fake.pending_posts
+        by = {a["account"]: a for a in post["accounts"]}
+        self.assertEqual(set(by), {"checking", "bills", "savings"})
+        self.assertEqual((by["bills"]["rows"], by["savings"]["rows"]), ([], []))  # cleared: nothing pending
+        self.assertEqual(by["checking"]["rows"], [
+            {"description": "PURCHASE 12/28 WM SUPERCENTER #2359 ASHTABULA OH", "amount": -969, "balance": 8000},
+            {"description": "Refund", "amount": 100310, "balance": 123456}])
+        self.assertIsNone(by["checking"]["balance"])  # the flow doesn't read the page's balance (yet)
+        self.assertRegex(by["checking"]["captured_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertEqual(r["result"]["pending"], {"ok": True, "stored": {"checking": 2, "bills": 0, "savings": 0},
+                                                  "problems": []})
+        self.assertIn("[6/6] Reading the pending rows", stages)
+        self.assertEqual(cli.summary(r), ["Checking: 2 new, Bills: 2 new, Savings: 2 new"])
+
+    def test_pending_is_retried_on_5xx_but_a_400_is_final(self):
+        self.with_pending()
+        self.fake.pending_answers = [502, 503]
+        with mock.patch.object(pipelines.Budget, "PENDING_WAITS", (0, 0, 0, 0)):
+            r = self.run_it()
+            self.assertTrue(r["result"]["pending"]["ok"], r)
+            self.assertEqual(len(self.fake.pending_posts), 3)
+            self.fake.pending_posts, self.fake.pending_answers, self.fake.polls = [], [400], 0
+            r = self.run_it()
+        self.assertEqual(len(self.fake.pending_posts), 1)
+        self.assertTrue(r["ok"], r)  # the run carries on
+        self.assertIn("HTTP 400", r["result"]["pending"]["problems"][0])
+        self.assertTrue(cli.summary(r)[-1].startswith("Pending rows not updated: budget: pending rows refused (HTTP 400)"))
+
+    def test_a_failed_capture_doesnt_stop_the_exports_or_the_sheet(self):
+        self.with_pending({k: v for k, v in self.PENDING_CSV.items() if "Daily" in k})
+        self.fake.pending_status = "failed"
+        self.cfg["pipelines"]["bofa-to-budget"]["sheet"] = "write"
+        made = {"title": "Budget through 12/29", "warning": None, "written": True, "sheet": "http://sheet"}
+        with mock.patch.object(pipelines.sheet, "update_budget", return_value=made) as job:
+            r = self.run_it()
+        job.assert_called_once()
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(self.fake.uploads), 3)
+        [post] = self.fake.pending_posts  # what was read is still sent; the others are left as they were
+        self.assertEqual([a["account"] for a in post["accounts"]], ["checking"])
+        self.assertEqual(r["result"]["pending"]["problems"],
+                         ["flow bofa-processing failed: couldn't find the account", "bills: not read", "savings: not read"])
+        self.assertIn("Pending rows not updated: flow bofa-processing failed", "\n".join(cli.summary(r)))
+
+    def test_a_bad_pending_file_leaves_that_account_alone(self):
+        files = dict(self.PENDING_CSV)
+        files["2026-12-30-BofA SV2-processing.csv"] = b"Date,Description,Amount\r\nProcessing,X,n/a\r\n"
+        self.with_pending(files)
+        r = self.run_it()
+        self.assertEqual(sorted(a["account"] for a in self.fake.pending_posts[0]["accounts"]), ["bills", "checking"])
+        self.assertEqual(r["result"]["pending"]["problems"], ["savings: row 1: the amount 'n/a' isn't a plain number"])
+
+    def test_no_pending_visit_in_a_dry_run_or_from_earlier_files(self):
+        self.with_pending()
+        self.run_it(dry_run=True)
+        self.assertEqual(self.fake.pending_posts, [])
+
+    def test_cents(self):
+        self.assertEqual([pipelines.cents(x) for x in ("-9.69", "1,234.56", "$3", "", "n/a", "1.005", None)],
+                         [-969, 123456, 300, None, None, None, None])
 
     def test_runs_json(self):
         self.run_it()

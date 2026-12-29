@@ -28,6 +28,9 @@ delivers = "the 3 accounts' new transactions stored in the budget service"
 flow = "bofa-transactions"
 # The flow's account names (its --only choices) -> the budget service's accounts
 accounts = { "BofA CH Daily" = "checking", "BofA CH Bills" = "bills", "BofA SV2" = "savings" }
+# After the exports: the flow that reads each account's pending ("Processing") rows, sent to the budget
+# service's /api/pending before the sheet step. Remove it to skip that step. Its files are named like the exports.
+pending_flow = "bofa-processing"
 # The budget sheet step: "preview" works it out and writes nothing; "write" also does Write to sheet; "skip".
 sheet = "preview"
 

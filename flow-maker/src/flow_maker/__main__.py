@@ -42,6 +42,9 @@ def summary(r: dict) -> list[str]:
     if r.get("error"):
         why = re.sub(r"\S+\.csv: ", "", r["error"].split(" Screenshot: ")[0])
         out.append(re.sub(r"-?\$[\d,.]*\d", "$…", re.sub(r"^flow \S+ failed: ", "", why)))
+    pending = result.get("pending") or {}
+    if pending and not pending.get("ok"):
+        out.append("Pending rows not updated: " + re.sub(r"-?\$[\d,.]*\d", "$…", "; ".join(pending["problems"])))
     sh = result.get("sheet") or {}
     if sh.get("title"):
         out.append(sh["title"] + (" (sheet written)" if sh.get("written") else " (sheet not written)"))
