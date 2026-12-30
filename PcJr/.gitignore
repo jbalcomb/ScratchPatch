@@ -6,3 +6,4 @@ __pycache__/
 *.sqlite3-wal
 *.sqlite3-shm
 secrets.ini
+config/smarthome/devices.fwv

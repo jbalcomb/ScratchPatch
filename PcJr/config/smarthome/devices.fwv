@@ -1,2 +1,0 @@
-id          name               kind         room         host_or_ip    port  probe   expected_state  notes
-gh-lab      Lab Minib          google-home  Lab          192.168.1.50  8009  tcp     online          Google Cast port 8009 reachability check
