@@ -22,7 +22,8 @@ from pcjr.maintenance import (
     plan_tier1_cleanup,
     run_tool_command,
 )
-from pcjr.runner import WINDOWS_AREAS, run_probe
+from pcjr.runner import WINDOWS_AREAS, areas_for_os, run_probe
+from pcjr.smarthome import check_all_devices, load_smarthome_devices
 from pcjr.store import PcJrStore
 
 
@@ -42,10 +43,16 @@ def _cmd_inventory(args: argparse.Namespace) -> int:
     cfg = _load_cfg(args)
     store = _make_store(args)
     fixture_dir = Path(args.fixtures) if args.fixtures else None
-    areas = [args.area] if args.area else list(WINDOWS_AREAS)
+    areas = [args.area] if args.area else list(areas_for_os(cfg.os_name))
     summary = []
     for area in areas:
-        payload = run_probe(area, fixture_dir=fixture_dir, timeout_seconds=args.timeout)
+        payload = run_probe(
+            area,
+            fixture_dir=fixture_dir,
+            timeout_seconds=args.timeout,
+            os_name=cfg.os_name,
+            policies_spec=cfg.policies,
+        )
         status = str(payload.get("status", "unknown"))
         store.save_snapshot(area, cfg.hostname, status, payload)
         summary.append(
@@ -292,6 +299,36 @@ def _cmd_cleanup_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_smarthome_list(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    devices = load_smarthome_devices(cfg.config_dir)
+    print(
+        format_rows(
+            devices,
+            ["id", "name", "kind", "room", "host_or_ip", "port", "probe", "expected_state", "notes"],
+            args.format,
+        )
+    )
+    return 0
+
+
+def _cmd_smarthome_check(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    devices = load_smarthome_devices(cfg.config_dir)
+    snapshot = check_all_devices(devices, timeout=args.timeout, retries=args.retries)
+    store.save_snapshot("smarthome", cfg.hostname, "ok", snapshot)
+    rows = snapshot["devices"]
+    print(
+        format_rows(
+            rows,
+            ["id", "name", "kind", "room", "host_or_ip", "probe", "status", "attempts", "detail"],
+            args.format,
+        )
+    )
+    return 1 if any(r["status"] == "offline" for r in rows) else 0
+
+
 def _cmd_alert_status(args: argparse.Namespace) -> int:
     store = _make_store(args)
     secrets = load_secrets()
@@ -416,6 +453,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_launch_list.set_defaults(func=_cmd_launch_list)
     p_launch_check = launch_sub.add_parser("check", parents=[fmt_parent], help="Validate hotkey syntax and elevation safety")
     p_launch_check.set_defaults(func=_cmd_launch_check)
+
+    p_sh = sub.add_parser("smarthome", parents=[fmt_parent], help="Google Home & smart plug inventory/health connector")
+    sh_sub = p_sh.add_subparsers(dest="smarthome_cmd", required=True)
+    p_sh_list = sh_sub.add_parser("list", parents=[fmt_parent], help="List configured smart-home devices")
+    p_sh_list.set_defaults(func=_cmd_smarthome_list)
+    p_sh_check = sh_sub.add_parser("check", parents=[fmt_parent], help="Probe smart-home device reachability")
+    p_sh_check.add_argument("--timeout", type=float, default=3.0, help="Per-attempt timeout in seconds")
+    p_sh_check.add_argument("--retries", type=int, default=2, help="Retries on timeout/dropped/5xx")
+    p_sh_check.set_defaults(func=_cmd_smarthome_check)
 
     p_alert = sub.add_parser("alert", parents=[fmt_parent], help="ntfy alerting status, test, and queue flush")
     alert_sub = p_alert.add_subparsers(dest="alert_cmd", required=True)

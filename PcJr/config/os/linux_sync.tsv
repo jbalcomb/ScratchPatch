@@ -1,0 +1,4 @@
+id	app	desired	risk	disallow_known_folder_move	notes
+syncthing	Syncthing	track	medium	false	Track systemd/process status
+dropbox	Dropbox	track	medium	false	Track running/installed status
+rclone	rclone	track	medium	false	Track installed status

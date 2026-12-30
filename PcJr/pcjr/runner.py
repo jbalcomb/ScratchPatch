@@ -9,7 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from pcjr.config import default_repo_root
+from pcjr.config import default_repo_root, detect_os_name
+from pcjr.probes.linux.probes import LINUX_AREAS, run_linux_probe
 from pcjr.store import utc_now_iso
 
 WINDOWS_AREAS = (
@@ -48,12 +49,25 @@ def _extract_json(stdout: str) -> dict[str, Any]:
     return data
 
 
+def areas_for_os(os_name: str | None = None) -> tuple[str, ...]:
+    target = (os_name or detect_os_name()).lower()
+    if target == "linux":
+        return LINUX_AREAS
+    return WINDOWS_AREAS
+
+
 def run_probe(
     area: str,
     repo_root: Path | None = None,
     fixture_dir: Path | None = None,
     timeout_seconds: int = 30,
+    os_name: str | None = None,
+    policies_spec: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    target_os = (os_name or detect_os_name()).lower()
+    if fixture_dir is None and target_os == "linux":
+        return run_linux_probe(area, policies_spec=policies_spec)
+
     if area not in WINDOWS_AREAS:
         return {"area": area, "captured_at": utc_now_iso(), "status": "error", "error": f"Unknown area: {area}"}
 

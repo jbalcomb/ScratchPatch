@@ -1,0 +1,22 @@
+{
+  "policies": [
+    {
+      "id": "chrome-pdf-external-linux",
+      "area": "browsers",
+      "risk": "low",
+      "path": "/etc/opt/chrome/policies/managed/pcjr.json",
+      "key": "AlwaysOpenPdfExternally",
+      "desired": true,
+      "notes": "Disables Chrome built-in PDF viewer on Linux."
+    },
+    {
+      "id": "chromium-pdf-external-linux",
+      "area": "browsers",
+      "risk": "low",
+      "path": "/etc/chromium/policies/managed/pcjr.json",
+      "key": "AlwaysOpenPdfExternally",
+      "desired": true,
+      "notes": "Disables Chromium built-in PDF viewer on Linux."
+    }
+  ]
+}
