@@ -47,6 +47,10 @@ It stops, saying why, when: the flow fails (with the address of its failure scre
 matches none of the accounts in `flow-maker.toml`, or an account has no file at all (the others are
 still stored; the sheet step is skipped, since it would be worked out without that account).
 
+**A lost connection** to the Chromers machine doesn't stop a run: the browser carries on without Flow Maker,
+which tries again for up to 10 minutes, both while watching the browser and while fetching its files. Starting
+a flow is never repeated, since it may have started even though no answer came back.
+
 **A refused account** (the budget service's balance check: usually days missing between two downloads)
 doesn't hold back the others: they're stored. But the run ends **needs attention**, the sheet step is
 skipped, and the pipeline isn't clean until that account is stored: fill the gap (e.g. upload the

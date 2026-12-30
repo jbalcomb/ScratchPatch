@@ -15,7 +15,7 @@ from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from flow_maker import __main__ as cli, catalog, pipelines, runs
+from flow_maker import __main__ as cli, catalog, hosts, pipelines, runs
 from flow_maker.pipelines import account_of
 
 TOKEN = "t0ken"
@@ -221,6 +221,58 @@ class FlowMakerTest(unittest.TestCase):
         r = self.run_it(dry_run=True)
         self.assertTrue(r["ok"])
         self.assertTrue(self.fake.uploads[0]["dry_run"])
+
+    def lose(self, path, times):
+        """Drop the connection the first `times` times a Chromers address with `path` in it is asked for."""
+        real, asked = hosts.Chromers.request, []
+
+        def request(host, method, address, *args, **kw):
+            if path in address:
+                asked.append(address)
+                if len(asked) <= times:
+                    raise hosts.Unreachable("chromers: can't reach it (Temporary failure in name resolution)")
+            return real(host, method, address, *args, **kw)
+
+        for p in (mock.patch.object(hosts.Chromers, "request", request),
+                  mock.patch.object(hosts.Chromers, "RETRY_EVERY", 0.01)):
+            p.start()
+            self.addCleanup(p.stop)
+        return asked
+
+    def test_a_lost_connection_is_waited_out(self):
+        """The browser goes on without us: 2026-12-30's run gave up on a half-minute network failure."""
+        for path in ("run.get", ".csv"):
+            with self.subTest(path):
+                self.lose(path, 3)
+                said = []
+                r = pipelines.run_pipeline(self.cfg, "bofa-to-budget", echo=said.append, poll=0.01)
+                self.assertTrue(r["ok"], r)
+                self.assertEqual(sum("lost the connection" in s for s in said), 1)
+                self.assertEqual(sum("connected again" in s for s in said), 1)
+                mock.patch.stopall()
+
+    def test_a_connection_that_stays_lost_ends_the_run(self):
+        self.lose("run.get", 10**6)
+        with mock.patch.object(hosts.Chromers, "LOST_FOR", 0.1):
+            r = self.run_it()
+        self.assertFalse(r["ok"])
+        self.assertIn("Temporary failure in name resolution", r["error"])
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_starting_the_flow_is_never_repeated(self):
+        asked = self.lose("flow.start", 1)
+        r = self.run_it()
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(asked), 1)
+
+    def test_an_answer_cut_off_or_from_a_proxy_counts_as_unreachable(self):
+        host = hosts.Http("x", "http://127.0.0.1:9")
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = hosts.http.client.IncompleteRead(b"half")
+        with mock.patch.object(hosts.urllib.request, "urlopen", return_value=answer):
+            self.assertRaises(hosts.Unreachable, host.request, "GET", "/")
+        with mock.patch.object(host, "request", return_value=(502, b"Bad Gateway")):
+            self.assertRaises(hosts.Unreachable, host.json, "GET", "/")
 
     def test_failed_flow_stops_before_budget(self):
         self.fake.flow_status = "failed"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import time
@@ -17,6 +18,10 @@ CONFIG = Path(__file__).resolve().parents[2] / "flow-maker.toml"
 
 class HostError(RuntimeError):
     """A host refused or couldn't be reached; the message says which and why."""
+
+
+class Unreachable(HostError):
+    """No proper answer: the network, or the service behind its proxy, is down. It may well come back."""
 
 
 def load_config(path: str | os.PathLike | None = None) -> dict:
@@ -53,9 +58,9 @@ class Http:
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, e.read()
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (OSError, http.client.HTTPException) as e:  # a cut-off answer is an HTTPException
             reason = getattr(e, "reason", e)
-            raise HostError(f"{self.name}: can't reach {self.url} ({reason})") from e
+            raise Unreachable(f"{self.name}: can't reach {self.url} ({reason})") from e
 
     def json(self, method: str, path: str, payload=None, timeout: float | None = None):
         body = json.dumps(payload).encode() if payload is not None else None
@@ -63,14 +68,41 @@ class Http:
         try:
             out = json.loads(data or b"null")
         except ValueError:
-            raise HostError(f"{self.name}: HTTP {status}, not JSON: {data[:200]!r}")
+            kind = Unreachable if status in (502, 503, 504) else HostError
+            raise kind(f"{self.name}: HTTP {status}, not JSON: {data[:200]!r}")
         if status == 401:
             raise HostError(f"{self.name}: the token was refused (HTTP 401)")
         return status, out
 
 
 class Chromers(Http):
-    """Chromers Odyssey's daemon: flows, their runs, and the files a run delivered."""
+    """Chromers Odyssey's daemon: flows, their runs, and the files a run delivered.
+
+    The browser carries on when the connection to it drops, so watching a run and fetching its files wait up to
+    LOST_FOR seconds for it to come back. Starting a flow is never repeated: it may have started all the same."""
+
+    LOST_FOR = 10 * 60
+    RETRY_EVERY = 5
+    on_lost = staticmethod(lambda message: None)  # hears when the connection is lost, and when it's back
+
+    def patiently(self, ask):
+        """ask(), again and again while the host can't be reached."""
+        lost = None
+        while True:
+            try:
+                answer = ask()
+            except Unreachable as e:
+                now = time.monotonic()
+                if lost is None:
+                    lost = now
+                    self.on_lost(f"lost the connection, trying again for {self.LOST_FOR / 60:.0f} minutes: {e}")
+                if now - lost >= self.LOST_FOR:
+                    raise HostError(f"{e}, for {self.LOST_FOR / 60:.0f} minutes") from e
+                time.sleep(self.RETRY_EVERY)
+            else:
+                if lost is not None:
+                    self.on_lost(f"connected again after {time.monotonic() - lost:.0f}s")
+                return answer
 
     def call(self, command: str, timeout: float | None = None, **args):
         status, out = self.json("POST", f"/api/commands/{command}", {k: v for k, v in args.items() if v is not None},
@@ -94,7 +126,7 @@ class Chromers(Http):
         """Until the run ends. ``on_change`` hears of each new status, ``on_poll`` of every answer."""
         end, last = time.monotonic() + timeout, None
         while True:
-            r = self.run(run_id)
+            r = self.patiently(lambda: self.run(run_id))
             if on_change and r["status"] != last:
                 on_change(r)
             last = r["status"]
@@ -107,7 +139,7 @@ class Chromers(Http):
             time.sleep(every)
 
     def fetch(self, path: str) -> bytes:
-        status, data = self.request("GET", path, timeout=120)
+        status, data = self.patiently(lambda: self.request("GET", path, timeout=120))
         if status != 200:
             raise HostError(f"{self.name}: GET {path}: HTTP {status} {data[:200]!r}")
         return data

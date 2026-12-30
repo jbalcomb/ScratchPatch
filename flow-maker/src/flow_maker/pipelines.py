@@ -80,6 +80,7 @@ def bofa_to_budget(cfg: dict, run: Run, only: list[str] | None = None, dry_run: 
                    from_run: str | None = None, poll: float = 5, sheet_mode: str | None = None) -> dict:
     spec = cfg["pipelines"]["bofa-to-budget"]
     chromers: Chromers = client("chromers", cfg["hosts"]["chromers"])
+    chromers.on_lost = lambda message: run.echo(f"   {message}")
     budget: Budget = client("budget", cfg["hosts"]["budget"])
     accounts: dict[str, str] = spec["accounts"]
 
