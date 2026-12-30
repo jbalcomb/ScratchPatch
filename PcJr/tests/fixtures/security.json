@@ -1,0 +1,21 @@
+{
+  "area": "security",
+  "status": "ok",
+  "defender": {
+    "status": "ok",
+    "realtime_enabled": true,
+    "tamper_protection": true,
+    "scan_avg_cpu_load_factor": 50,
+    "signature_age_days": 0,
+    "error": ""
+  },
+  "firewall": {
+    "status": "ok",
+    "error": "",
+    "profiles": [
+      {"name": "Domain", "enabled": true, "default_inbound": "Block", "default_outbound": "Allow"},
+      {"name": "Private", "enabled": true, "default_inbound": "Block", "default_outbound": "Allow"},
+      {"name": "Public", "enabled": false, "default_inbound": "Block", "default_outbound": "Allow"}
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "area": "updates",
+  "os_edition": "Windows 11 Home (Core)",
+  "build": "26100",
+  "status": "ok",
+  "pending_reboot": true,
+  "pending_reboot_reasons": ["WindowsUpdate RebootRequired"],
+  "update_orchestrator_tasks": [
+    {"name": "Schedule Scan", "state": "Ready"},
+    {"name": "Reboot", "state": "Ready"}
+  ]
+}

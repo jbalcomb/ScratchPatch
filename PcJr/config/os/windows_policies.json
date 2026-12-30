@@ -1,0 +1,95 @@
+{
+  "policies": [
+    {
+      "id": "win-update-no-auto-reboot",
+      "area": "updates",
+      "risk": "high",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU",
+      "name": "NoAutoRebootWithLoggedOnUsers",
+      "type": "DWORD",
+      "desired": 1,
+      "pro_supported": true,
+      "home_supported": false,
+      "notes": "Ignored on Windows Home without workarounds; track pending reboot and UpdateOrchestrator tasks too."
+    },
+    {
+      "id": "chrome-pdf-external",
+      "area": "browsers",
+      "risk": "low",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Google\\Chrome",
+      "name": "AlwaysOpenPdfExternally",
+      "type": "DWORD",
+      "desired": 1,
+      "pro_supported": true,
+      "home_supported": true,
+      "notes": "Disables Chrome built-in PDF viewer; causes 'Managed by your organization' notice."
+    },
+    {
+      "id": "chrome-background-mode-off",
+      "area": "updaters",
+      "risk": "low",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Google\\Chrome",
+      "name": "BackgroundModeEnabled",
+      "type": "DWORD",
+      "desired": 0,
+      "pro_supported": true,
+      "home_supported": true,
+      "notes": "Prevents Chrome from staying resident in background after closing windows."
+    },
+    {
+      "id": "edge-pdf-external",
+      "area": "browsers",
+      "risk": "low",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "AlwaysOpenPdfExternally",
+      "type": "DWORD",
+      "desired": 1,
+      "pro_supported": true,
+      "home_supported": true,
+      "notes": "Disables Edge built-in PDF viewer."
+    },
+    {
+      "id": "edge-startup-boost-off",
+      "area": "updaters",
+      "risk": "low",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "StartupBoostEnabled",
+      "type": "DWORD",
+      "desired": 0,
+      "pro_supported": true,
+      "home_supported": true,
+      "notes": "Disables Edge prelaunch/startup boost."
+    },
+    {
+      "id": "edge-background-mode-off",
+      "area": "updaters",
+      "risk": "low",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Edge",
+      "name": "BackgroundModeEnabled",
+      "type": "DWORD",
+      "desired": 0,
+      "pro_supported": true,
+      "home_supported": true,
+      "notes": "Disables Edge background resident mode."
+    },
+    {
+      "id": "defender-scan-cpu-cap",
+      "area": "security",
+      "risk": "medium",
+      "hive": "HKLM",
+      "path": "SOFTWARE\\Policies\\Microsoft\\Windows Defender\\Scan",
+      "name": "AvgCPULoadFactor",
+      "type": "DWORD",
+      "desired": 25,
+      "pro_supported": true,
+      "home_supported": true,
+      "notes": "Caps Defender scheduled scan average CPU load; Tamper Protection may block edits."
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "area": "browsers",
+  "status": "ok",
+  "pdf_extensions": [
+    {"browser": "chrome", "profile": "Default", "id": "efaidnbmnnnibpcajpcglclefindmkaj", "name": "Adobe Acrobat: PDF edit, convert, sign tools", "version": "25.0"}
+  ]
+}

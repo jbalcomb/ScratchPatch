@@ -1,0 +1,9 @@
+{
+  "area": "storage",
+  "status": "ok",
+  "categories": [
+    {"tier": "tier1", "id": "user-temp", "path": "C:\\Temp", "size_gb": 7.2, "file_count": 420, "policy": "auto-prune-by-age", "error": ""},
+    {"tier": "tier2", "id": "wu-download", "path": "C:\\Windows\\SoftwareDistribution\\Download", "size_gb": 1.4, "file_count": 12, "policy": "tool-cleanup-only", "error": ""},
+    {"tier": "tier4", "id": "win-installer", "path": "C:\\Windows\\Installer", "size_gb": 6.0, "file_count": 88, "policy": "inspect-never-delete", "error": ""}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "area": "services",
+  "status": "ok",
+  "services": [
+    {"name": "WinDefend", "display_name": "Microsoft Defender Antivirus Service", "status": "Running", "start_type": "Automatic"},
+    {"name": "mpssvc", "display_name": "Windows Defender Firewall", "status": "Running", "start_type": "Automatic"},
+    {"name": "gupdate", "display_name": "Google Update Service", "status": "Stopped", "start_type": "Automatic"},
+    {"name": "AdobeARMservice", "display_name": "Adobe Acrobat Update Service", "status": "Running", "start_type": "Manual"}
+  ]
+}

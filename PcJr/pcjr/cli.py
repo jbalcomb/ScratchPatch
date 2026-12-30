@@ -1,0 +1,288 @@
+"""gh-style CLI entry point for PcJr (`pcjr`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Sequence
+
+from pcjr import __version__
+from pcjr.alerts import NtfyClient
+from pcjr.config import default_data_dir, load_config, load_secrets
+from pcjr.diff import evaluate_all
+from pcjr.formats import format_rows
+from pcjr.runner import WINDOWS_AREAS, run_probe
+from pcjr.store import PcJrStore
+
+
+def _make_store(args: argparse.Namespace) -> PcJrStore:
+    data_dir = Path(args.data_dir) if args.data_dir else default_data_dir()
+    return PcJrStore(data_dir / "pcjr.sqlite3")
+
+
+def _load_cfg(args: argparse.Namespace):
+    return load_config(
+        config_dir=Path(args.config_dir) if args.config_dir else None,
+        hostname=args.host or None,
+    )
+
+
+def _cmd_inventory(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    fixture_dir = Path(args.fixtures) if args.fixtures else None
+    areas = [args.area] if args.area else list(WINDOWS_AREAS)
+    summary = []
+    for area in areas:
+        payload = run_probe(area, fixture_dir=fixture_dir, timeout_seconds=args.timeout)
+        status = str(payload.get("status", "unknown"))
+        store.save_snapshot(area, cfg.hostname, status, payload)
+        summary.append(
+            {
+                "area": area,
+                "status": status,
+                "captured_at": payload.get("captured_at", ""),
+                "error": payload.get("error", ""),
+            }
+        )
+    print(format_rows(summary, ["area", "status", "captured_at", "error"], args.format))
+    return 0
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    snapshots = store.latest_snapshots(cfg.hostname)
+    findings = evaluate_all(cfg, snapshots, area=args.area)
+    rows = [f.to_dict() for f in findings]
+    if args.only_issues:
+        rows = [r for r in rows if r["status"] != "ok"]
+    print(format_rows(rows, ["id", "area", "status", "risk", "expected", "actual", "detail"], args.format))
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    snapshots = store.latest_snapshots(cfg.hostname)
+    findings = evaluate_all(cfg, snapshots)
+    counts = {"ok": 0, "drift": 0, "warn": 0, "unknown": 0, "unsupported": 0}
+    for f in findings:
+        counts[f.status] = counts.get(f.status, 0) + 1
+    pending = bool(snapshots.get("updates", {}).get("pending_reboot"))
+    secrets = load_secrets()
+    row = {
+        "hostname": cfg.hostname,
+        "os": cfg.os_name,
+        "mode": cfg.get("general", "enforcement_mode", "report-only"),
+        "snapshots": len(snapshots),
+        "ok": counts["ok"],
+        "drift": counts["drift"],
+        "warn": counts["warn"],
+        "unknown": counts["unknown"],
+        "pending_reboot": pending,
+        "ntfy_ready": bool(secrets.ntfy_url and secrets.ntfy_topic),
+        "alert_queue": store.queue_count(),
+    }
+    print(
+        format_rows(
+            [row],
+            ["hostname", "os", "mode", "snapshots", "ok", "drift", "warn", "unknown", "pending_reboot", "ntfy_ready", "alert_queue"],
+            args.format,
+        )
+    )
+    return 0
+
+
+def _cmd_updates_status(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    snapshots = store.latest_snapshots(cfg.hostname)
+    upd = snapshots.get("updates", {})
+    if args.format == "json":
+        print(json.dumps(upd, indent=2, ensure_ascii=False))
+        return 0
+    row = {
+        "status": upd.get("status", "missing"),
+        "os_edition": upd.get("os_edition", ""),
+        "pending_reboot": upd.get("pending_reboot", False),
+        "reasons": ", ".join(upd.get("pending_reboot_reasons") or []),
+        "uso_tasks": len(upd.get("update_orchestrator_tasks") or []),
+        "captured_at": upd.get("captured_at", ""),
+    }
+    print(format_rows([row], ["status", "os_edition", "pending_reboot", "reasons", "uso_tasks", "captured_at"], args.format))
+    return 0
+
+
+def _cmd_perf_capture(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    fixture_dir = Path(args.fixtures) if args.fixtures else None
+    payload = run_probe("perf", fixture_dir=fixture_dir, timeout_seconds=args.timeout)
+    pending = bool(store.latest_snapshots(cfg.hostname).get("updates", {}).get("pending_reboot"))
+    store.save_snapshot("perf", cfg.hostname, str(payload.get("status", "unknown")), payload)
+    store.save_perf_sample(cfg.hostname, payload, pending_reboot=pending)
+    top_procs = payload.get("top_processes") or []
+    top_name = top_procs[0].get("name", "") if top_procs and isinstance(top_procs[0], dict) else ""
+    row = {
+        "captured_at": payload.get("captured_at", ""),
+        "status": payload.get("status", ""),
+        "cpu_pct": payload.get("cpu_pct"),
+        "mem_pct": payload.get("mem_pct"),
+        "disk_free_gb": payload.get("disk_free_gb"),
+        "defender_cpu_pct": payload.get("defender_cpu_pct"),
+        "pending_reboot": pending,
+        "top_process": top_name,
+    }
+    print(
+        format_rows(
+            [row],
+            ["captured_at", "status", "cpu_pct", "mem_pct", "disk_free_gb", "defender_cpu_pct", "pending_reboot", "top_process"],
+            args.format,
+        )
+    )
+    return 0
+
+
+def _cmd_perf_report(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    rows = store.recent_perf_samples(cfg.hostname, limit=args.limit)
+    print(
+        format_rows(
+            rows,
+            ["captured_at", "cpu_pct", "mem_pct", "disk_free_gb", "pending_reboot", "defender_cpu_pct", "top_process"],
+            args.format,
+        )
+    )
+    return 0
+
+
+def _cmd_cleanup_report(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    snap = store.latest_snapshots(cfg.hostname).get("storage", {})
+    rows = list(snap.get("categories") or [])
+    if args.tier:
+        rows = [r for r in rows if r.get("tier") == f"tier{args.tier}"]
+    print(format_rows(rows, ["tier", "id", "path", "size_gb", "file_count", "policy", "error"], args.format))
+    return 0
+
+
+def _cmd_alert_status(args: argparse.Namespace) -> int:
+    store = _make_store(args)
+    secrets = load_secrets()
+    row = {
+        "ntfy_url_set": bool(secrets.ntfy_url),
+        "ntfy_topic_set": bool(secrets.ntfy_topic),
+        "ntfy_token_set": bool(secrets.ntfy_token),
+        "queued": store.queue_count(),
+    }
+    print(format_rows([row], ["ntfy_url_set", "ntfy_topic_set", "ntfy_token_set", "queued"], args.format))
+    return 0
+
+
+def _cmd_alert_test(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    client = NtfyClient(load_secrets(), store, cfg)
+    res = client.send("info", args.title, args.message, force=True)
+    row = {
+        "delivered": res.delivered,
+        "queued": res.queued,
+        "skipped": res.skipped,
+        "status_code": res.status_code,
+        "attempts": res.attempts,
+        "error": res.error,
+    }
+    print(format_rows([row], ["delivered", "queued", "skipped", "status_code", "attempts", "error"], args.format))
+    return 0 if res.delivered else 1
+
+
+def _cmd_alert_flush(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    client = NtfyClient(load_secrets(), store, cfg)
+    stats = client.flush_queue(limit=args.limit)
+    print(format_rows([stats], ["sent", "failed", "remaining"], args.format))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    fmt_parent = argparse.ArgumentParser(add_help=False)
+    fmt_parent.add_argument(
+        "--format",
+        choices=["table", "fwv", "tsv", "json"],
+        default=argparse.SUPPRESS,
+        help="Output format",
+    )
+
+    parser = argparse.ArgumentParser(prog="pcjr", description="PcJr — multi-device setup tracker and CLI")
+    parser.add_argument("--version", action="version", version=f"pcjr {__version__}")
+    parser.add_argument("--config-dir", help="Override config directory path")
+    parser.add_argument("--data-dir", help="Override local SQLite data directory")
+    parser.add_argument("--host", help="Override hostname for config/store lookups")
+    parser.add_argument("--format", choices=["table", "fwv", "tsv", "json"], default="table", help="Output format")
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_status = sub.add_parser("status", parents=[fmt_parent], help="Show compliance and device summary")
+    p_status.set_defaults(func=_cmd_status)
+
+    p_inv = sub.add_parser("inventory", parents=[fmt_parent], help="Run read-only probes and save snapshot")
+    p_inv.add_argument("--area", choices=list(WINDOWS_AREAS), help="Probe a single area")
+    p_inv.add_argument("--fixtures", help="Load probe JSON outputs from directory instead of running PowerShell")
+    p_inv.add_argument("--timeout", type=int, default=30, help="Per-probe timeout in seconds")
+    p_inv.set_defaults(func=_cmd_inventory)
+
+    p_diff = sub.add_parser("diff", parents=[fmt_parent], help="Compare latest snapshot against desired state")
+    p_diff.add_argument("--area", help="Filter to a single area")
+    p_diff.add_argument("--only-issues", action="store_true", help="Hide rows with status=ok")
+    p_diff.set_defaults(func=_cmd_diff)
+
+    p_updates = sub.add_parser("updates", parents=[fmt_parent], help="Pending Windows updates and reboot tracking")
+    upd_sub = p_updates.add_subparsers(dest="updates_cmd", required=True)
+    p_upd_status = upd_sub.add_parser("status", parents=[fmt_parent], help="Show pending reboot status")
+    p_upd_status.set_defaults(func=_cmd_updates_status)
+
+    p_perf = sub.add_parser("perf", parents=[fmt_parent], help="Performance snapshots and history")
+    perf_sub = p_perf.add_subparsers(dest="perf_cmd", required=True)
+    p_perf_cap = perf_sub.add_parser("capture", parents=[fmt_parent], help="Capture a performance snapshot")
+    p_perf_cap.add_argument("--fixtures", help="Load perf.json fixture from directory")
+    p_perf_cap.add_argument("--timeout", type=int, default=30, help="Probe timeout in seconds")
+    p_perf_cap.set_defaults(func=_cmd_perf_capture)
+    p_perf_rep = perf_sub.add_parser("report", parents=[fmt_parent], help="Show recent performance samples")
+    p_perf_rep.add_argument("--limit", type=int, default=20, help="Maximum rows")
+    p_perf_rep.set_defaults(func=_cmd_perf_report)
+
+    p_clean = sub.add_parser("cleanup", parents=[fmt_parent], help="Transient file safety-tier reports")
+    clean_sub = p_clean.add_subparsers(dest="cleanup_cmd", required=True)
+    p_clean_rep = clean_sub.add_parser("report", parents=[fmt_parent], help="Show Tier 1-4 storage report")
+    p_clean_rep.add_argument("--tier", choices=["1", "2", "3", "4"], help="Filter to a single safety tier")
+    p_clean_rep.set_defaults(func=_cmd_cleanup_report)
+
+    p_alert = sub.add_parser("alert", parents=[fmt_parent], help="ntfy alerting status, test, and queue flush")
+    alert_sub = p_alert.add_subparsers(dest="alert_cmd", required=True)
+    p_al_status = alert_sub.add_parser("status", parents=[fmt_parent], help="Show ntfy config and offline queue count")
+    p_al_status.set_defaults(func=_cmd_alert_status)
+    p_al_test = alert_sub.add_parser("test", parents=[fmt_parent], help="Send a test ntfy notification")
+    p_al_test.add_argument("--title", default="PcJr test alert")
+    p_al_test.add_argument("--message", default="Test notification from PcJr CLI.")
+    p_al_test.set_defaults(func=_cmd_alert_test)
+    p_al_flush = alert_sub.add_parser("flush", parents=[fmt_parent], help="Retry queued offline alerts")
+    p_al_flush.add_argument("--limit", type=int, default=20)
+    p_al_flush.set_defaults(func=_cmd_alert_flush)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

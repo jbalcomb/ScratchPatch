@@ -1,0 +1,9 @@
+{
+  "area": "sync",
+  "status": "ok",
+  "clients": [
+    {"id": "onedrive", "name": "OneDrive", "installed": true, "running": true, "known_folder_move": true},
+    {"id": "google-drive", "name": "Google Drive", "installed": true, "running": false, "known_folder_move": false},
+    {"id": "dropbox", "name": "Dropbox", "installed": false, "running": false, "known_folder_move": false}
+  ]
+}

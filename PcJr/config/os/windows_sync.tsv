@@ -1,0 +1,4 @@
+id	app	desired	risk	disallow_known_folder_move	notes
+onedrive	OneDrive	track	medium	true	Track status/conflicts; flag Known Folder Move hijacking
+google-drive	Google Drive	track	medium	false	Track running/paused/auth/error status
+dropbox	Dropbox	track	medium	false	Track running/paused/auth/error status

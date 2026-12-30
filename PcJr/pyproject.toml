@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pcjr"
+version = "0.1.0"
+description = "Declarative multi-device setup tracker, auditor, and maintainer (Windows first)."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+pcjr = "pcjr.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pcjr*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

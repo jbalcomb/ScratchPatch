@@ -1,0 +1,12 @@
+{
+  "area": "perf",
+  "status": "ok",
+  "cpu_pct": 42.5,
+  "mem_pct": 68.0,
+  "disk_free_gb": 112.4,
+  "defender_cpu_pct": 12.1,
+  "top_processes": [
+    {"name": "TiWorker", "id": 4321, "cpu_s": 120.5, "mem_mb": 410.2},
+    {"name": "chrome", "id": 888, "cpu_s": 95.0, "mem_mb": 650.0}
+  ]
+}

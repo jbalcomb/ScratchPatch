@@ -1,0 +1,14 @@
+{
+  "area": "policies",
+  "os_edition": "Windows 11 Home (Core)",
+  "status": "ok",
+  "policies": [
+    {"id": "win-update-no-auto-reboot", "value": null, "error": ""},
+    {"id": "chrome-pdf-external", "value": 1, "error": ""},
+    {"id": "chrome-background-mode-off", "value": 0, "error": ""},
+    {"id": "edge-pdf-external", "value": null, "error": ""},
+    {"id": "edge-startup-boost-off", "value": 0, "error": ""},
+    {"id": "edge-background-mode-off", "value": 0, "error": ""},
+    {"id": "defender-scan-cpu-cap", "value": 50, "error": ""}
+  ]
+}
