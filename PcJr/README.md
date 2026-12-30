@@ -2,10 +2,32 @@
 
 Declarative multi-device setup tracker and maintainer — starting with **Windows 10/11 (Home & Pro)**.
 
+- **Native C# / .NET 8 app (`dotnet/`):** Self-contained Windows tray + CLI + Velopack one-click installer (`PcJr-win-Setup.exe`) with built-in auto-update support. Zero Python, zero Git, zero .NET runtime required on target machines.
+- **Shared configs (`config/`):** `INI` + `JSON` + `FWV` rule tables used across machines (personal `config/smarthome/devices.fwv` and `%LOCALAPPDATA%\PcJr\secrets.ini` stay out of git).
 - [REQUIREMENTS.md](REQUIREMENTS.md) — locked-in requirements and decisions
 - [PLAN.md](PLAN.md) — architecture, folder layout, and phased roadmap
 
-## Phase 1 Scope (Implemented)
+## Native C# / .NET 8 Build & One-Click Installer (`dotnet/`)
+
+```powershell
+dotnet test dotnet\PcJr.sln
+```
+
+```powershell
+dotnet publish dotnet\src\PcJr.Cli\PcJr.Cli.csproj -c Release -r win-x64 --self-contained true -o dotnet\publish\win-x64
+```
+
+```powershell
+dotnet publish dotnet\src\PcJr.Tray\PcJr.Tray.csproj -c Release -r win-x64 --self-contained true -o dotnet\publish\win-x64
+```
+
+```powershell
+vpk pack --packId PcJr --packVersion 0.2.0 --packDir dotnet\publish\win-x64 --mainExe PcJrTray.exe --outputDir dotnet\Releases --packTitle "PcJr" --packAuthors "PcJr"
+```
+
+Outputs a real one-click Windows installer in `dotnet\Releases\PcJr-win-Setup.exe` (with Start Menu shortcut, clean Apps & Features uninstall, and Velopack update lifecycle). User data (`secrets.ini`, `devices.fwv`, `pcjr.sqlite3`) stays in `%LOCALAPPDATA%\PcJr` across upgrades.
+
+## Phase 1 Scope (Original Python Prototype — Kept for Reference)
 
 Read-only Windows tracker + `gh`-style `pcjr` CLI + resilient `ntfy` alerting:
 

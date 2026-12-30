@@ -1,0 +1,61 @@
+﻿name: PcJr (.NET)
+
+on:
+  push:
+    branches: [main, PcJr]
+    paths:
+      - "PcJr/dotnet/**"
+      - "PcJr/config/**"
+      - ".github/workflows/pcjr-dotnet.yml"
+    tags:
+      - "pcjr-v*"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: PcJr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Run xUnit tests
+        run: dotnet test dotnet/PcJr.sln -c Release
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/pcjr-v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: PcJr
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Install Velopack CLI
+        run: dotnet tool install -g vpk --version 0.0.942
+      - name: Publish win-x64 self-contained
+        run: |
+          dotnet publish dotnet/src/PcJr.Cli/PcJr.Cli.csproj -c Release -r win-x64 --self-contained true -o dotnet/publish/win-x64
+          dotnet publish dotnet/src/PcJr.Tray/PcJr.Tray.csproj -c Release -r win-x64 --self-contained true -o dotnet/publish/win-x64
+      - name: Pack Velopack Setup.exe
+        run: |
+          $ver = if ("${{ github.ref_name }}".StartsWith("pcjr-v")) { "${{ github.ref_name }}".Substring(6) } else { "0.2.0" }
+          vpk pack --packId PcJr --packVersion $ver --packDir dotnet/publish/win-x64 --mainExe PcJrTray.exe --outputDir dotnet/Releases --packTitle "PcJr" --packAuthors "PcJr"
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/pcjr-v')
+        with:
+          files: |
+            PcJr/dotnet/Releases/PcJr-win-Setup.exe
+            PcJr/dotnet/Releases/PcJr-win-Portable.zip
+            PcJr/dotnet/Releases/PcJr-*-full.nupkg
+            PcJr/dotnet/Releases/RELEASES
+            PcJr/dotnet/Releases/releases.win.json

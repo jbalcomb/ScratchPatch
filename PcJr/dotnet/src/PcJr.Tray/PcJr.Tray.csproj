@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>PcJrTray</AssemblyName>
+    <RootNamespace>PcJr.Tray</RootNamespace>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PcJr.Core\PcJr.Core.csproj" />
+    <PackageReference Include="Velopack" Version="0.0.942" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\..\config\**" Exclude="..\..\..\config\secrets.ini;..\..\..\config\smarthome\devices.fwv" CopyToOutputDirectory="PreserveNewest" LinkBase="config" />
+  </ItemGroup>
+</Project>
