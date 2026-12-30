@@ -1,0 +1,16 @@
+{
+  "rules": [
+    {
+      "id": "explorer-laptop-maximized",
+      "enabled": true,
+      "process": "explorer.exe",
+      "window_class": "CabinetWClass",
+      "title_contains": "",
+      "target_monitor": "internal",
+      "fallback": "primary",
+      "state": "maximized",
+      "enforce_on": "window-open",
+      "notes": "Open File Explorer on the internal laptop display, maximized; Option A falls back to current primary monitor when lid is closed or docked."
+    }
+  ]
+}

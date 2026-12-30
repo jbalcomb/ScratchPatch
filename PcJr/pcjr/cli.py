@@ -171,6 +171,52 @@ def _cmd_cleanup_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_launch_list(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    rows: list[dict[str, object]] = []
+    for sc in cfg.shortcuts:
+        rows.append(
+            {
+                "kind": "shortcut",
+                "id": sc.get("id", ""),
+                "enabled": sc.get("enabled", True),
+                "trigger": sc.get("hotkey", ""),
+                "target": sc.get("target", ""),
+                "mode": sc.get("elevation_mode", "normal") if sc.get("run_as_admin") else "normal",
+                "detail": sc.get("task_name", ""),
+            }
+        )
+    for wr in cfg.window_rules:
+        rows.append(
+            {
+                "kind": "window-rule",
+                "id": wr.get("id", ""),
+                "enabled": wr.get("enabled", True),
+                "trigger": wr.get("enforce_on", "window-open"),
+                "target": f"{wr.get('process', '')}:{wr.get('window_class', '')}",
+                "mode": f"{wr.get('target_monitor', 'internal')}->{wr.get('fallback', 'primary')}",
+                "detail": wr.get("state", "maximized"),
+            }
+        )
+    print(format_rows(rows, ["kind", "id", "enabled", "trigger", "target", "mode", "detail"], args.format))
+    return 0
+
+
+def _cmd_launch_check(args: argparse.Namespace) -> int:
+    from helpers.windows.hotkeys.launcher import check_shortcut_entry
+
+    cfg = _load_cfg(args)
+    rows = [check_shortcut_entry(sc) for sc in cfg.shortcuts]
+    print(
+        format_rows(
+            rows,
+            ["id", "hotkey", "elevation_mode", "target_exists", "valid", "issues"],
+            args.format,
+        )
+    )
+    return 0 if all(r["valid"] for r in rows) else 1
+
+
 def _cmd_alert_status(args: argparse.Namespace) -> int:
     store = _make_store(args)
     secrets = load_secrets()
@@ -262,6 +308,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean_rep = clean_sub.add_parser("report", parents=[fmt_parent], help="Show Tier 1-4 storage report")
     p_clean_rep.add_argument("--tier", choices=["1", "2", "3", "4"], help="Filter to a single safety tier")
     p_clean_rep.set_defaults(func=_cmd_cleanup_report)
+
+    p_launch = sub.add_parser("launch", parents=[fmt_parent], help="Shortcuts, hotkeys, and window-on-open rules")
+    launch_sub = p_launch.add_subparsers(dest="launch_cmd", required=True)
+    p_launch_list = launch_sub.add_parser("list", parents=[fmt_parent], help="List configured shortcuts and window rules")
+    p_launch_list.set_defaults(func=_cmd_launch_list)
+    p_launch_check = launch_sub.add_parser("check", parents=[fmt_parent], help="Validate hotkey syntax and elevation safety")
+    p_launch_check.set_defaults(func=_cmd_launch_check)
 
     p_alert = sub.add_parser("alert", parents=[fmt_parent], help="ntfy alerting status, test, and queue flush")
     alert_sub = p_alert.add_subparsers(dest="alert_cmd", required=True)

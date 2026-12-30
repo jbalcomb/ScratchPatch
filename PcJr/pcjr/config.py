@@ -121,6 +121,7 @@ class PcJrConfig:
     updaters: list[dict[str, str]] = field(default_factory=list)
     sync_apps: list[dict[str, str]] = field(default_factory=list)
     shortcuts: list[dict[str, Any]] = field(default_factory=list)
+    window_rules: list[dict[str, Any]] = field(default_factory=list)
     loaded_files: list[str] = field(default_factory=list)
 
     def get(self, section: str, key: str, default: str = "") -> str:
@@ -182,7 +183,10 @@ def load_config(
     services_path = cfg_dir / "os" / f"{target_os}_services.tsv"
     updaters_path = cfg_dir / "os" / f"{target_os}_updaters.tsv"
     sync_path = cfg_dir / "os" / f"{target_os}_sync.tsv"
+    os_shortcuts_path = cfg_dir / "os" / f"{target_os}_shortcuts.json"
     shortcuts_path = cfg_dir / "devices" / f"{host}_shortcuts.json"
+    os_window_rules_path = cfg_dir / "os" / f"{target_os}_window_rules.json"
+    device_window_rules_path = cfg_dir / "devices" / f"{host}_window_rules.json"
 
     policies_data = load_json(policies_path)
     if policies_path.is_file():
@@ -196,9 +200,28 @@ def load_config(
     sync_apps = load_tsv(sync_path)
     if sync_path.is_file():
         loaded_files.append(str(sync_path))
-    shortcuts_data = load_json(shortcuts_path)
+
+    shortcuts: list[dict[str, Any]] = []
+    if os_shortcuts_path.is_file():
+        shortcuts.extend(list(load_json(os_shortcuts_path).get("shortcuts", [])))
+        loaded_files.append(str(os_shortcuts_path))
     if shortcuts_path.is_file():
+        by_id = {str(s.get("id", "")): s for s in shortcuts}
+        for entry in load_json(shortcuts_path).get("shortcuts", []):
+            by_id[str(entry.get("id", ""))] = entry
+        shortcuts = list(by_id.values())
         loaded_files.append(str(shortcuts_path))
+
+    window_rules: list[dict[str, Any]] = []
+    if os_window_rules_path.is_file():
+        window_rules.extend(list(load_json(os_window_rules_path).get("rules", [])))
+        loaded_files.append(str(os_window_rules_path))
+    if device_window_rules_path.is_file():
+        by_id = {str(r.get("id", "")): r for r in window_rules}
+        for entry in load_json(device_window_rules_path).get("rules", []):
+            by_id[str(entry.get("id", ""))] = entry
+        window_rules = list(by_id.values())
+        loaded_files.append(str(device_window_rules_path))
 
     return PcJrConfig(
         config_dir=cfg_dir,
@@ -210,6 +233,7 @@ def load_config(
         services=services,
         updaters=updaters,
         sync_apps=sync_apps,
-        shortcuts=list(shortcuts_data.get("shortcuts", [])) if isinstance(shortcuts_data, dict) else [],
+        shortcuts=shortcuts,
+        window_rules=window_rules,
         loaded_files=loaded_files,
     )

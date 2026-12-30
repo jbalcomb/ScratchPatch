@@ -53,6 +53,18 @@ class TestCLI(unittest.TestCase):
             self.assertIn("user-temp", out)
             self.assertNotIn("win-installer", out)
 
+            code, out = self._run(base + ["launch", "list", "--format", "json"])
+            self.assertEqual(code, 0)
+            launch_rows = json.loads(out)
+            ids = {r["id"] for r in launch_rows}
+            self.assertIn("git-bash-admin", ids)
+            self.assertIn("explorer-laptop-maximized", ids)
+
+            code, out = self._run(base + ["launch", "check", "--format", "json"])
+            self.assertEqual(code, 0)
+            checked = json.loads(out)
+            self.assertTrue(all(r["valid"] for r in checked))
+
 
 if __name__ == "__main__":
     unittest.main()

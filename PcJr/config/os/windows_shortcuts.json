@@ -1,0 +1,17 @@
+{
+  "shortcuts": [
+    {
+      "id": "git-bash-admin",
+      "enabled": true,
+      "name": "Git Bash (Admin)",
+      "target": "C:\\Program Files\\Git\\git-bash.exe",
+      "arguments": "",
+      "working_dir": "C:\\develai\\ScratchPatch",
+      "hotkey": "Ctrl+Alt+D",
+      "run_as_admin": true,
+      "elevation_mode": "scheduled-task",
+      "task_name": "\\PcJr\\Launch-GitBash-Admin",
+      "notes": "No-UAC elevated Scheduled Task launcher. Target must remain in an admin-protected path."
+    }
+  ]
+}

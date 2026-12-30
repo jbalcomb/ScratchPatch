@@ -75,6 +75,44 @@ python -m pcjr alert test
 python -m pcjr alert flush
 ```
 
+## Phase 2 Helpers (Windows Interactive Session)
+
+- **Window-on-open rules:** `helpers/windows/window_rules/watcher.py` — detects the built-in internal laptop display via `QueryDisplayConfig` (stable across `DISPLAYx` renumbering) and falls back to the current primary monitor (**Option A**) when the lid is closed. Applies once on window open (never fights manual moves).
+- **Elevated hotkey launcher:** `helpers/windows/hotkeys/hotkey_daemon.py` — registers `Ctrl+Alt+D` for Git Bash using an allowlisted elevated Scheduled Task (`\PcJr\Launch-GitBash-Admin`). Validates that targets reside in admin-protected directories before generating task XML; `--install-tasks` defaults to dry-run unless `--yes` is passed.
+- **System tray app:** `helpers/windows/tray/tray_app.py` — pure-stdlib Win32 tray icon showing drift/pending-reboot status with quick actions (Run Inventory, Show Diff, Pending Updates, Inspect Monitors, Start/Stop Window Watcher, Open Data Folder).
+
+```powershell
+python -m pcjr launch list --format fwv
+```
+
+```powershell
+python -m pcjr launch check
+```
+
+```powershell
+python -m helpers.windows.window_rules.watcher --list-monitors
+```
+
+```powershell
+python -m helpers.windows.window_rules.watcher --once --dry-run
+```
+
+```powershell
+python -m helpers.windows.hotkeys.hotkey_daemon --check
+```
+
+```powershell
+python -m helpers.windows.hotkeys.hotkey_daemon --install-tasks
+```
+
+```powershell
+python -m helpers.windows.tray.tray_app --check
+```
+
+```powershell
+python -m helpers.windows.tray.tray_app
+```
+
 ## Running Tests
 
 ```powershell

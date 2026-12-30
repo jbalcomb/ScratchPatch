@@ -14,7 +14,7 @@ dependencies = []
 pcjr = "pcjr.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["pcjr*"]
+include = ["pcjr*", "helpers*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
