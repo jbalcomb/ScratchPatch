@@ -63,6 +63,31 @@ CREATE TABLE IF NOT EXISTS alert_queue (
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS rollback_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    hostname TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    max_risk TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    rolled_back_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS change_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER NOT NULL,
+    rule_id TEXT NOT NULL,
+    area TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target_json TEXT NOT NULL,
+    old_state_json TEXT NOT NULL,
+    new_state_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (batch_id) REFERENCES rollback_batches(id)
+);
+CREATE INDEX IF NOT EXISTS idx_change_log_batch
+    ON change_log(batch_id, id DESC);
 """
 
 
@@ -274,3 +299,108 @@ class PcJrStore:
         finally:
             conn.close()
         return int(row["cnt"]) if row else 0
+
+    def create_change_batch(self, hostname: str, max_risk: str, summary: str = "") -> int:
+        with self._tx() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO rollback_batches (hostname, created_at, max_risk, summary)
+                VALUES (?, ?, ?, ?)
+                """,
+                (hostname.lower(), utc_now_iso(), max_risk, summary),
+            )
+            return int(cur.lastrowid)
+
+    def record_change(
+        self,
+        batch_id: int,
+        rule_id: str,
+        area: str,
+        kind: str,
+        target: dict[str, Any],
+        old_state: dict[str, Any],
+        new_state: dict[str, Any],
+        status: str,
+        error: str = "",
+    ) -> int:
+        with self._tx() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO change_log (
+                    batch_id, rule_id, area, kind, target_json,
+                    old_state_json, new_state_json, status, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    batch_id,
+                    rule_id,
+                    area,
+                    kind,
+                    json.dumps(target, ensure_ascii=False),
+                    json.dumps(old_state, ensure_ascii=False),
+                    json.dumps(new_state, ensure_ascii=False),
+                    status,
+                    error,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_change_batches(self, hostname: str, limit: int = 20) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT b.id, b.hostname, b.created_at, b.max_risk, b.summary, b.rolled_back_at,
+                       COUNT(c.id) AS changes
+                FROM rollback_batches b
+                LEFT JOIN change_log c ON c.batch_id = b.id
+                WHERE b.hostname = ?
+                GROUP BY b.id
+                ORDER BY b.id DESC
+                LIMIT ?
+                """,
+                (hostname.lower(), limit),
+            ).fetchall()
+        finally:
+            conn.close()
+        return [dict(r) for r in rows]
+
+    def get_batch_changes(self, batch_id: int) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, batch_id, rule_id, area, kind, target_json,
+                       old_state_json, new_state_json, status, error
+                FROM change_log
+                WHERE batch_id = ?
+                ORDER BY id DESC
+                """,
+                (batch_id,),
+            ).fetchall()
+        finally:
+            conn.close()
+        out = []
+        for r in rows:
+            out.append(
+                {
+                    "id": r["id"],
+                    "batch_id": r["batch_id"],
+                    "rule_id": r["rule_id"],
+                    "area": r["area"],
+                    "kind": r["kind"],
+                    "target": json.loads(r["target_json"]),
+                    "old_state": json.loads(r["old_state_json"]),
+                    "new_state": json.loads(r["new_state_json"]),
+                    "status": r["status"],
+                    "error": r["error"],
+                }
+            )
+        return out
+
+    def mark_batch_rolled_back(self, batch_id: int) -> None:
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE rollback_batches SET rolled_back_at = ? WHERE id = ?",
+                (utc_now_iso(), batch_id),
+            )

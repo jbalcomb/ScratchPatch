@@ -10,9 +10,18 @@ from typing import Sequence
 
 from pcjr import __version__
 from pcjr.alerts import NtfyClient
+from pcjr.apply import execute_actions, execute_rollback, plan_actions
 from pcjr.config import default_data_dir, load_config, load_secrets
 from pcjr.diff import evaluate_all
 from pcjr.formats import format_rows
+from pcjr.maintenance import (
+    build_tier2_dism_cmd,
+    build_winget_upgrade_cmd,
+    default_tier1_paths,
+    execute_tier1_cleanup,
+    plan_tier1_cleanup,
+    run_tool_command,
+)
 from pcjr.runner import WINDOWS_AREAS, run_probe
 from pcjr.store import PcJrStore
 
@@ -217,6 +226,72 @@ def _cmd_launch_check(args: argparse.Namespace) -> int:
     return 0 if all(r["valid"] for r in rows) else 1
 
 
+def _cmd_apply(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    snapshots = store.latest_snapshots(cfg.hostname)
+    actions = plan_actions(
+        cfg,
+        snapshots,
+        area=args.area,
+        rule_id=args.rule,
+        max_risk=args.max_risk,
+    )
+    dry_run = not args.yes
+    batch_id, rows = execute_actions(cfg, actions, store, max_risk=args.max_risk, dry_run=dry_run)
+    print(
+        format_rows(
+            rows,
+            ["rule_id", "area", "kind", "risk", "actual", "expected", "result", "error"],
+            args.format,
+        )
+    )
+    if batch_id is not None and args.format in {"table", "fwv"}:
+        print(f"\nBatch ID: {batch_id} (undo with: pcjr rollback --batch {batch_id} --yes)")
+    if not dry_run and any(r["result"] == "failed" for r in rows):
+        return 1
+    return 0
+
+
+def _cmd_rollback(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    store = _make_store(args)
+    if args.list or args.batch is None:
+        batches = store.list_change_batches(cfg.hostname, limit=args.limit)
+        print(
+            format_rows(
+                batches,
+                ["id", "created_at", "max_risk", "changes", "rolled_back_at", "summary"],
+                args.format,
+            )
+        )
+        return 0
+    rows = execute_rollback(store, args.batch, dry_run=not args.yes)
+    print(format_rows(rows, ["rule_id", "kind", "restore_to", "result", "error"], args.format))
+    if args.yes and any(r["result"] == "failed" for r in rows):
+        return 1
+    return 0
+
+
+def _cmd_updates_run(args: argparse.Namespace) -> int:
+    res = run_tool_command(build_winget_upgrade_cmd(), dry_run=not args.yes)
+    print(format_rows([res], ["mode", "cmd", "returncode", "output"], args.format))
+    return 0 if res["returncode"] == 0 else 1
+
+
+def _cmd_cleanup_run(args: argparse.Namespace) -> int:
+    cfg = _load_cfg(args)
+    if args.tier == "2":
+        res = run_tool_command(build_tier2_dism_cmd(), dry_run=not args.yes)
+        print(format_rows([res], ["mode", "cmd", "returncode", "output"], args.format))
+        return 0 if res["returncode"] == 0 else 1
+    max_age = args.max_age_days if args.max_age_days is not None else cfg.get_int("storage", "tier1_max_age_days", 14)
+    candidates = plan_tier1_cleanup(default_tier1_paths(), max_age_days=max_age)
+    summary = execute_tier1_cleanup(candidates, dry_run=not args.yes)
+    print(format_rows([summary], ["mode", "tier", "candidates", "deleted", "skipped_locked", "mb"], args.format))
+    return 0
+
+
 def _cmd_alert_status(args: argparse.Namespace) -> int:
     store = _make_store(args)
     secrets = load_secrets()
@@ -288,10 +363,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("--only-issues", action="store_true", help="Hide rows with status=ok")
     p_diff.set_defaults(func=_cmd_diff)
 
+    p_apply = sub.add_parser("apply", parents=[fmt_parent], help="Apply drift fixes within max-risk (dry-run by default)")
+    p_apply.add_argument("--area", help="Filter to a single area")
+    p_apply.add_argument("--rule", help="Apply a single rule ID")
+    p_apply.add_argument("--max-risk", choices=["low", "medium", "high"], default="low", help="Maximum risk tier to apply")
+    p_apply.add_argument("--dry-run", action="store_true", help="Preview changes without modifying the machine (default)")
+    p_apply.add_argument("--yes", action="store_true", help="Actually apply changes and record a rollback batch")
+    p_apply.set_defaults(func=_cmd_apply)
+
+    p_rb = sub.add_parser("rollback", parents=[fmt_parent], help="List or undo remediation batches")
+    p_rb.add_argument("--list", action="store_true", help="List recorded change batches")
+    p_rb.add_argument("--batch", type=int, help="Batch ID to roll back")
+    p_rb.add_argument("--limit", type=int, default=20, help="Max batches to list")
+    p_rb.add_argument("--dry-run", action="store_true", help="Preview rollback (default)")
+    p_rb.add_argument("--yes", action="store_true", help="Actually revert the batch")
+    p_rb.set_defaults(func=_cmd_rollback)
+
     p_updates = sub.add_parser("updates", parents=[fmt_parent], help="Pending Windows updates and reboot tracking")
     upd_sub = p_updates.add_subparsers(dest="updates_cmd", required=True)
     p_upd_status = upd_sub.add_parser("status", parents=[fmt_parent], help="Show pending reboot status")
     p_upd_status.set_defaults(func=_cmd_updates_status)
+    p_upd_run = upd_sub.add_parser("run", parents=[fmt_parent], help="Run manual winget upgrades (dry-run by default)")
+    p_upd_run.add_argument("--dry-run", action="store_true", help="Preview upgrade command (default)")
+    p_upd_run.add_argument("--yes", action="store_true", help="Run winget upgrade --all")
+    p_upd_run.set_defaults(func=_cmd_updates_run)
 
     p_perf = sub.add_parser("perf", parents=[fmt_parent], help="Performance snapshots and history")
     perf_sub = p_perf.add_subparsers(dest="perf_cmd", required=True)
@@ -308,6 +403,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean_rep = clean_sub.add_parser("report", parents=[fmt_parent], help="Show Tier 1-4 storage report")
     p_clean_rep.add_argument("--tier", choices=["1", "2", "3", "4"], help="Filter to a single safety tier")
     p_clean_rep.set_defaults(func=_cmd_cleanup_report)
+    p_clean_run = clean_sub.add_parser("run", parents=[fmt_parent], help="Run manual Tier 1 or Tier 2 cleanup (dry-run by default)")
+    p_clean_run.add_argument("--tier", choices=["1", "2"], required=True, help="Cleanup tier (1=age-gated temp, 2=DISM)")
+    p_clean_run.add_argument("--max-age-days", type=int, help="Override Tier 1 max file age in days")
+    p_clean_run.add_argument("--dry-run", action="store_true", help="Preview cleanup (default)")
+    p_clean_run.add_argument("--yes", action="store_true", help="Actually execute cleanup")
+    p_clean_run.set_defaults(func=_cmd_cleanup_run)
 
     p_launch = sub.add_parser("launch", parents=[fmt_parent], help="Shortcuts, hotkeys, and window-on-open rules")
     launch_sub = p_launch.add_subparsers(dest="launch_cmd", required=True)

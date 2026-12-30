@@ -113,6 +113,37 @@ python -m helpers.windows.tray.tray_app --check
 python -m helpers.windows.tray.tray_app
 ```
 
+## Phase 3 Controlled Remediation (Dry-Run by Default)
+
+- `pcjr apply` previews drift fixes gated by `--max-risk` (default `low`). Pass `--yes` to actually apply and record a rollback batch in SQLite.
+- `pcjr rollback` lists recorded batches or undoes one (`--batch <id> --yes`) in reverse order.
+- `pcjr cleanup run --tier 1` previews age-gated Tier 1 temp cleanup (never touches Tier 4 `C:\Windows\Installer` or locked files). `--tier 2` previews official `DISM /StartComponentCleanup`.
+- `pcjr updates run` previews manual `winget upgrade --all` (never auto-reboots).
+
+```powershell
+python -m pcjr apply --max-risk low
+```
+
+```powershell
+python -m pcjr apply --max-risk low --yes
+```
+
+```powershell
+python -m pcjr rollback --list
+```
+
+```powershell
+python -m pcjr rollback --batch 1 --yes
+```
+
+```powershell
+python -m pcjr cleanup run --tier 1
+```
+
+```powershell
+python -m pcjr updates run
+```
+
 ## Running Tests
 
 ```powershell
