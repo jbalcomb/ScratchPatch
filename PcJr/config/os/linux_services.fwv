@@ -1,0 +1,5 @@
+# Managed Linux systemd unit expectations (unlisted units are left untouched).
+name                 desired_start_type  risk    notes
+sshd                 enabled             high    Keep SSH reachable when managed
+tailscaled           enabled             high    Keep Tailscale reachable for imustai/ntfy
+unattended-upgrades  disabled            medium  Prefer manual maintenance window (optional)

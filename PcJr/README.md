@@ -9,7 +9,7 @@ Declarative multi-device setup tracker and maintainer — starting with **Window
 
 Read-only Windows tracker + `gh`-style `pcjr` CLI + resilient `ntfy` alerting:
 
-- Layered config: `INI` + `JSON` + `TSV` (`global` -> `os` -> `role` -> `device`)
+- Layered config: `INI` + `JSON` + `FWV` (`global` -> `os` -> `role` -> `device`; `.tsv` fallback still supported)
 - 11 Windows PowerShell 5.1 read-only probes emitting JSON (`startup`, `services`, `policies`, `security`, `updates`, `updaters`, `browsers`, `sync`, `storage`, `perf`, `shortcuts`)
 - SQLite state store (WAL mode + `busy_timeout`) for snapshots, performance samples, alert deduplication, and offline alert queue
 - Output formats: `table`, `fwv` (fixed-width values), `tsv`, `json`
@@ -146,7 +146,7 @@ python -m pcjr updates run
 
 ## Phase 4 Linux & Smart-Home Connector
 
-- **Linux probes:** `pcjr/probes/linux/probes.py` (Python stdlib, no bash dependency) + baselines in `config/os/linux.ini`, `linux_services.tsv`, `linux_policies.json`, and `linux_sync.tsv`. `pcjr inventory` automatically dispatches to Linux probes when running on Linux.
+- **Linux probes:** `pcjr/probes/linux/probes.py` (Python stdlib, no bash dependency) + baselines in `config/os/linux.ini`, `linux_services.fwv`, `linux_policies.json`, and `linux_sync.fwv`. `pcjr inventory` automatically dispatches to Linux probes when running on Linux.
 - **Smart-home connector:** `pcjr/smarthome.py` + `config/smarthome/devices.fwv` (fixed-width values for easy manual editing) tracks Google Home / smart plugs separately from OS agents via `tcp`, `http`, or `manual` inventory probes (with timeouts, retries, and 5xx/dropped-connection handling). See `config/smarthome/devices.example.fwv`.
 
 ```powershell

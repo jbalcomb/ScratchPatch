@@ -1,8 +1,0 @@
-name	desired_start_type	risk	notes
-WinDefend	Automatic	high	Keep default Windows Defender running for download scanning
-mpssvc	Automatic	high	Keep Windows Defender Firewall running
-gupdate	Manual	medium	Chrome updater service — prefer manual maintenance window
-gupdatem	Manual	medium	Chrome updater service — prefer manual maintenance window
-edgeupdate	Manual	medium	Edge updater service — prefer manual maintenance window
-edgeupdatem	Manual	medium	Edge updater service — prefer manual maintenance window
-AdobeARMservice	Manual	medium	Adobe Reader updater service — prefer manual maintenance window

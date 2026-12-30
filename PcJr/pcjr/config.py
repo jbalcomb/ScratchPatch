@@ -229,26 +229,28 @@ def load_config(
     apply_ini(device_path)
 
     policies_path = cfg_dir / "os" / f"{target_os}_policies.json"
-    services_path = cfg_dir / "os" / f"{target_os}_services.tsv"
-    updaters_path = cfg_dir / "os" / f"{target_os}_updaters.tsv"
-    sync_path = cfg_dir / "os" / f"{target_os}_sync.tsv"
     os_shortcuts_path = cfg_dir / "os" / f"{target_os}_shortcuts.json"
     shortcuts_path = cfg_dir / "devices" / f"{host}_shortcuts.json"
     os_window_rules_path = cfg_dir / "os" / f"{target_os}_window_rules.json"
     device_window_rules_path = cfg_dir / "devices" / f"{host}_window_rules.json"
 
+    def load_table(stem: str) -> list[dict[str, str]]:
+        fwv_path = cfg_dir / "os" / f"{target_os}_{stem}.fwv"
+        if fwv_path.is_file():
+            loaded_files.append(str(fwv_path))
+            return load_fwv(fwv_path)
+        tsv_path = cfg_dir / "os" / f"{target_os}_{stem}.tsv"
+        if tsv_path.is_file():
+            loaded_files.append(str(tsv_path))
+            return load_tsv(tsv_path)
+        return []
+
     policies_data = load_json(policies_path)
     if policies_path.is_file():
         loaded_files.append(str(policies_path))
-    services = load_tsv(services_path)
-    if services_path.is_file():
-        loaded_files.append(str(services_path))
-    updaters = load_tsv(updaters_path)
-    if updaters_path.is_file():
-        loaded_files.append(str(updaters_path))
-    sync_apps = load_tsv(sync_path)
-    if sync_path.is_file():
-        loaded_files.append(str(sync_path))
+    services = load_table("services")
+    updaters = load_table("updaters")
+    sync_apps = load_table("sync")
 
     shortcuts: list[dict[str, Any]] = []
     if os_shortcuts_path.is_file():

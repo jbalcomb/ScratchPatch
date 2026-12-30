@@ -1,0 +1,8 @@
+# App updater and quick-start helper rules on Windows.
+id                  app              kind         desired   risk    notes
+chrome-updater      Google Chrome    updater      manual    medium  Disable background updater; update during manual window
+chrome-background   Google Chrome    quick-start  disabled  low     Disable background mode / startup boost
+edge-updater        Microsoft Edge   updater      manual    medium  Disable background updater; update during manual window
+edge-startup-boost  Microsoft Edge   quick-start  disabled  low     Disable Startup Boost
+adobe-arm           Adobe Reader     updater      manual    medium  Disable AdobeARM updater service/task
+adobe-collab-sync   Adobe Reader     quick-start  disabled  low     Disable AdobeCollabSync resident helper

@@ -1,3 +1,2 @@
-# Smart-home device inventory (Fixed-Width Values — keep columns aligned to header).
-# Copy rows from devices.example.fwv and replace with your real devices.
 id          name               kind         room         host_or_ip    port  probe   expected_state  notes
+gh-lab      Lab Minib          google-home  Lab          192.168.1.50  8009  tcp     online          Google Cast port 8009 reachability check
