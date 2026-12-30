@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pcjr.config import load_config, load_tsv
+from pcjr.config import load_config, load_fwv, load_tsv
 
 
 class TestConfig(unittest.TestCase):
@@ -37,6 +37,19 @@ class TestConfig(unittest.TestCase):
 
     def test_load_tsv_missing_file(self) -> None:
         self.assertEqual(load_tsv(Path("does_not_exist.tsv")), [])
+
+    def test_load_fwv_example_and_comments(self) -> None:
+        example = Path(__file__).resolve().parent.parent / "config" / "smarthome" / "devices.example.fwv"
+        rows = load_fwv(example)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[0]["id"], "gh-office")
+        self.assertEqual(rows[0]["name"], "Office Hub")
+        self.assertEqual(rows[0]["port"], "8009")
+        self.assertEqual(rows[3]["room"], "Living Room")
+        self.assertEqual(rows[3]["host_or_ip"], "")
+        self.assertEqual(rows[3]["probe"], "manual")
+        self.assertEqual(rows[3]["expected_state"], "on")
+        self.assertEqual(load_fwv(Path("does_not_exist.fwv")), [])
 
 
 if __name__ == "__main__":

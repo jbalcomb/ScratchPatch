@@ -1,0 +1,8 @@
+# Smart-home device inventory example (Fixed-Width Values).
+# Copy to config/smarthome/devices.fwv and replace with your real devices.
+# Keep each value lined up under its column header; blank lines and '#' comments are ignored.
+id          name               kind         room         host_or_ip    port  probe   expected_state  notes
+gh-office   Office Hub         google-home  Office       192.168.1.50  8009  tcp     online          Google Cast port 8009 reachability check
+gh-kitchen  Kitchen Mini       google-home  Kitchen      192.168.1.51  8009  tcp     online          Google Cast port 8009 reachability check
+plug-desk   Desk Smart Plug    smart-plug   Office       192.168.1.60  80    http    online          Local HTTP status endpoint (adjust port/probe for vendor)
+plug-lamp   Lamp Smart Plug    smart-plug   Living Room                      manual  on              Cloud-only plug tracked as inventory

@@ -14,11 +14,14 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from pcjr.config import load_tsv
+from pcjr.config import load_fwv, load_tsv
 from pcjr.store import utc_now_iso
 
 
 def load_smarthome_devices(config_dir: Path) -> list[dict[str, str]]:
+    fwv_path = config_dir / "smarthome" / "devices.fwv"
+    if fwv_path.is_file():
+        return load_fwv(fwv_path)
     return load_tsv(config_dir / "smarthome" / "devices.tsv")
 
 

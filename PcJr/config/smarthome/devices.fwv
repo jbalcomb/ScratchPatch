@@ -1,0 +1,3 @@
+# Smart-home device inventory (Fixed-Width Values — keep columns aligned to header).
+# Copy rows from devices.example.fwv and replace with your real devices.
+id          name               kind         room         host_or_ip    port  probe   expected_state  notes

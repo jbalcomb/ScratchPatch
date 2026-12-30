@@ -18,6 +18,7 @@ import csv
 import json
 import os
 import platform
+import re
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,6 +85,54 @@ def load_tsv(path: Path) -> list[dict[str, str]]:
             for row in reader
             if any((v or "").strip() for v in row.values())
         ]
+
+
+def load_fwv(path: Path) -> list[dict[str, str]]:
+    """Load a Fixed-Width Values (.fwv) file using column start offsets from the header.
+
+    Blank lines and comment lines starting with '#' or ';' are ignored.
+    Column spans run from each header token's start index to the next header token's
+    start index (with the final column extending to the end of the line), so values
+    with spaces (e.g. 'Office Hub', 'Living Room') stay intact.
+    """
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8").splitlines()
+    header_idx: int | None = None
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped and not stripped.startswith(("#", ";")):
+            header_idx = idx
+            break
+    if header_idx is None:
+        return []
+
+    header = lines[header_idx]
+    matches = list(re.finditer(r"\S+", header))
+    if not matches:
+        return []
+
+    spans: list[tuple[str, int, int | None]] = []
+    for i, m in enumerate(matches):
+        start = m.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else None
+        spans.append((m.group(0), start, end))
+
+    rows: list[dict[str, str]] = []
+    for line in lines[header_idx + 1 :]:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        row: dict[str, str] = {}
+        for name, start, end in spans:
+            if start >= len(line):
+                row[name] = ""
+            elif end is None:
+                row[name] = line[start:].strip()
+            else:
+                row[name] = line[start:end].strip()
+        rows.append(row)
+    return rows
 
 
 def load_json(path: Path) -> Any:

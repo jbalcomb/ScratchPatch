@@ -147,7 +147,7 @@ python -m pcjr updates run
 ## Phase 4 Linux & Smart-Home Connector
 
 - **Linux probes:** `pcjr/probes/linux/probes.py` (Python stdlib, no bash dependency) + baselines in `config/os/linux.ini`, `linux_services.tsv`, `linux_policies.json`, and `linux_sync.tsv`. `pcjr inventory` automatically dispatches to Linux probes when running on Linux.
-- **Smart-home connector:** `pcjr/smarthome.py` + `config/smarthome/devices.tsv` tracks Google Home / smart plugs separately from OS agents via `tcp`, `http`, or `manual` inventory probes (with timeouts, retries, and 5xx/dropped-connection handling).
+- **Smart-home connector:** `pcjr/smarthome.py` + `config/smarthome/devices.fwv` (fixed-width values for easy manual editing) tracks Google Home / smart plugs separately from OS agents via `tcp`, `http`, or `manual` inventory probes (with timeouts, retries, and 5xx/dropped-connection handling). See `config/smarthome/devices.example.fwv`.
 
 ```powershell
 python -m pcjr smarthome list --format fwv
