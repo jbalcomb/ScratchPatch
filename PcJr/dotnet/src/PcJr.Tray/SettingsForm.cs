@@ -24,9 +24,9 @@ internal sealed class SettingsForm : Form
     private readonly CheckBox _lockSecure = new() { Text = "Require password / lock on resume", AutoSize = true };
     private readonly Label _powerStatus = new() { AutoSize = true, ForeColor = Color.DimGray };
 
-    private readonly TextBox _ntfyUrl = new() { Width = 340 };
-    private readonly TextBox _ntfyTopic = new() { Width = 340 };
-    private readonly TextBox _ntfyToken = new() { Width = 340, UseSystemPasswordChar = true };
+    private readonly TextBox _ntfyUrl = new() { Width = 480 };
+    private readonly TextBox _ntfyTopic = new() { Width = 480 };
+    private readonly TextBox _ntfyToken = new() { Width = 480, UseSystemPasswordChar = true };
     private readonly Label _alertStatus = new() { AutoSize = true, ForeColor = Color.DimGray };
 
     private readonly CheckBox _startupCheck = new() { Text = "Start PcJr Tray automatically when I sign in", AutoSize = true };
@@ -40,10 +40,10 @@ internal sealed class SettingsForm : Form
         _toggleWatcher = toggleWatcher;
 
         Text = "PcJr Settings";
-        Size = new Size(540, 420);
-        MinimumSize = new Size(500, 380);
+        Size = new Size(590, 500);
+        MinimumSize = new Size(540, 470);
         StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = false;
 
         var tabs = new TabControl { Dock = DockStyle.Fill, Padding = new Point(10, 6) };
@@ -116,10 +116,11 @@ internal sealed class SettingsForm : Form
             Margin = new Padding(0, 6, 0, 4)
         };
 
-        var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        var stack = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
         stack.Controls.Add(grid);
         stack.Controls.Add(btnRow);
         stack.Controls.Add(note);
+        _powerStatus.Margin = new Padding(0, 4, 0, 8);
         stack.Controls.Add(_powerStatus);
         page.Controls.Add(stack);
         return page;
@@ -166,17 +167,33 @@ internal sealed class SettingsForm : Form
 
         _startupCheck.Margin = new Padding(0, 6, 0, 8);
         _startupCheck.CheckedChanged += (_, _) => SetRunAtStartup(_startupCheck.Checked);
-        _watcherCheck.Margin = new Padding(0, 4, 0, 12);
+        _watcherCheck.Margin = new Padding(0, 4, 0, 8);
         _watcherCheck.CheckedChanged += (_, _) =>
         {
             if (_watcherCheck.Checked != _isWatcherRunning())
                 _toggleWatcher();
         };
 
+        var svcStatus = "not-installed";
+        try
+        {
+            using var sc = new System.ServiceProcess.ServiceController(PcJr.Core.Service.ServiceProtocol.ServiceName);
+            svcStatus = $"{sc.Status} ({sc.StartType})";
+        }
+        catch { }
+        var svcLabel = new Label
+        {
+            Text = $"Background service (PcJrService): {svcStatus}",
+            AutoSize = true,
+            ForeColor = Color.DimGray,
+            Margin = new Padding(0, 2, 0, 10)
+        };
+
         stack.Controls.Add(_startupCheck);
         stack.Controls.Add(_watcherCheck);
+        stack.Controls.Add(svcLabel);
 
-        var rulesHeader = new Label { Text = "Active Window & Hotkey Rules:", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 6, 0, 4) };
+        var rulesHeader = new Label { Text = "Active Window & Hotkey Rules:", UseMnemonic = false, AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(0, 8, 0, 4) };
         stack.Controls.Add(rulesHeader);
 
         var box = new TextBox
@@ -184,8 +201,8 @@ internal sealed class SettingsForm : Form
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            Width = 460,
-            Height = 140
+            Width = 510,
+            Height = 165
         };
         var lines = new List<string>();
         foreach (var wr in _cfg.WindowRules)
