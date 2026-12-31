@@ -209,4 +209,20 @@ public sealed class CoreTests
         }
         finally { Environment.SetEnvironmentVariable("PCJR_DATA_DIR", prev); }
     }
+
+    [Fact]
+    public void PowerCfgParserAndChangeArgsWork()
+    {
+        var sample = """
+              Power Setting GUID: 3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e  (Turn off display after)
+                Current AC Power Setting Index: 0x00000384
+                Current DC Power Setting Index: 0x0000012c
+            """;
+        var (ac, dc) = PowerSettings.ParsePowerCfgSeconds(sample);
+        Assert.Equal(15, ac);
+        Assert.Equal(5, dc);
+        Assert.Equal("/change monitor-timeout-ac 0", PowerSettings.BuildPowerCfgChangeArgs("screen", 0, false));
+        Assert.Equal("/change standby-timeout-dc 30", PowerSettings.BuildPowerCfgChangeArgs("sleep", 30, true));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PowerSettings.BuildPowerCfgChangeArgs("screen", -1, false));
+    }
 }

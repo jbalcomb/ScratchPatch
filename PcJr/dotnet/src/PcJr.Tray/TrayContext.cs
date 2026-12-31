@@ -18,6 +18,7 @@ internal sealed class TrayContext : ApplicationContext
     private readonly PcJrConfig _cfg;
     private readonly PcJrStore _store;
     private readonly string _cliPath;
+    private SettingsForm? _settingsForm;
 
     public TrayContext()
     {
@@ -33,6 +34,7 @@ internal sealed class TrayContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add(_statusItem);
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Settings...", null, (_, _) => OpenSettings());
         menu.Items.Add("Run Inventory", null, (_, _) => _ = RunInventoryAsync());
         menu.Items.Add("Show Diff (Issues)", null, (_, _) => OpenCli("diff --only-issues --format fwv"));
         menu.Items.Add("Pending Updates Status", null, (_, _) => OpenCli("updates status"));
@@ -50,7 +52,7 @@ internal sealed class TrayContext : ApplicationContext
             ContextMenuStrip = menu,
             Visible = true
         };
-        _icon.DoubleClick += (_, _) => OpenCli("status");
+        _icon.DoubleClick += (_, _) => OpenSettings();
 
         // Auto-start window-on-open rules (File Explorer -> internal display, maximized)
         _watcher.Start();
@@ -90,6 +92,18 @@ internal sealed class TrayContext : ApplicationContext
         });
         RefreshSummary();
         _icon.ShowBalloonTip(3000, "PcJr", _statusItem.Text, ToolTipIcon.Info);
+    }
+
+    private void OpenSettings()
+    {
+        if (_settingsForm is { IsDisposed: false })
+        {
+            _settingsForm.BringToFront();
+            _settingsForm.Activate();
+            return;
+        }
+        _settingsForm = new SettingsForm(_cfg, _store, () => _watcher.IsRunning, ToggleWatcher);
+        _settingsForm.Show();
     }
 
     private void ToggleWatcher()

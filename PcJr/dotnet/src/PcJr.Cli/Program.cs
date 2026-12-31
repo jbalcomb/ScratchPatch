@@ -221,6 +221,41 @@ internal static class Program
                 Console.WriteLine(OutputFormatter.FormatRows(listRows, new[] { "id", "name", "kind", "room", "host_or_ip", "port", "probe" }, fmt));
                 return 0;
             }
+            case "power":
+            {
+                if (sub == "set")
+                {
+                    int? ParseOptInt(string flag) => int.TryParse(PopOption(args, flag), out var v) ? v : null;
+                    bool? lockResume = PopOption(args, "--lock-on-resume") switch
+                    {
+                        "true" or "1" or "yes" => true,
+                        "false" or "0" or "no" => false,
+                        _ => null
+                    };
+                    var (ok, err) = PowerSettings.Apply(
+                        monitorAcMin: ParseOptInt("--screen-ac"),
+                        monitorDcMin: ParseOptInt("--screen-dc"),
+                        sleepAcMin: ParseOptInt("--sleep-ac"),
+                        sleepDcMin: ParseOptInt("--sleep-dc"),
+                        lockTimeoutMin: ParseOptInt("--lock-min"),
+                        lockOnResume: lockResume);
+                    Console.WriteLine(OutputFormatter.FormatRows(new[] { new Dictionary<string, object?> { ["ok"] = ok, ["error"] = err } }, new[] { "ok", "error" }, fmt));
+                    return ok ? 0 : 1;
+                }
+                var snap = PowerSettings.ReadCurrent();
+                var row = new Dictionary<string, object?>
+                {
+                    ["screen_ac_min"] = snap.MonitorTimeoutAcMin,
+                    ["screen_dc_min"] = snap.MonitorTimeoutDcMin,
+                    ["sleep_ac_min"] = snap.SleepTimeoutAcMin,
+                    ["sleep_dc_min"] = snap.SleepTimeoutDcMin,
+                    ["lock_min"] = snap.LockTimeoutMin,
+                    ["lock_on_resume"] = snap.LockOnResume,
+                    ["error"] = snap.Error
+                };
+                Console.WriteLine(OutputFormatter.FormatRows(new[] { row }, new[] { "screen_ac_min", "screen_dc_min", "sleep_ac_min", "sleep_dc_min", "lock_min", "lock_on_resume", "error" }, fmt));
+                return 0;
+            }
             case "alert":
             {
                 var secrets = ConfigLoader.LoadSecrets();
@@ -272,6 +307,7 @@ internal static class Program
               updates status|run [--yes]     Pending reboot status or manual winget upgrade
               cleanup report|run --tier 1|2 [--yes]
               launch list|check              Shortcuts, hotkeys, and window-on-open rules
+              power status|set               Screen blank, sleep, and lock timeouts
               smarthome list|check           Google Home / smart plug reachability
               alert status|test|flush        ntfy notifications (imustai)
 
