@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>PcJrService</AssemblyName>
+    <RootNamespace>PcJr.Service</RootNamespace>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PcJr.Core\PcJr.Core.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="..\..\..\config\**" Exclude="..\..\..\config\secrets.ini;..\..\..\config\smarthome\devices.fwv" CopyToOutputDirectory="PreserveNewest" LinkBase="config" />
+  </ItemGroup>
+</Project>

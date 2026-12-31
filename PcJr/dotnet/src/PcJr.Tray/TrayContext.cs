@@ -3,6 +3,7 @@ using System.Text.Json;
 using PcJr.Core.Config;
 using PcJr.Core.Evaluation;
 using PcJr.Core.Probes;
+using PcJr.Core.Service;
 using PcJr.Core.Storage;
 using Velopack;
 
@@ -80,16 +81,21 @@ internal sealed class TrayContext : ApplicationContext
     private async Task RunInventoryAsync()
     {
         _statusItem.Text = "PcJr: scanning...";
-        await Task.Run(() =>
+        // Prefer the elevated background service over the locked-down Named Pipe when running.
+        var svcResp = await ServiceProtocol.SendAsync("run-inventory", timeoutMs: 30_000);
+        if (svcResp is not { Ok: true })
         {
-            foreach (var area in NativeWindowsProbes.Areas)
+            await Task.Run(() =>
             {
-                var payload = NativeWindowsProbes.Run(area, _cfg);
-                using var doc = JsonDocument.Parse(JsonSerializer.Serialize(payload));
-                var st = doc.RootElement.TryGetProperty("status", out var s) ? s.GetString() ?? "unknown" : "unknown";
-                _store.SaveSnapshot(area, _cfg.Hostname, st, payload);
-            }
-        });
+                foreach (var area in NativeWindowsProbes.Areas)
+                {
+                    var payload = NativeWindowsProbes.Run(area, _cfg);
+                    using var doc = JsonDocument.Parse(JsonSerializer.Serialize(payload));
+                    var st = doc.RootElement.TryGetProperty("status", out var s) ? s.GetString() ?? "unknown" : "unknown";
+                    _store.SaveSnapshot(area, _cfg.Hostname, st, payload);
+                }
+            });
+        }
         RefreshSummary();
         _icon.ShowBalloonTip(3000, "PcJr", _statusItem.Text, ToolTipIcon.Info);
     }

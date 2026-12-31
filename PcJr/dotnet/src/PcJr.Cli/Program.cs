@@ -6,6 +6,7 @@ using PcJr.Core.Evaluation;
 using PcJr.Core.Formatting;
 using PcJr.Core.Hotkeys;
 using PcJr.Core.Probes;
+using PcJr.Core.Service;
 using PcJr.Core.SmartHome;
 using PcJr.Core.Storage;
 
@@ -286,6 +287,84 @@ internal static class Program
                 Console.WriteLine(OutputFormatter.FormatRows(killRows, new[] { "pid", "name", "source", "protected", "action", "error" }, fmt));
                 return killRows.Any(r => (string?)r["action"] == "failed") ? 1 : 0;
             }
+            case "service":
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    Console.WriteLine("PcJrService is Windows-only.");
+                    return 1;
+                }
+                var svcExe = Path.Combine(AppContext.BaseDirectory, "PcJrService.exe");
+                bool yes = args.Contains("--yes");
+                if (sub == "ping")
+                {
+                    var resp = await ServiceProtocol.SendAsync("ping");
+                    var row = new Dictionary<string, object?>
+                    {
+                        ["reachable"] = resp is not null,
+                        ["ok"] = resp?.Ok ?? false,
+                        ["message"] = resp?.Message ?? "service not reachable",
+                        ["last_scan_at"] = resp?.LastScanAt ?? "",
+                        ["drift"] = resp?.Drift ?? 0,
+                        ["warn"] = resp?.Warn ?? 0,
+                        ["pending_reboot"] = resp?.PendingReboot ?? false
+                    };
+                    Console.WriteLine(OutputFormatter.FormatRows(new[] { row }, new[] { "reachable", "ok", "message", "last_scan_at", "drift", "warn", "pending_reboot" }, fmt));
+                    return resp is not null ? 0 : 1;
+                }
+                if (sub == "install")
+                {
+                    var (createArgs, recoveryArgs, descArgs) = ServiceProtocol.BuildInstallCommands(svcExe);
+                    if (!yes)
+                    {
+                        Console.WriteLine(OutputFormatter.FormatRows(new[]
+                        {
+                            new Dictionary<string, object?> { ["mode"] = "dry-run", ["cmd"] = $"sc.exe {createArgs}" },
+                            new Dictionary<string, object?> { ["mode"] = "dry-run", ["cmd"] = $"sc.exe {recoveryArgs}" },
+                            new Dictionary<string, object?> { ["mode"] = "dry-run", ["cmd"] = $"sc.exe {descArgs}" }
+                        }, new[] { "mode", "cmd" }, fmt));
+                        return 0;
+                    }
+                    // Ensure shared %ProgramData%\PcJr exists so service + tray share the same DB and secrets.ini.
+                    Directory.CreateDirectory(ConfigLoader.SharedServiceDataDir());
+                    var r1 = Maintenance.RunTool("sc.exe", createArgs, dryRun: false);
+                    if (r1.ExitCode != 0) { Console.WriteLine(r1.Output); return 1; }
+                    Maintenance.RunTool("sc.exe", recoveryArgs, dryRun: false);
+                    Maintenance.RunTool("sc.exe", descArgs, dryRun: false);
+                    var rStart = Maintenance.RunTool("sc.exe", $"start {ServiceProtocol.ServiceName}", dryRun: false);
+                    Console.WriteLine(OutputFormatter.FormatRows(new[] { new Dictionary<string, object?> { ["mode"] = "installed", ["service"] = ServiceProtocol.ServiceName, ["data_dir"] = ConfigLoader.SharedServiceDataDir(), ["start_exit"] = rStart.ExitCode } }, new[] { "mode", "service", "data_dir", "start_exit" }, fmt));
+                    return 0;
+                }
+                if (sub == "uninstall")
+                {
+                    if (!yes)
+                    {
+                        Console.WriteLine(OutputFormatter.FormatRows(new[] { new Dictionary<string, object?> { ["mode"] = "dry-run", ["cmd"] = $"sc.exe delete {ServiceProtocol.ServiceName}" } }, new[] { "mode", "cmd" }, fmt));
+                        return 0;
+                    }
+                    Maintenance.RunTool("sc.exe", $"stop {ServiceProtocol.ServiceName}", dryRun: false);
+                    var rDel = Maintenance.RunTool("sc.exe", $"delete {ServiceProtocol.ServiceName}", dryRun: false);
+                    Console.WriteLine(OutputFormatter.FormatRows(new[] { new Dictionary<string, object?> { ["mode"] = "uninstalled", ["exit_code"] = rDel.ExitCode, ["output"] = rDel.Output } }, new[] { "mode", "exit_code", "output" }, fmt));
+                    return rDel.ExitCode == 0 ? 0 : 1;
+                }
+                if (sub is "start" or "stop")
+                {
+                    var r = Maintenance.RunTool("sc.exe", $"{sub} {ServiceProtocol.ServiceName}", dryRun: !yes);
+                    Console.WriteLine(OutputFormatter.FormatRows(new[] { new Dictionary<string, object?> { ["mode"] = r.Mode, ["cmd"] = r.Cmd, ["exit_code"] = r.ExitCode, ["output"] = r.Output } }, new[] { "mode", "cmd", "exit_code", "output" }, fmt));
+                    return r.ExitCode == 0 ? 0 : 1;
+                }
+                // Default: status
+                string svcState = "not-installed", startType = "";
+                try
+                {
+                    using var sc = new System.ServiceProcess.ServiceController(ServiceProtocol.ServiceName);
+                    svcState = sc.Status.ToString();
+                    startType = sc.StartType.ToString();
+                }
+                catch { }
+                Console.WriteLine(OutputFormatter.FormatRows(new[] { new Dictionary<string, object?> { ["service"] = ServiceProtocol.ServiceName, ["state"] = svcState, ["start_type"] = startType, ["data_dir"] = ConfigLoader.DefaultDataDir() } }, new[] { "service", "state", "start_type", "data_dir" }, fmt));
+                return 0;
+            }
             case "alert":
             {
                 var secrets = ConfigLoader.LoadSecrets();
@@ -339,6 +418,7 @@ internal static class Program
               launch list|check              Shortcuts, hotkeys, and window-on-open rules
               power status|set               Screen blank, sleep, and lock timeouts
               unlock <path> [--kill [--yes]] Find (or terminate) processes holding a file/folder
+              service status|ping|install|uninstall|start|stop [--yes]
               smarthome list|check           Google Home / smart plug reachability
               alert status|test|flush        ntfy notifications (imustai)
 

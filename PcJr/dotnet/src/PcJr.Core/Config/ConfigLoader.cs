@@ -18,14 +18,22 @@ public static class ConfigLoader
         return "linux";
     }
 
+    public static string SharedServiceDataDir()
+    {
+        var common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        return Path.Combine(common, "PcJr");
+    }
+
     public static string DefaultDataDir()
     {
         var overrideDir = Environment.GetEnvironmentVariable("PCJR_DATA_DIR");
         if (!string.IsNullOrWhiteSpace(overrideDir)) return overrideDir;
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            // Keep user data under %APPDATA%\PcJr so Velopack's install/uninstall in
-            // %LOCALAPPDATA%\PcJr can never wipe secrets.ini, devices.fwv, or pcjr.sqlite3.
+            // When the Windows Service is active/initialized, both service and tray share %ProgramData%\PcJr.
+            // Otherwise keep per-user data in %APPDATA%\PcJr (always separate from Velopack's %LOCALAPPDATA%\PcJr).
+            var shared = SharedServiceDataDir();
+            if (Directory.Exists(shared)) return shared;
             var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             return Path.Combine(roaming, "PcJr");
         }

@@ -5,6 +5,7 @@ using PcJr.Core.Config;
 using PcJr.Core.Evaluation;
 using PcJr.Core.Formatting;
 using PcJr.Core.Hotkeys;
+using PcJr.Core.Service;
 using PcJr.Core.SmartHome;
 using PcJr.Core.Storage;
 using PcJr.Core.WindowRules;
@@ -257,5 +258,26 @@ public sealed class CoreTests
         Assert.Single(done);
         Assert.Equal(1, killedCount);
         Assert.Equal("killed", done[0]["action"]);
+    }
+
+    [Fact]
+    public void ServiceProtocolRoundTripsAndBuildsRecoveryCommands()
+    {
+        var req = ServiceProtocol.DecodeRequest(ServiceProtocol.EncodeRequest("  PING "));
+        Assert.NotNull(req);
+        Assert.Equal("ping", req!.Cmd);
+
+        var resp = ServiceProtocol.DecodeResponse(ServiceProtocol.EncodeResponse(
+            new ServiceResponse(true, "pong", "2026-12-30T00:00:00Z", 3, 1, true)));
+        Assert.NotNull(resp);
+        Assert.True(resp!.Ok);
+        Assert.Equal("pong", resp.Message);
+        Assert.Equal(3, resp.Drift);
+        Assert.True(resp.PendingReboot);
+
+        var (createArgs, recoveryArgs, descArgs) = ServiceProtocol.BuildInstallCommands(@"C:\Program Files\PcJr\PcJrService.exe");
+        Assert.Contains("start= auto", createArgs);
+        Assert.Contains("restart/5000", recoveryArgs);
+        Assert.Contains("PcJrService", descArgs);
     }
 }
