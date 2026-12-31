@@ -51,6 +51,7 @@ jobs:
           $ver = if ("${{ github.ref_name }}".StartsWith("pcjr-v")) { "${{ github.ref_name }}".Substring(6) } else { "0.3.3" }
           vpk pack --packId PcJr --packVersion $ver --packDir dotnet/publish/win-x64 --mainExe PcJrTray.exe --outputDir dotnet/Releases --packTitle "PcJr" --packAuthors "PcJr"
       - name: Upload unsigned artifact for SignPath (when enabled)
+        id: upload_unsigned
         if: env.HAS_SIGNPATH == 'true'
         env:
           HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
@@ -68,7 +69,7 @@ jobs:
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: pcjr
           signing-policy-slug: release-signing
-          github-artifact-id: pcjr-unsigned-windows
+          github-artifact-id: ${{ steps.upload_unsigned.outputs.artifact-id }}
           wait-for-completion: true
           output-artifact-directory: PcJr/dotnet/Releases/signed
       - name: Replace Setup.exe with signed binary
@@ -89,3 +90,4 @@ jobs:
             PcJr/dotnet/Releases/PcJr-*-full.nupkg
             PcJr/dotnet/Releases/RELEASES
             PcJr/dotnet/Releases/releases.win.json
+
