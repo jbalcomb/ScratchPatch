@@ -286,5 +286,10 @@ public sealed class CoreTests
         Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: true, hasActiveSession: true, onCooldown: false));
         Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: false, hasActiveSession: false, onCooldown: false));
         Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: false, hasActiveSession: true, onCooldown: true));
+
+        var acl = ServiceProtocol.BuildDataDirAclArgs(@"C:\ProgramData\PcJr", @"HOST\alice");
+        Assert.Contains("S-1-5-18:(OI)(CI)F", acl);
+        Assert.Contains("S-1-5-32-544:(OI)(CI)F", acl);
+        Assert.Contains(@"HOST\alice:(OI)(CI)M", acl);
     }
 }

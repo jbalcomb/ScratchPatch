@@ -45,6 +45,14 @@ public static class ServiceProtocol
     public static bool ShouldLaunchTray(bool enabled, bool cleanExitFlagExists, bool trayRunning, bool hasActiveSession, bool onCooldown)
         => enabled && !cleanExitFlagExists && !trayRunning && hasActiveSession && !onCooldown;
 
+    public static string BuildDataDirAclArgs(string dataDir, string userAccount)
+    {
+        // Well-known SIDs: SYSTEM (S-1-5-18) and Administrators (S-1-5-32-544).
+        // Grant the installing user Modify so non-elevated UAC tokens (Tray / CLI) can
+        // save secrets.ini, edit devices.fwv, and write tray.stopped without world-write access.
+        return $"\"{dataDir}\" /grant \"*S-1-5-18:(OI)(CI)F\" \"*S-1-5-32-544:(OI)(CI)F\" \"{userAccount}:(OI)(CI)M\"";
+    }
+
     public static (string CreateArgs, string RecoveryArgs, string DescriptionArgs) BuildInstallCommands(string serviceExePath)
     {
         var binPath = $"\\\"{serviceExePath}\\\"";

@@ -155,6 +155,7 @@ internal sealed class SettingsForm : Form
             ForeColor = Color.DimGray,
             Margin = new Padding(0, 6, 0, 4)
         });
+        _alertStatus.MaximumSize = new Size(490, 0);
         stack.Controls.Add(_alertStatus);
         page.Controls.Add(stack);
         return page;
@@ -270,6 +271,11 @@ internal sealed class SettingsForm : Form
             File.WriteAllText(path, content + Environment.NewLine);
             _alertStatus.ForeColor = Color.DarkGreen;
             _alertStatus.Text = "Saved secrets.ini.";
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _alertStatus.ForeColor = Color.Firebrick;
+            _alertStatus.Text = $"Access denied writing {ConfigLoader.DefaultSecretsPath()} — run pcjr service install --yes (or grant Modify on that folder).";
         }
         catch (Exception ex)
         {

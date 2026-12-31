@@ -325,8 +325,12 @@ internal static class Program
                         }, new[] { "mode", "cmd" }, fmt));
                         return 0;
                     }
-                    // Ensure shared %ProgramData%\PcJr exists so service + tray share the same DB and secrets.ini.
-                    Directory.CreateDirectory(ConfigLoader.SharedServiceDataDir());
+                    // Ensure shared %ProgramData%\PcJr exists and grant the installing user Modify
+                    // so non-elevated Tray/CLI can update secrets.ini, devices.fwv, and tray.stopped.
+                    var sharedDir = ConfigLoader.SharedServiceDataDir();
+                    Directory.CreateDirectory(sharedDir);
+                    var currentUser = $"{Environment.UserDomainName}\\{Environment.UserName}";
+                    Maintenance.RunTool("icacls.exe", ServiceProtocol.BuildDataDirAclArgs(sharedDir, currentUser), dryRun: false);
                     var r1 = Maintenance.RunTool("sc.exe", createArgs, dryRun: false);
                     if (r1.ExitCode != 0) { Console.WriteLine(r1.Output); return 1; }
                     Maintenance.RunTool("sc.exe", recoveryArgs, dryRun: false);
