@@ -279,5 +279,12 @@ public sealed class CoreTests
         Assert.Contains("start= auto", createArgs);
         Assert.Contains("restart/5000", recoveryArgs);
         Assert.Contains("PcJrService", descArgs);
+
+        Assert.True(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: false, hasActiveSession: true, onCooldown: false));
+        Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: false, cleanExitFlagExists: false, trayRunning: false, hasActiveSession: true, onCooldown: false));
+        Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: true, trayRunning: false, hasActiveSession: true, onCooldown: false));
+        Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: true, hasActiveSession: true, onCooldown: false));
+        Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: false, hasActiveSession: false, onCooldown: false));
+        Assert.False(ServiceProtocol.ShouldLaunchTray(enabled: true, cleanExitFlagExists: false, trayRunning: false, hasActiveSession: true, onCooldown: true));
     }
 }

@@ -42,6 +42,9 @@ public static class ServiceProtocol
         catch { return null; }
     }
 
+    public static bool ShouldLaunchTray(bool enabled, bool cleanExitFlagExists, bool trayRunning, bool hasActiveSession, bool onCooldown)
+        => enabled && !cleanExitFlagExists && !trayRunning && hasActiveSession && !onCooldown;
+
     public static (string CreateArgs, string RecoveryArgs, string DescriptionArgs) BuildInstallCommands(string serviceExePath)
     {
         var binPath = $"\\\"{serviceExePath}\\\"";

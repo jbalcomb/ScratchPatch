@@ -25,6 +25,7 @@ internal sealed class TrayContext : ApplicationContext
     {
         _cfg = ConfigLoader.Load(osName: "windows");
         _store = new PcJrStore(Path.Combine(ConfigLoader.DefaultDataDir(), "pcjr.sqlite3"));
+        ClearCleanExitFlag();
         _cliPath = Path.Combine(AppContext.BaseDirectory, "pcjr.exe");
         _watcher = new Win32WindowWatcher(_cfg.WindowRules);
         _hotkeys = new Win32HotkeyHost(_cfg.Shortcuts);
@@ -44,7 +45,7 @@ internal sealed class TrayContext : ApplicationContext
         menu.Items.Add("Open Data Folder", null, (_, _) => OpenDataDir());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Check for App Updates", null, (_, _) => _ = CheckForAppUpdateAsync());
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        menu.Items.Add("Exit", null, (_, _) => { WriteCleanExitFlag(); ExitThread(); });
 
         _icon = new NotifyIcon
         {
@@ -167,6 +168,25 @@ internal sealed class TrayContext : ApplicationContext
         {
             _icon.ShowBalloonTip(5000, "PcJr Update Error", ex.Message, ToolTipIcon.Warning);
         }
+    }
+
+    private static string CleanExitFlagPath() => Path.Combine(ConfigLoader.DefaultDataDir(), "tray.stopped");
+
+    private static void ClearCleanExitFlag()
+    {
+        try { File.Delete(CleanExitFlagPath()); } catch { }
+    }
+
+    private static void WriteCleanExitFlag()
+    {
+        try
+        {
+            var path = CleanExitFlagPath();
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, PcJrStore.UtcNowIso());
+        }
+        catch { }
     }
 
     protected override void ExitThreadCore()

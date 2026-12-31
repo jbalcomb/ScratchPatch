@@ -16,6 +16,7 @@ internal sealed class PcJrWorker : BackgroundService
 {
     private readonly ILogger<PcJrWorker> _logger;
     private readonly SemaphoreSlim _scanLock = new(1, 1);
+    private DateTimeOffset _lastTrayLaunch = DateTimeOffset.MinValue;
     private string? _lastScanAt;
     private int _lastDrift;
     private int _lastWarn;
@@ -29,6 +30,7 @@ internal sealed class PcJrWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var pipeTask = RunPipeServerAsync(stoppingToken);
+        var watchdogTask = RunTrayWatchdogAsync(stoppingToken);
         _logger.LogInformation("PcJrService started (data dir: {DataDir})", ConfigLoader.DefaultDataDir());
 
         // Initial scan shortly after boot so logon tray gets fresh state quickly.
@@ -55,7 +57,35 @@ internal sealed class PcJrWorker : BackgroundService
             catch (OperationCanceledException) { break; }
         }
 
-        await pipeTask.ConfigureAwait(false);
+        await Task.WhenAll(pipeTask, watchdogTask).ConfigureAwait(false);
+    }
+
+    private async Task RunTrayWatchdogAsync(CancellationToken ct)
+    {
+        var trayExe = Path.Combine(AppContext.BaseDirectory, "PcJrTray.exe");
+        var cooldown = TimeSpan.FromSeconds(30);
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var cfg = ConfigLoader.Load(osName: "windows");
+                var keepRunning = cfg.GetBool("service", "keep_tray_running", true);
+                var elapsed = DateTimeOffset.UtcNow - _lastTrayLaunch;
+                var (launched, reason) = TrayWatchdog.TryEnsureRunning(trayExe, keepRunning, elapsed, cooldown);
+                if (launched)
+                {
+                    _lastTrayLaunch = DateTimeOffset.UtcNow;
+                    _logger.LogInformation("Tray watchdog: {Reason}", reason);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Tray watchdog check failed");
+            }
+
+            try { await Task.Delay(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+        }
     }
 
     private async Task<ServiceResponse> RunScanAndAlertAsync(CancellationToken ct)
