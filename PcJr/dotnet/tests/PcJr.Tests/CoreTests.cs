@@ -193,4 +193,20 @@ public sealed class CoreTests
         }
         finally { tmpDir.Delete(true); }
     }
+
+    [Fact]
+    public void WindowsDataDirIsSeparateFromVelopackInstallDir()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var prev = Environment.GetEnvironmentVariable("PCJR_DATA_DIR");
+        try
+        {
+            Environment.SetEnvironmentVariable("PCJR_DATA_DIR", null);
+            var dataDir = ConfigLoader.DefaultDataDir();
+            var localInstall = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PcJr");
+            Assert.NotEqual(localInstall, dataDir, StringComparer.OrdinalIgnoreCase);
+            Assert.False(dataDir.StartsWith(localInstall + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+        }
+        finally { Environment.SetEnvironmentVariable("PCJR_DATA_DIR", prev); }
+    }
 }

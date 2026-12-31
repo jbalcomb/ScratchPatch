@@ -34,7 +34,8 @@ def default_data_dir() -> Path:
     if override:
         return Path(override)
     if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        # Keep user data in %APPDATA%\PcJr so Velopack's %LOCALAPPDATA%\PcJr install dir cannot wipe it.
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(base) / "PcJr"
     xdg = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
     return Path(xdg) / "pcjr"
@@ -45,7 +46,8 @@ def default_secrets_path() -> Path:
     if override:
         return Path(override)
     if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        # Keep user data in %APPDATA%\PcJr so Velopack's %LOCALAPPDATA%\PcJr install dir cannot wipe it.
+        base = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(base) / "PcJr" / "secrets.ini"
     xdg = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(xdg) / "pcjr" / "secrets.ini"

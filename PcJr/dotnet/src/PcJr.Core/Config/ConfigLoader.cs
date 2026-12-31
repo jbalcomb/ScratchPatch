@@ -24,8 +24,10 @@ public static class ConfigLoader
         if (!string.IsNullOrWhiteSpace(overrideDir)) return overrideDir;
         if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
         {
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(local, "PcJr");
+            // Keep user data under %APPDATA%\PcJr so Velopack's install/uninstall in
+            // %LOCALAPPDATA%\PcJr can never wipe secrets.ini, devices.fwv, or pcjr.sqlite3.
+            var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(roaming, "PcJr");
         }
         var xdg = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
         return !string.IsNullOrWhiteSpace(xdg)

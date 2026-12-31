@@ -22,10 +22,10 @@ dotnet publish dotnet\src\PcJr.Tray\PcJr.Tray.csproj -c Release -r win-x64 --sel
 ```
 
 ```powershell
-vpk pack --packId PcJr --packVersion 0.2.0 --packDir dotnet\publish\win-x64 --mainExe PcJrTray.exe --outputDir dotnet\Releases --packTitle "PcJr" --packAuthors "PcJr"
+vpk pack --packId PcJr --packVersion 0.2.1 --packDir dotnet\publish\win-x64 --mainExe PcJrTray.exe --outputDir dotnet\Releases --packTitle "PcJr" --packAuthors "PcJr"
 ```
 
-Outputs a real one-click Windows installer in `dotnet\Releases\PcJr-win-Setup.exe` (with Start Menu shortcut, clean Apps & Features uninstall, and Velopack update lifecycle). User data (`secrets.ini`, `devices.fwv`, `pcjr.sqlite3`) stays in `%LOCALAPPDATA%\PcJr` across upgrades.
+Outputs a real one-click Windows installer in `dotnet\Releases\PcJr-win-Setup.exe` (with Start Menu shortcut, clean Apps & Features uninstall, and Velopack update lifecycle). User data (`secrets.ini`, `devices.fwv`, `pcjr.sqlite3`) stays in `%APPDATA%\PcJr` — completely separate from Velopack's `%LOCALAPPDATA%\PcJr` install folder — so installs, upgrades, and uninstalls never wipe it.
 
 ## Phase 1 Scope (Original Python Prototype — Kept for Reference)
 
