@@ -6,6 +6,8 @@ Declarative multi-device setup tracker and maintainer — starting with **Window
 - **Shared configs (`config/`):** `INI` + `JSON` + `FWV` rule tables used across machines (personal `config/smarthome/devices.fwv` and `%LOCALAPPDATA%\PcJr\secrets.ini` stay out of git).
 - [REQUIREMENTS.md](REQUIREMENTS.md) — locked-in requirements and decisions
 - [PLAN.md](PLAN.md) — architecture, folder layout, and phased roadmap
+- [LICENSE](LICENSE) — **Zero-Clause BSD (`0BSD`)**
+- [CODE_SIGNING.md](CODE_SIGNING.md) — Code Signing Policy (prepared for [SignPath Foundation](https://signpath.org/) free OSS code signing)
 
 ## Native C# / .NET 8 Build & One-Click Installer (`dotnet/`)
 

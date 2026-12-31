@@ -7,6 +7,7 @@ name = "pcjr"
 version = "0.1.0"
 description = "Declarative multi-device setup tracker, auditor, and maintainer (Windows first)."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = []
 

@@ -48,8 +48,37 @@ jobs:
           dotnet publish dotnet/src/PcJr.Tray/PcJr.Tray.csproj -c Release -r win-x64 --self-contained true -o dotnet/publish/win-x64
       - name: Pack Velopack Setup.exe
         run: |
-          $ver = if ("${{ github.ref_name }}".StartsWith("pcjr-v")) { "${{ github.ref_name }}".Substring(6) } else { "0.2.0" }
+          $ver = if ("${{ github.ref_name }}".StartsWith("pcjr-v")) { "${{ github.ref_name }}".Substring(6) } else { "0.3.3" }
           vpk pack --packId PcJr --packVersion $ver --packDir dotnet/publish/win-x64 --mainExe PcJrTray.exe --outputDir dotnet/Releases --packTitle "PcJr" --packAuthors "PcJr"
+      - name: Upload unsigned artifact for SignPath (when enabled)
+        if: env.HAS_SIGNPATH == 'true'
+        env:
+          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pcjr-unsigned-windows
+          path: PcJr/dotnet/Releases/PcJr-win-Setup.exe
+      - name: Submit signing request to SignPath Foundation
+        if: env.HAS_SIGNPATH == 'true'
+        env:
+          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: pcjr
+          signing-policy-slug: release-signing
+          github-artifact-id: pcjr-unsigned-windows
+          wait-for-completion: true
+          output-artifact-directory: PcJr/dotnet/Releases/signed
+      - name: Replace Setup.exe with signed binary
+        if: env.HAS_SIGNPATH == 'true'
+        env:
+          HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          if (Test-Path dotnet/Releases/signed/PcJr-win-Setup.exe) {
+            Copy-Item dotnet/Releases/signed/PcJr-win-Setup.exe dotnet/Releases/PcJr-win-Setup.exe -Force
+          }
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/pcjr-v')
@@ -60,4 +89,3 @@ jobs:
             PcJr/dotnet/Releases/PcJr-*-full.nupkg
             PcJr/dotnet/Releases/RELEASES
             PcJr/dotnet/Releases/releases.win.json
-
