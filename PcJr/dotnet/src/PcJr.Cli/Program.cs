@@ -256,6 +256,36 @@ internal static class Program
                 Console.WriteLine(OutputFormatter.FormatRows(new[] { row }, new[] { "screen_ac_min", "screen_dc_min", "sleep_ac_min", "sleep_dc_min", "lock_min", "lock_on_resume", "error" }, fmt));
                 return 0;
             }
+            case "unlock":
+            {
+                var pidStr = PopOption(args, "--pid");
+                int? onlyPid = int.TryParse(pidStr, out var pv) ? pv : null;
+                bool wantKill = args.Contains("--kill");
+                bool yes = args.Contains("--yes");
+                var target = args.Count > 1 ? args[1] : "";
+                if (string.IsNullOrWhiteSpace(target))
+                {
+                    Console.WriteLine("Usage: pcjr unlock <path> [--kill [--pid <id>] [--yes]] [--format table|fwv|tsv|json]");
+                    return 1;
+                }
+                var holders = FileLockFinder.FindLockers(target);
+                if (!wantKill)
+                {
+                    var listRows = holders.Select(h => new Dictionary<string, object?>
+                    {
+                        ["pid"] = h.Pid,
+                        ["name"] = h.Name,
+                        ["source"] = h.Source,
+                        ["protected"] = h.Protected,
+                        ["command_line"] = h.CommandLine
+                    }).ToList();
+                    Console.WriteLine(OutputFormatter.FormatRows(listRows, new[] { "pid", "name", "source", "protected", "command_line" }, fmt));
+                    return 0;
+                }
+                var killRows = FileLockFinder.PlanOrKill(holders, onlyPid, execute: yes);
+                Console.WriteLine(OutputFormatter.FormatRows(killRows, new[] { "pid", "name", "source", "protected", "action", "error" }, fmt));
+                return killRows.Any(r => (string?)r["action"] == "failed") ? 1 : 0;
+            }
             case "alert":
             {
                 var secrets = ConfigLoader.LoadSecrets();
@@ -308,6 +338,7 @@ internal static class Program
               cleanup report|run --tier 1|2 [--yes]
               launch list|check              Shortcuts, hotkeys, and window-on-open rules
               power status|set               Screen blank, sleep, and lock timeouts
+              unlock <path> [--kill [--yes]] Find (or terminate) processes holding a file/folder
               smarthome list|check           Google Home / smart plug reachability
               alert status|test|flush        ntfy notifications (imustai)
 

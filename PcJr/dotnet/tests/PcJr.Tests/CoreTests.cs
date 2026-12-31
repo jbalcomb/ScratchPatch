@@ -225,4 +225,37 @@ public sealed class CoreTests
         Assert.Equal("/change standby-timeout-dc 30", PowerSettings.BuildPowerCfgChangeArgs("sleep", 30, true));
         Assert.Throws<ArgumentOutOfRangeException>(() => PowerSettings.BuildPowerCfgChangeArgs("screen", -1, false));
     }
+
+    [Fact]
+    public void FileLockFinderProtectsSystemProcessesAndSupportsDryRun()
+    {
+        Assert.True(FileLockFinder.IsProtectedProcess("csrss.exe", 500, 9999));
+        Assert.True(FileLockFinder.IsProtectedProcess("powershell.exe", 9999, 9999));
+        Assert.False(FileLockFinder.IsProtectedProcess("powershell.exe", 16208, 9999));
+
+        Assert.True(FileLockFinder.CommandLineReferencesPath(
+            "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Command \"& 'C:\\Users\\tpric\\AppData\\Local\\PcJr\\current\\pcjr.exe'\"",
+            @"C:\Users\tpric\AppData\Local\PcJr\current"));
+
+        var parsed = FileLockFinder.ParseHandleOutput("powershell.exe     pid: 16208  type: File           123: C:\\Users\\tpric\\AppData\\Local\\PcJr\\current\n", 9999);
+        Assert.Single(parsed);
+        Assert.Equal(16208, parsed[0].Pid);
+
+        var holders = new[]
+        {
+            new LockHolder(4, "System", "RestartManager", true, ""),
+            new LockHolder(16208, "powershell.exe", "CommandLine", false, "pcjr.exe")
+        };
+
+        int killedCount = 0;
+        var dry = FileLockFinder.PlanOrKill(holders, execute: false, killFn: _ => { killedCount++; return (true, ""); });
+        Assert.Equal(0, killedCount);
+        Assert.Equal("skipped-protected", dry[0]["action"]);
+        Assert.Equal("dry-run", dry[1]["action"]);
+
+        var done = FileLockFinder.PlanOrKill(holders, onlyPid: 16208, execute: true, killFn: pid => { killedCount++; return (true, ""); });
+        Assert.Single(done);
+        Assert.Equal(1, killedCount);
+        Assert.Equal("killed", done[0]["action"]);
+    }
 }
